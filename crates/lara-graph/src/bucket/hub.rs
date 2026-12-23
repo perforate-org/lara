@@ -20,7 +20,7 @@
 //!
 //! Checked by Verus (`just verus`) against `model`: a hub is its directories' entries,
 //! flattened into its leaves, and holds the multiset of its leaves' edges; `hub_ok` keeps its
-//! pages the graph's and apart, each leaf's sorted part ascending, and the fences right. [`find`]
+//! pages the graph's and apart, each leaf's sorted part ascending, and the fences right. [`find()`]
 //! finds an edge to the target when the hub holds one; `append_tail`, `merge_tail` and
 //! `remove_in_leaf` keep the hub right and add, keep or remove one edge of the multiset, touching
 //! only the hub's pages (`edits`). Inserting an edge (`grow`), with the room it may make first
@@ -37,6 +37,7 @@ mod check;
 #[cfg(verus_keep_ghost)]
 mod edits;
 mod fill;
+mod find;
 mod gather;
 #[cfg(verus_keep_ghost)]
 mod gathered;
@@ -56,6 +57,7 @@ mod model;
 #[cfg(verus_keep_ghost)]
 mod regroup;
 mod rise;
+mod seek;
 #[cfg(verus_keep_ghost)]
 mod shape;
 #[cfg(verus_keep_ghost)]
@@ -76,15 +78,15 @@ use super::merge::{
     ascending, by_target, copied, holds, in_order, indices, key_of, lemma_key, lemma_map_multiset,
     named,
 };
-use super::run::{self, insert_at, remove_at};
 #[cfg(verus_keep_ghost)]
 use super::run::{
     edge_at, kept_outside, lemma_arrays_prefix, lemma_read_key, lemma_same_edges, lemma_zip,
     run_edges, run_of, vals_of, zip,
 };
+use super::run::{insert_at, remove_at};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
-use super::search::{search, tail_slot, word};
+use super::search::{tail_slot, word};
 use super::{
     BODY, Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX, Scratch, Spot, TAIL, TAIL_ROOM,
     Tier, Want, index, merge, page_of, shift,
@@ -114,6 +116,9 @@ use edits::*;
 pub(super) use edits::{lemma_order_below, lemma_tail_named};
 #[cfg(verus_keep_ghost)]
 pub(super) use fill::{hub_fits, leaves_for};
+#[cfg(verus_keep_ghost)]
+pub(super) use find::_VERUS_VERIFIED_find;
+pub(super) use find::find;
 #[cfg(verus_keep_ghost)]
 use grow::*;
 use grow::{insert_in_hub, new_hub};
@@ -152,6 +157,7 @@ use rise::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use rise::{fresh_dir, lemma_risen_place, risen, rises};
 pub(super) use rise::{relist, smaller, take_extent};
+pub(crate) use seek::Seek;
 #[cfg(verus_keep_ghost)]
 use shape::*;
 #[cfg(verus_keep_ghost)]
@@ -740,326 +746,6 @@ fn spare<M: Memory>(store: &Store<M>, top: u64, edges: u32) -> u32 {
     let most = spare_under(if level <= 1 { 1 } else { count });
     let countable = u32::MAX - edges;
     if most < countable { most } else { countable }
-}
-
-/// Where an edge `want` admits to `target` is in the hub under `top`, if there is one.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
-    requires
-        store.wf(),
-        hub_ok(store, top as int, count, width),
-        want.wide(width),
-    ensures
-        match r {
-            Some(Spot::Leaf { directory, entry, leaf, index }) => {
-                let e = entry_in(store, directory as int, entry as int);
-                &&& e.leaf == leaf
-                &&& index < e.sorted + e.tail
-                &&& want.admits(leaf_edges(store, e, width)[index as int], target)
-                &&& exists|i: int| 0 <= i < hub_leaves(store, top as int).len() && #[trigger] hub_leaves(store, top as int)[i] == e
-                &&& leads_to(store, top as int, directory, entry)
-            },
-            Some(Spot::Index(_)) => false,
-            None => forall|i: int| 0 <= i < hub_leaves(store, top as int).len()
-                ==> #[trigger] lacks_wanted(store, hub_leaves(store, top as int)[i], width, want, target),
-        },
-))]
-pub(super) fn find<M: Memory>(
-    store: &Store<M>,
-    top: u64,
-    target: u32,
-    want: Want<'_>,
-) -> Option<Spot> {
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(count), Ghost(width));
-    let mut path = Path::to(store, top, target);
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost t = top as int;
-        let ghost k = path_pos(store, t, path);
-        lemma_path(store, t, count, width, path);
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(t), Ghost(count), Ghost(width));
-    let mut fuel = leaves_most(store);
-    // Bound: fuel: `leaves_most`, the memory's pages.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            store.wf(),
-            hub_ok(store, t, count, width),
-            want.wide(width),
-            t == top,
-            path_ok(store, t, path),
-            path_pos(store, t, path) < fuel,
-            leaf_for(hub_fences(store, t), target, k),
-            path_pos(store, t, path) <= k,
-            forall|j: int| path_pos(store, t, path) < j <= k ==> {
-                &&& hub_fences(store, t)[j] == target
-                &&& #[trigger] lacks_wanted(store, hub_leaves(store, t)[j], width, want, target)
-            },
-        decreases path_pos(store, t, path),
-    ))]
-    while fuel > 0 {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_path(store, t, count, width, path);
-        }
-        let entry = Entry::read(store, path.directory, path.leaf);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost pos = path_pos(store, t, path);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(width));
-        let found = find_in_leaf(store, &entry, target, want);
-        if let Some(index) = found {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_leads_to(store, t, path);
-            }
-            return Some(Spot::Leaf {
-                directory: path.directory,
-                entry: path.leaf,
-                leaf: entry.leaf,
-                index,
-            });
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(hub_leaves(store, t)[pos] == entry);
-            assert(lacks_wanted(store, hub_leaves(store, t)[pos], width, want, target));
-            assert(hub_fences(store, t)[pos] == entry.fence);
-        }
-        if entry.fence != target {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|m: int| 0 <= m < hub_leaves(store, t).len()
-                    implies #[trigger] lacks_wanted(store, hub_leaves(store, t)[m], width, want, target) by {
-                    if !lacks_wanted(store, hub_leaves(store, t)[m], width, want, target) {
-                        lemma_wanted_targets(store, t, width, want, target, m);
-                        lemma_walk_finds(hub_fences(store, t), hub_targets(store, t, width), target, k, m);
-                        if m < pos {
-                            assert(hub_fences(store, t)[pos] == target);
-                        }
-                    }
-                }
-            }
-            return None;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(t), Ghost(count), Ghost(width));
-        let back = path.back(store);
-        let Some(earlier) = back else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|m: int| 0 <= m < hub_leaves(store, t).len()
-                    implies #[trigger] lacks_wanted(store, hub_leaves(store, t)[m], width, want, target) by {
-                    if !lacks_wanted(store, hub_leaves(store, t)[m], width, want, target) {
-                        lemma_wanted_targets(store, t, width, want, target, m);
-                        lemma_walk_finds(hub_fences(store, t), hub_targets(store, t, width), target, k, m);
-                    }
-                }
-            }
-            return None;
-        };
-        fuel -= 1;
-        path = earlier;
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_path(store, t, count, width, path);
-    }
-    None
-}
-
-/// The index of an edge to `target` in the leaf of `entry`, if there is one.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "Verus has no specification of `u32::try_from(usize)`; a tail holds at most 64 edges"
-)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<int>
-    requires
-        store.wf(),
-        leaf_ok(store, *entry, width),
-        want.wide(width),
-    ensures
-        match r {
-            Some(i) => i < entry.sorted + entry.tail && want.admits(leaf_edges(store, *entry, width)[i as int], target),
-            None => forall|k: int| 0 <= k < entry.sorted + entry.tail
-                ==> !want.admits(#[trigger] leaf_edges(store, *entry, width)[k], target),
-        },
-))]
-fn find_in_leaf<M: Memory>(
-    store: &Store<M>,
-    entry: &Entry,
-    target: u32,
-    want: Want<'_>,
-) -> Option<u32> {
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_leaf(width, (entry.sorted + entry.tail) as int);
-        assert forall|a: nat| entry.leaf <= a < entry.leaf + 4 * (entry.sorted + entry.tail)
-            implies #[trigger] store.owned().dom().contains(a) by {}
-    }
-    if let Want::Edge(value) = want {
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(width));
-        let found = find_edge_in_leaf(store, entry, target, value);
-        return found;
-    }
-    // The last edge to the target in the sorted part: removing it moves the fewest after it.
-    let i = search(store, entry.leaf, entry.sorted, target);
-    if i > 0 && word(store, entry.leaf + u64::from(i - 1) * 4) == target {
-        return Some(i - 1);
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_leaf_word(store, *entry, width);
-        assert forall|k: int| 0 <= k < entry.sorted implies #[trigger] word_of(store, entry.leaf + 4 * k) != target by {
-            if k >= i {
-                assert(word_of(store, entry.leaf + 4 * i) <= word_of(store, entry.leaf + 4 * k));
-            } else {
-                assert(word_of(store, entry.leaf + 4 * k) <= word_of(store, entry.leaf + 4 * (i - 1)));
-            }
-        }
-    }
-    if entry.tail == 0 {
-        return None;
-    }
-    let mut bytes = [0; TAIL_BYTES];
-    let len = index(entry.tail) * 4;
-    let from = entry.leaf + u64::from(entry.sorted) * 4;
-    if let Some(part) = bytes.get_mut(..len) {
-        store.read(from, part);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(bytes@.subrange(0, len as int) == part@);
-        }
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|k: int| 0 <= k < entry.tail implies #[trigger] key_of(bytes@, k) == word_of(store, from + 4 * k) by {
-            lemma_read_key(bytes@, store.owned(), from as int, len as int, k);
-        }
-    }
-    let Some(found) = tail_position(&bytes, index(entry.tail), target) else {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|k: int| entry.sorted <= k < entry.sorted + entry.tail
-                implies #[trigger] word_of(store, entry.leaf + 4 * k) != target by {
-                assert(key_of(bytes@, k - entry.sorted) == word_of(store, from + 4 * (k - entry.sorted)));
-            }
-        }
-        return None;
-    };
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(key_of(bytes@, found as int) == word_of(store, from + 4 * found));
-    }
-    Some(entry.sorted + found as u32)
-}
-
-/// The index of an edge to `target` carrying `value` in the leaf of `entry`, if there is one.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<int>
-    requires
-        store.wf(),
-        leaf_ok(store, *entry, width),
-        value@.len() == width,
-    ensures
-        match r {
-            Some(i) => i < entry.sorted + entry.tail && leaf_edges(store, *entry, width)[i as int] == (target, value@),
-            None => forall|k: int| 0 <= k < entry.sorted + entry.tail
-                ==> #[trigger] leaf_edges(store, *entry, width)[k] != (target, value@),
-        },
-))]
-fn find_edge_in_leaf<M: Memory>(
-    store: &Store<M>,
-    entry: &Entry,
-    target: u32,
-    value: &[u8],
-) -> Option<u32> {
-    let arrays = (entry.leaf, values_of(entry.leaf, value.len()));
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_leaf_arrays(store, *entry, width);
-        lemma_arrays_prefix(store, arrays, (entry.sorted + entry.tail) as int, entry.sorted as int, width);
-    }
-    if let Some(k) = run::find_edge(store, arrays, entry.sorted, target, value) {
-        return Some(k);
-    }
-    let found = run::seek_edge(
-        store,
-        arrays,
-        (entry.sorted, entry.sorted + entry.tail),
-        target,
-        value,
-    );
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        if found.is_none() {
-            assert forall|k: int| 0 <= k < entry.sorted + entry.tail
-                implies #[trigger] leaf_edges(store, *entry, width)[k] != (target, value@) by {
-                assert(leaf_edges(store, *entry, width)[k] == edge_at(store, arrays, k, width));
-            }
-        }
-    }
-    found
-}
-
-/// The first of the `n` targets in `bytes` equal to `target`, if one is.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        4 * n <= TAIL_BYTES,
-    ensures
-        match r {
-            Some(k) => k < n && key_of(bytes@, k as int) == target,
-            None => forall|k: int| 0 <= k < n ==> #[trigger] key_of(bytes@, k) != target,
-        },
-))]
-fn tail_position(bytes: &[u8; TAIL_BYTES], n: usize, target: u32) -> Option<usize> {
-    let mut k = 0;
-    // Bound: constant: the tail lies in `TAIL_BYTES` bytes.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            k <= n,
-            4 * n <= TAIL_BYTES,
-            forall|j: int| 0 <= j < k ==> #[trigger] key_of(bytes@, j) != target,
-        decreases n - k,
-    ))]
-    while k < n {
-        if tail_word(bytes, k) == target {
-            return Some(k);
-        }
-        k += 1;
-    }
-    None
-}
-
-/// Target `k` of a tail read whole.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        4 * k + 4 <= TAIL_BYTES,
-    ensures
-        r == key_of(bytes@, k as int),
-))]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "in bounds, as Verus proves; the compiler drops the checks"
-)]
-#[inline]
-fn tail_word(bytes: &[u8; TAIL_BYTES], k: usize) -> u32 {
-    let at = k * 4;
-    let word = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_key(bytes@, k as int, word@);
-    }
-    le::u32_from(word)
 }
 
 /// Bytes of a leaf's tail read whole.
