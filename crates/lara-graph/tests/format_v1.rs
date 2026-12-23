@@ -24,6 +24,7 @@ const BESIDE: EdgeLabel = EdgeLabel::new(2);
 const FLAG: EdgeLabel<bool> = EdgeLabel::new(3);
 const PAGED: EdgeLabel<u64> = EdgeLabel::new(1984);
 const LAST: EdgeLabel<[u8; 16]> = EdgeLabel::new(u16::MAX);
+const WIDEST: EdgeLabel<[u8; 32]> = EdgeLabel::new(100);
 const NEAR: NodeLabel = NodeLabel::new(0);
 const EDGE_OF_RECORD: NodeLabel = NodeLabel::new(63);
 const POSTED: NodeLabel = NodeLabel::new(64);
@@ -36,6 +37,15 @@ const SMALL: Property<u8> = Property::new(900);
 
 fn node(n: u32) -> NodeId {
     NodeId::from(n)
+}
+
+/// Values of 32 bytes, enough of them for a hub.
+fn add_widest(graph: &mut Graph) {
+    for b in 0..150_u8 {
+        graph
+            .add_edge_with_value(node(19), node(u32::from(b) + 200), WIDEST, [b; 32])
+            .unwrap();
+    }
 }
 
 /// The graph of the file: the same bytes whenever it is built.
@@ -88,6 +98,7 @@ fn sample() -> Graph {
             .add_edge_with_value(other, node(14), LAST, [u8::try_from(b).unwrap(); 16])
             .unwrap();
     }
+    add_widest(&mut graph);
     // A record with more buckets than it holds.
     for id in 10..24 {
         graph
@@ -199,6 +210,14 @@ fn told(graph: &Graph) -> String {
                 out,
                 " last {other:?} {:?}",
                 graph.edge_value(n, other, LAST)
+            )
+            .unwrap();
+        }
+        for other in graph.sorted_neighbors(n, WIDEST, Direction::Outgoing) {
+            writeln!(
+                out,
+                " widest {other:?} {:?}",
+                graph.edge_value(n, other, WIDEST)
             )
             .unwrap();
         }

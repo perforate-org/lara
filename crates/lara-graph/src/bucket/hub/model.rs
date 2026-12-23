@@ -1873,7 +1873,7 @@ pub(in crate::bucket) proof fn lemma_leaf(width: int, i: int)
     vstd::arithmetic::div_mod::lemma_fundamental_div_mod(BODY as int, 4 + width);
     assert(4 * cap + width * i <= BODY && 1 <= cap <= 1024) by (nonlinear_arith)
         requires BODY == (4 + width) * cap + BODY as int % (4 + width), 0 <= BODY as int % (4 + width) < 4 + width,
-            0 <= width <= 16, 0 <= i <= cap, BODY == 4032;
+            0 <= width <= 32, 0 <= i <= cap, BODY == 4032;
 }
 
 

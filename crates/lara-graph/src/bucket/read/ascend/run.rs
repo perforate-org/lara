@@ -17,7 +17,7 @@ use vstd::prelude::*;
         words@.len() == 4 * part.len(),
         values@.len() == sizes.0 * part.len(),
         part.len() <= 1024,
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         forall|k: int| 0 <= k < part.len() ==> #[trigger] part[k]
             == (key_of(words@, k), values@.subrange(sizes.0 * k, sizes.0 * k + sizes.0)),
         ordered(targets(part)),
@@ -63,7 +63,7 @@ pub(super) fn emit_run<B, S: Until<B>>(
     // Bound: slice: the part lies in `words`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
-        0 <= i <= n <= 1024 && width <= 16 && n == part.len() && width == sizes.0 && from == sizes.1,
+        0 <= i <= n <= 1024 && width <= 32 && n == part.len() && width == sizes.0 && from == sizes.1,
         bounds.0 <= bounds.1 && log0 == old(walk).noted() && ordered(targets(part)) && ordered(targets(walk.noted())),
         words@.len() == 4 * n && values@.len() == width * n,
         left@ == words@.subrange(4 * i, 4 * n) && rest@ == values@.subrange(width * i, width * n),

@@ -29,7 +29,7 @@ use alloc::vec::Vec;
         forall|a: int, b: int| 0 <= a <= b < entry.sorted ==> #[trigger] part[a].0 <= #[trigger] part[b].0,
         sizes.1 <= sizes.2,
         old(buffer)@.len() == BUFFER,
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         forall|k: int| 0 <= k < part.len() ==> bounds.0 <= #[trigger] part[k].0 <= bounds.1,
         bounds.0 <= bounds.1,
         ordered(targets(old(walk).noted())),

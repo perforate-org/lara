@@ -11,6 +11,7 @@
 //!
 //! Parallel edges are a multiset: a bucket holds a target as often as there are such edges.
 
+use crate::edge::MAX_LEN;
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::{Key, Width};
@@ -92,10 +93,6 @@ const MAX_TAIL: u32 = 128;
 const TAIL_ROOM: usize = 128;
 
 const _: () = assert!(TAIL <= MAX_TAIL);
-
-/// [`crate::edge::MAX_WIDTH`], as a buffer length: room for any value.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-const MAX_VALUE: usize = 16;
 
 /// Bytes of a directory page before its entries: the number of leaves.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -1434,7 +1431,7 @@ impl Bucket {
                     self.lemma_model(store, node, width);
                     assert(width.size() <= MAX_WIDTH);
                 }
-                let mut room = [0; MAX_VALUE];
+                let mut room = [0; MAX_LEN];
                 let Some(got) = room.get_mut(..value.len()) else {
                     return false;
                 };

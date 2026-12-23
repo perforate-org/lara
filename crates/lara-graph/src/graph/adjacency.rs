@@ -757,7 +757,7 @@ impl<M: Memory> Graph<M> {
                     sink.ok(),
                     k <= count,
                     count <= 5,
-                    width <= 16,
+                    width <= 32,
                     values + count * width <= 23,
                     e.len() == count,
                     forall|i: int| 0 <= i < count ==> #[trigger] e[i]
@@ -1206,7 +1206,7 @@ impl<M: Memory> Graph<M> {
                 let (e, w) = (self.adjacent(node, label, direction), self.labels.width_of(label).size() as int);
                 let at = 3 + Slot::Fit(head.1).values_at(w);
                 &&& e.len() == count
-                &&& 0 <= w <= 16
+                &&& 0 <= w <= 32
                 &&& count * (4 + w) <= 20
                 &&& 3 + 4 * count <= size <= 23
                 &&& 3 + 4 * count <= at

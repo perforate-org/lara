@@ -123,6 +123,7 @@ fn copy_after<M: Memory>(
 /// leaf's, whose tail is merged first, the directory stops listing the next one, and its page
 /// goes back to the store. Then, unless the directory is the top `hub.0` itself, gathers the
 /// directory where `hub.1` belongs with a neighbour ([`gather::gather`]).
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(path): Ghost<Path>
     requires

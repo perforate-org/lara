@@ -19,6 +19,7 @@ use crate::node::NodeState;
 use crate::record::width_for;
 use crate::store::Store;
 use crate::store::memory::Memory;
+use crate::store::spell::Number;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::{be, lemma_be_order};
 use alloc::vec::Vec;
@@ -109,7 +110,7 @@ enum Turn {
 ))]
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
 fn push_rows(
-    pairs: &[(u32, u128)],
+    pairs: &[(u32, Number)],
     from: (u32, Key, u8),
     turn: Turn,
     rows: &mut Vec<Row>,
@@ -248,7 +249,7 @@ pub(super) struct Sides {
     /// Each node's mark, in order.
     marks: Vec<u8>,
     /// A bucket's edges, read.
-    pairs: Vec<(u32, u128)>,
+    pairs: Vec<(u32, Number)>,
     /// The buffer reads go through.
     buffer: Vec<u8>,
 }

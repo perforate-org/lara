@@ -31,7 +31,7 @@ impl Rng {
 }
 
 /// The widths of the labels' values, by label number.
-const WIDTHS: [u8; 3] = [0, 4, 16];
+const WIDTHS: [u8; 4] = [0, 4, 16, 32];
 
 /// How many times each edge (source, label, target, value) is in the graph.
 type Model = BTreeMap<(u32, u16, u32, Vec<u8>), u32>;
@@ -134,7 +134,7 @@ fn check_one(
 /// Checks the reads of `nodes` nodes, and of a hub, from a few places.
 fn check(graph: &Graph, model: &Model, nodes: u32, rng: &mut Rng) {
     for node in (0..nodes).step_by(7).chain([0]) {
-        for label in 0..3 {
+        for label in 0..4 {
             for direction in [Direction::Outgoing, Direction::Incoming] {
                 for from in [0, rng.node(nodes), rng.node(nodes), nodes] {
                     let till = match rng.below(3) {
@@ -169,7 +169,7 @@ fn run(seed: u64, nodes: u32, steps: u32) {
             rng.node(nodes)
         };
         let target = rng.node(nodes);
-        let label = u16::try_from(rng.below(3)).unwrap();
+        let label = u16::try_from(rng.below(4)).unwrap();
         if rng.below(8) == 0 {
             graph.remove_edge(
                 NodeId::new(source),

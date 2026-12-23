@@ -16,9 +16,10 @@ use super::merge::{key_of, lemma_key};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
 use super::search::{search, word};
-use super::{MAX_VALUE, Scratch, index, same, shift};
+use super::{Scratch, index, same, shift};
 #[cfg(verus_keep_ghost)]
 use super::{pairs, records_kept, sorted};
+use crate::edge::MAX_LEN;
 use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
@@ -1280,7 +1281,7 @@ pub(super) fn remove_index<M: Memory>(
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        value@.len() <= MAX_VALUE,
+        value@.len() <= MAX_LEN,
         arrays_wf(store, arrays, span.1 as int, value@.len() as int),
     ensures
         match r {
@@ -1292,7 +1293,7 @@ pub(super) fn remove_index<M: Memory>(
 ))]
 #[expect(
     clippy::as_conversions,
-    reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 17"
+    reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 33"
 )]
 pub(super) fn seek_edge<M: Memory>(
     store: &Store<M>,
@@ -1302,7 +1303,7 @@ pub(super) fn seek_edge<M: Memory>(
     value: &[u8],
 ) -> Option<u32> {
     let w = value.len();
-    let mut room = [0; MAX_VALUE];
+    let mut room = [0; MAX_LEN];
     let got = room.get_mut(..w)?;
     let mut k = span.0;
     // Bound: constant: a hub leaf's sorted part and tail are u16 fields of its entry.
@@ -1352,7 +1353,7 @@ pub(super) fn seek_edge<M: Memory>(
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        value@.len() <= MAX_VALUE,
+        value@.len() <= MAX_LEN,
         arrays_wf(store, arrays, count as int, value@.len() as int),
         run_ascending(store, arrays.0 as int, count as int),
     ensures
@@ -1364,7 +1365,7 @@ pub(super) fn seek_edge<M: Memory>(
 ))]
 #[expect(
     clippy::as_conversions,
-    reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 17"
+    reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 33"
 )]
 pub(super) fn find_edge<M: Memory>(
     store: &Store<M>,
@@ -1376,7 +1377,7 @@ pub(super) fn find_edge<M: Memory>(
     // From the last edge to the target back: removing it moves the fewest after it.
     let high = search(store, arrays.0, count, target);
     let w = value.len();
-    let mut room = [0; MAX_VALUE];
+    let mut room = [0; MAX_LEN];
     let got = room.get_mut(..w)?;
     let mut k = high;
     // Bound: constant: `high` is below the count, a u16 of an array or of a hub leaf's entry.

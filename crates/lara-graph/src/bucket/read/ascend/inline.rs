@@ -48,7 +48,7 @@ pub(crate) enum Quick<B> {
             &&& values@.len() == w * n
             &&& n * w <= 20
             &&& n <= 5
-            &&& width <= 16
+            &&& width <= 32
             &&& forall|k: int| 0 <= k < n ==> #[trigger] edges[k]
                 == (key_of(words@, k), values@.subrange(w * k, w * k + w))
             &&& forall|k: int| 0 <= k < n ==> (#[trigger] edges[k]).1.len() == w

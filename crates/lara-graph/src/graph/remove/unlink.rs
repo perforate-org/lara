@@ -10,7 +10,7 @@ use crate::bucket::{Bucket, Removed, Spot, Want};
 use crate::edge::Label;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
-use crate::edge::{Direction, Key, NodeId};
+use crate::edge::{Direction, Key, MAX_LEN, NodeId};
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::lemma_states_kept;
 #[cfg(verus_keep_ghost)]
@@ -381,7 +381,7 @@ impl<M: Memory> Graph<M> {
             proof! { self.lemma_none_listed((v, key, u.number())); }
             return (false, (None, spots.1));
         };
-        let mut room = [0; 16];
+        let mut room = [0; MAX_LEN];
         let Some(was) = room.get_mut(..width.len()) else {
             return (false, (None, spots.1));
         };

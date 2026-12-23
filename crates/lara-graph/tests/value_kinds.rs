@@ -363,6 +363,39 @@ fn a_kind_declared_as_it_runs_is_the_types() {
     assert_eq!(LowLevel::new(&graph).width(FAR), four);
 }
 
+/// Every kind is kept beside every width, those past 16 bytes too, and stays with its label
+/// through a save.
+#[test]
+fn every_kind_is_kept_at_every_width() {
+    let kinds = [
+        ValueKind::RawBytes,
+        ValueKind::Bool,
+        ValueKind::Unsigned,
+        ValueKind::Signed,
+        ValueKind::Float,
+        ValueKind::Custom,
+    ];
+    let widths: Vec<_> = (0..=u8::MAX).filter_map(Width::new).collect();
+    let all: Vec<_> = kinds
+        .iter()
+        .flat_map(|kind| widths.iter().map(move |width| (*kind, *width)))
+        .collect();
+    let mut graph = Graph::new();
+    for (id, (kind, width)) in (0..).zip(&all) {
+        LowLevelMut::new(&mut graph)
+            .declare_kind(EdgeLabel::<()>::new(id), *width, *kind)
+            .unwrap();
+    }
+    let mut bytes = Vec::new();
+    graph.write_to(&mut bytes).unwrap();
+    let opened = Graph::read_from(bytes.as_slice()).unwrap();
+    for (id, (kind, width)) in (0..).zip(&all) {
+        let label = EdgeLabel::<()>::new(id);
+        assert_eq!(LowLevel::new(&opened).kind(label), *kind, "{width:?}");
+        assert_eq!(LowLevel::new(&opened).width(label), *width, "{kind:?}");
+    }
+}
+
 /// Checking a kind says what declaring it would, whatever the label's edges carry, and declares
 /// nothing.
 #[test]

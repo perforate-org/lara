@@ -18,7 +18,9 @@ const NARROW: EdgeLabel = EdgeLabel::new(2);
 const BOTH: EdgeLabel = EdgeLabel::new(7);
 /// A label past the header's table.
 const FAR: EdgeLabel = EdgeLabel::new(4000);
-const LABELS: [EdgeLabel; 5] = [PLAIN, WIDE, NARROW, BOTH, FAR];
+/// Edges with 32 bytes, the widest value.
+const WIDEST: EdgeLabel = EdgeLabel::new(3);
+const LABELS: [EdgeLabel; 6] = [PLAIN, WIDE, NARROW, BOTH, FAR, WIDEST];
 /// A column of four bytes.
 const SCORE: Property<()> = Property::new(3);
 const NODES: u32 = 160;
@@ -69,7 +71,7 @@ fn pristine() -> &'static [u8] {
     })
 }
 
-/// A graph with a hub, small and large buckets, values of two widths, undirected edges, a label
+/// A graph with a hub, small and large buckets, values of three widths, undirected edges, a label
 /// past the header's table, node labels, a column, and a node half deleted.
 fn build(graph: &mut Graph) {
     graph.add_nodes(NODES).ok();
@@ -106,6 +108,14 @@ fn build(graph: &mut Graph) {
         low.add_edge_with(a, b, EdgeLabel::<()>::new(id), &[]).ok();
     }
     low.begin_delete(NodeId::from(5)).ok();
+    // Last, so that what the inputs in `regressions` damage stays where it was.
+    low.declare_width(WIDEST, Width::new(32).unwrap_or(Width::none()))
+        .ok();
+    for i in 0..300_u32 {
+        let (a, b) = (NodeId::from(100 + i % 7), NodeId::from(i % NODES));
+        low.add_edge_with(a, b, WIDEST, &[i.to_le_bytes(); 8].concat())
+            .ok();
+    }
     low.sync();
 }
 
@@ -202,9 +212,14 @@ fn read_label(graph: &Graph, n: NodeId, label: EdgeLabel) {
             &mut sorted,
         );
         let _ = low.edges_between(n, NodeId::from(0), label, direction, &mut bytes);
-        let _ = low.visit_range(n, label, direction, NodeId::from(20).., Order::Descending, |_, _| {
-            ControlFlow::<()>::Continue(())
-        });
+        let _ = low.visit_range(
+            n,
+            label,
+            direction,
+            NodeId::from(20)..,
+            Order::Descending,
+            |_, _| ControlFlow::<()>::Continue(()),
+        );
     }
     low.common_neighbors_into(n, NodeId::from(0), label, Direction::Outgoing, &mut sorted);
     let _ = graph.contains_edge(n, NodeId::from(0), label);
@@ -234,6 +249,7 @@ fn value(l: u8) -> &'static [u8] {
     match usize::from(l) % LABELS.len() {
         1 => &[7; 8],
         2 => &[7; 3],
+        5 => &[7; 32],
         _ => &[],
     }
 }

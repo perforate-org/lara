@@ -7,10 +7,24 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::convert::FromSpecImpl;
 
-/// The widest value an edge can carry, in bytes. Wider properties belong in the key-value store
-/// beside the graph.
+/// The widest value an edge can carry, in bytes: values of 0 to 16 bytes, and of 20, 24, 28 and
+/// 32. Wider properties belong in the key-value store beside the graph.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub const MAX_WIDTH: u8 = 16;
+pub const MAX_WIDTH: u8 = 32;
+
+/// [`MAX_WIDTH`], as a buffer length: room for any value.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const MAX_LEN: usize = 32;
+
+const _: () = assert!(MAX_WIDTH == 32 && MAX_LEN == 32);
+
+/// The widest value of those of every width: past it, widths go by [`WIDE_STEP`].
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const NARROW: u8 = 16;
+
+/// What the widths past [`NARROW`] are multiples of.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const WIDE_STEP: u8 = 4;
 
 /// A node's id: nodes are numbered from 0 in the order they were added.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -401,7 +415,7 @@ impl ValueKind {
     }
 }
 
-/// The bytes each edge of a label carries, 0 to [`MAX_WIDTH`].
+/// The bytes each edge of a label carries: 0 to 16, or 20, 24, 28 or 32 ([`MAX_WIDTH`]).
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Width(u8);
@@ -418,15 +432,19 @@ impl Width {
         Self(0)
     }
 
-    /// The width of `bytes` bytes, if it is at most [`MAX_WIDTH`].
+    /// The width of `bytes` bytes, if values may be as wide: 0 to 16, or 20, 24, 28 or 32.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r matches Some(w) ==> w.size() == bytes,
-            r is Some <==> bytes <= MAX_WIDTH,
+            r is Some <==> Self::allows(bytes),
     ))]
+    #[expect(
+        clippy::manual_is_multiple_of,
+        reason = "Verus has no specification of `u8::is_multiple_of`"
+    )]
     #[must_use]
     pub const fn new(bytes: u8) -> Option<Self> {
-        if bytes <= MAX_WIDTH {
+        if bytes <= NARROW || (bytes <= MAX_WIDTH && bytes % WIDE_STEP == 0) {
             Some(Self(bytes))
         } else {
             None
@@ -438,6 +456,7 @@ impl Width {
         ensures
             r == self.size(),
             r <= MAX_WIDTH,
+            Self::allows(r),
     ))]
     #[must_use]
     pub const fn bytes(self) -> u8 {
@@ -646,10 +665,15 @@ impl Width {
         self.0
     }
 
-    /// A width is at most [`MAX_WIDTH`].
+    /// Whether values may be `bytes` bytes wide.
+    pub open spec fn allows(bytes: u8) -> bool {
+        bytes <= 16 || (bytes <= MAX_WIDTH && bytes % 4 == 0)
+    }
+
+    /// A width is one that values may have.
     #[verifier::type_invariant]
-    closed spec fn narrow(self) -> bool {
-        self.0 <= MAX_WIDTH
+    closed spec fn allowed(self) -> bool {
+        Self::allows(self.0)
     }
 
     /// The width of `bytes` bytes.

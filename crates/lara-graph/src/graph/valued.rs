@@ -31,12 +31,12 @@ use vstd::std_specs::vec::into_iter_elts;
 
 /// A type edges carry as their value, kept as [`Value::Bytes`].
 ///
-/// Implemented for the integers, `f32`, `f64`, `bool`, `()` and byte arrays of up to
-/// [`MAX_WIDTH`](crate::MAX_WIDTH) bytes; numbers are kept little-endian.
+/// Implemented for the integers, `f32`, `f64`, `bool`, `()` and byte arrays; numbers are
+/// kept little-endian. An edge's value takes 0 to 16 bytes, or 20, 24, 28 or 32
+/// ([`MAX_WIDTH`](crate::MAX_WIDTH)); a node's, at most 16.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub trait Value: Sized {
-    /// The value as stored: as many bytes as the label is wide, at most
-    /// [`MAX_WIDTH`](crate::MAX_WIDTH).
+    /// The value as stored: as many bytes as the label is wide.
     type Bytes: AsRef<[u8]> + AsMut<[u8]> + Default;
 
     /// What the values are, kept with their label or property so that it is not read as
@@ -375,7 +375,7 @@ impl<V> FromLabel for EdgeLabel<V> {
     }
 }
 
-/// The width of `V`'s bytes, if it is at most [`MAX_WIDTH`](crate::MAX_WIDTH).
+/// The width of `V`'s bytes, if it is one that an edge's value may have.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) fn width_of<V: Value>() -> Option<Width> {
     u8::try_from(V::Bytes::default().as_ref().len())

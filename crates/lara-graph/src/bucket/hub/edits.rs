@@ -978,8 +978,8 @@ pub(super) proof fn lemma_full_leaf<M: Memory>(store: &Store<M>, hub: (int, int,
     lemma_path(store, top, count, w, path);
     assert(leaf_ok(store, e, w));
     lemma_leaf(w, n);
-    vstd::arithmetic::div_mod::lemma_div_is_ordered_by_denominator(BODY as int, 4 + w, 20);
-    assert(BODY as int / 20 == 201) by (compute);
+    vstd::arithmetic::div_mod::lemma_div_is_ordered_by_denominator(BODY as int, 4 + w, 36);
+    assert(BODY as int / 36 == 112) by (compute);
     assert(store.owns(e.leaf + 4 * (n - 1), 4)) by {
         assert forall|a: nat| e.leaf + 4 * (n - 1) <= a < e.leaf + 4 * (n - 1) + 4 implies #[trigger] store.owned().dom().contains(a) by {
             assert(e.leaf <= a < e.leaf + PAGE);
