@@ -39,6 +39,7 @@ mod fence;
 mod head;
 mod hub;
 mod inline;
+pub(crate) use hub::Seek;
 mod merge;
 #[cfg(verus_keep_ghost)]
 pub(crate) use merge::lemma_map_multiset;

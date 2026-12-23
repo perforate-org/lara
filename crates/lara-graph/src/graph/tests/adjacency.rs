@@ -243,6 +243,45 @@ fn common_neighbors_of_a_hub_and_small_nodes() {
     }
 }
 
+/// Looking up runs of near targets in a hub, many to a leaf, finds what the model holds: in its
+/// leaves' sorted parts and in their tails, on both sides of a leaf's fence, and a target with
+/// more edges than a leaf holds, before it, at it and after it.
+#[test]
+fn common_neighbors_come_through_a_hub() {
+    let mut g = graph();
+    for _ in 0..8010 {
+        g.add_node().unwrap();
+    }
+    let mut model = Model::new();
+    let mut add = |g: &mut Graph, u: u32, v: u32| {
+        g.add_edge_inner(node(u), label(0), node(v)).unwrap();
+        *model.entry((u, 0, v)).or_default() += 1;
+    };
+    for i in 0..4000 {
+        add(&mut g, 0, i * 1237 % 4000 * 2);
+    }
+    for _ in 0..2500 {
+        add(&mut g, 0, 5001);
+    }
+    // Late odd targets, left in the tails of their leaves.
+    for i in 0..60 {
+        add(&mut g, 0, i * 7919 % 4000 * 2 + 1);
+    }
+    for u in 1..41 {
+        let from = (u - 1) * 200;
+        for v in from..from + 200 {
+            add(&mut g, u, v);
+        }
+    }
+    for v in (4990..5012).chain([0, 7999, 8000, 8009]) {
+        add(&mut g, 41, v);
+    }
+    let (outs, _) = ends(&model);
+    for u in 1..42 {
+        check_common(&g, &outs, (0, u), Direction::Outgoing);
+    }
+}
+
 /// A node whose out- and in-edges of one valued label first share a packed list, an inline head
 /// there too wide for half the record, lays both heads in the record once each moves its edges
 /// out, and its edges read as before, through more inserts and removals.

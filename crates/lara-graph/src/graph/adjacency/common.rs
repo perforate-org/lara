@@ -3,7 +3,7 @@
 
 #[cfg(verus_keep_ghost)]
 use super::*;
-use crate::bucket::Bucket;
+use crate::bucket::{Bucket, Seek};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::graph::Graph;
 use crate::store::Store;
@@ -246,11 +246,17 @@ fn intersect_bucket<M: Memory>(
         let ghost es = bucket.edges_in(store, width);
         lemma_in_targets(es);
     }
+    let mut seek = Seek::new();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        seek.lemma_fresh(store, *bucket, width);
+    }
     let mut i: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         store.wf(),
         bucket.ok(store, node, width),
+        seek.fits_in(store, *bucket, width),
         es == bucket.edges_in(store, width),
         forall|t: u32| #[trigger] targets(es).contains(t) <==> exists|k: int| 0 <= k < es.len() && #[trigger] es[k].0 == t,
         ordered(numbers(xs@)),
@@ -274,7 +280,7 @@ fn intersect_bucket<M: Memory>(
         let met = fresh && {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(width));
-            bucket.contains(store, x.id())
+            bucket.contains_next(store, &mut seek, x.id())
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
