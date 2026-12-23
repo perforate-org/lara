@@ -4,6 +4,9 @@ use super::*;
 use crate::edge::Edge;
 use crate::error::BatchError;
 
+/// Nodes whose records alone take the memory (8 MiB) from which a batch looks ahead.
+const FAR_NODES: u32 = 300_000;
+
 /// An edge of the model as the batch takes it, with its value.
 fn edge_of(u: u32, l: u16, v: u32, value: &[u8]) -> Edge<'_> {
     Edge::with_inner(node(u), label(l), node(v), value)
@@ -41,13 +44,15 @@ fn add_batch(g: &mut Graph, batch: &[(u32, u16, u32)]) -> Result<(), BatchError>
     g.add_edges(&edges)
 }
 
-fn batches(seed: u64, n: u32, rounds: u32) {
+/// Adds random batches among the first `n` nodes, of a graph with `bare` nodes more.
+fn batches(seed: u64, (n, bare): (u32, u32), rounds: u32) {
     let mut g = graph();
     let mut one = graph();
     for _ in 0..n {
         g.add_node().unwrap();
         one.add_node().unwrap();
     }
+    g.add_nodes(bare).unwrap();
     let mut model = Model::new();
     let mut rng = Rng(seed);
     for _ in 0..rounds {
@@ -68,9 +73,23 @@ fn batches(seed: u64, n: u32, rounds: u32) {
 
 #[test]
 fn batches_match_the_model() {
-    batches(0x2545_F491_4F6C_DD1D, 300, 400);
-    batches(7, 6, 200);
-    batches(0xDEAD_BEEF, 2000, 100);
+    batches(0x2545_F491_4F6C_DD1D, (300, 0), 400);
+    batches(7, (6, 0), 200);
+    batches(0xDEAD_BEEF, (2000, 0), 100);
+}
+
+#[test]
+fn batches_into_a_far_graph_match_the_model() {
+    batches(0x2545_F491_4F6C_DD1D, (300, FAR_NODES), 200);
+}
+
+#[test]
+fn a_batch_looks_ahead_at_a_missing_node() {
+    let mut g = graph();
+    g.add_nodes(FAR_NODES).unwrap();
+    let batch = [(0, 1, 1), (1, 1, 2), (FAR_NODES, 1, 3), (3, 1, FAR_NODES)];
+    let mut model = Model::new();
+    stops_at(&mut g, &mut model, &batch, 2, Error::UnknownNode);
 }
 
 #[test]
