@@ -4,7 +4,7 @@
 //! The graph has one of everything the format holds: records with no bucket, with buckets in the
 //! record and with a list of them beside it; buckets in the record, in arrays of several sizes and
 //! in a hub; edge labels of the header and of a page of their own; node labels in the record and in
-//! postings; properties of each kind and of 16 bytes; a removed node.
+//! postings; properties of each kind, of 16 bytes and of 32; a removed node.
 //!
 //! Where the format is meant to change, `LARA_BLESS_FORMAT=1 cargo test --test format_v1` writes
 //! the file anew.
@@ -33,6 +33,7 @@ const STAMP: Property<i64> = Property::new(0);
 const SCORE: Property<f64> = Property::new(1);
 const TAG: Property<[u8; 3]> = Property::new(2);
 const SERIAL: Property<u128> = Property::new(3);
+const HASH: Property<[u8; 32]> = Property::new(4);
 const SMALL: Property<u8> = Property::new(900);
 
 fn node(n: u32) -> NodeId {
@@ -46,6 +47,42 @@ fn add_widest(graph: &mut Graph) {
             .add_edge_with_value(node(19), node(u32::from(b) + 200), WIDEST, [b; 32])
             .unwrap();
     }
+}
+
+/// Properties over several blocks, with gaps.
+fn add_properties(graph: &mut Graph) {
+    for n in (0..NODES).filter(|n| n % 5 != 4) {
+        graph
+            .set_property(node(n), STAMP, i64::from(n) * 1000 - 500_000)
+            .unwrap();
+        graph
+            .set_property(node(n), SERIAL, u128::from(n) << 90 | 7)
+            .unwrap();
+    }
+    for n in 600..640_u16 {
+        graph
+            .set_property(node(u32::from(n)), SCORE, f64::from(n) - 620.25)
+            .unwrap();
+        graph
+            .set_property(
+                node(u32::from(n)),
+                TAG,
+                [1, 2, u8::try_from(n % 256).unwrap()],
+            )
+            .unwrap();
+    }
+    // Both halves of a block of the widest values, and one of the next.
+    for n in 100..260_u16 {
+        graph
+            .set_property(
+                node(u32::from(n)),
+                HASH,
+                [u8::try_from(n % 251).unwrap(); 32],
+            )
+            .unwrap();
+    }
+    graph.set_property(node(1399), SMALL, 200).unwrap();
+    graph.remove_property(node(10), STAMP).unwrap();
 }
 
 /// The graph of the file: the same bytes whenever it is built.
@@ -130,29 +167,7 @@ fn sample() -> Graph {
     graph.add_node_label(node(5), FAR).unwrap();
     graph.add_node_label(node(1399), FAR).unwrap();
     graph.remove_node_label(node(3), POSTED).unwrap();
-    // Properties over several blocks, with gaps.
-    for n in (0..NODES).filter(|n| n % 5 != 4) {
-        graph
-            .set_property(node(n), STAMP, i64::from(n) * 1000 - 500_000)
-            .unwrap();
-        graph
-            .set_property(node(n), SERIAL, u128::from(n) << 90 | 7)
-            .unwrap();
-    }
-    for n in 600..640_u16 {
-        graph
-            .set_property(node(u32::from(n)), SCORE, f64::from(n) - 620.25)
-            .unwrap();
-        graph
-            .set_property(
-                node(u32::from(n)),
-                TAG,
-                [1, 2, u8::try_from(n % 256).unwrap()],
-            )
-            .unwrap();
-    }
-    graph.set_property(node(1399), SMALL, 200).unwrap();
-    graph.remove_property(node(10), STAMP).unwrap();
+    add_properties(&mut graph);
     // A node removed, with what it had.
     graph.remove_node(node(8)).unwrap();
     graph
@@ -223,12 +238,13 @@ fn told(graph: &Graph) -> String {
         }
         writeln!(
             out,
-            " {:?} {:?} {:?} {:?} {:?}",
+            " {:?} {:?} {:?} {:?} {:?} {:?}",
             graph.property(n, STAMP),
             graph.property(n, SCORE),
             graph.property(n, TAG),
             graph.property(n, SERIAL),
-            graph.property(n, SMALL)
+            graph.property(n, SMALL),
+            graph.property(n, HASH)
         )
         .unwrap();
     }

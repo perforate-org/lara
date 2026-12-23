@@ -1,7 +1,7 @@
 //! The columns as the tokens they name: what a checked open reads back of columns a graph
 //! saved, whatever other tokens they held.
 
-use super::{Columns, body_key, index_key, table_key, top_key, values_key};
+use super::{Columns, body_key, halved, index_key, seconds_key, table_key, top_key, values_key};
 use crate::node::aside::{whole_units, within};
 use crate::store::memory::Memory;
 use crate::store::{PAGE, Span, Store, lemma_rebased, rebased};
@@ -40,6 +40,9 @@ impl Columns {
         ||| 0 <= k < 0x100_0000_0000 && self.entry(k / 0x100_0000, k % 0x100_0000) != 0
         ||| 0x100_0000_0000 <= k < 0x200_0000_0000
             && self.entry((k - 0x100_0000_0000) / 0x100_0000, (k - 0x100_0000_0000) % 0x100_0000) != 0
+        ||| 0x200_0000_0000 <= k < 0x300_0000_0000
+            && self.entry((k - 0x200_0000_0000) / 0x100_0000, (k - 0x200_0000_0000) % 0x100_0000) != 0
+            && self.bodies@.contains_key(k) && halved(self.width_of((k - 0x200_0000_0000) / 0x100_0000) as int)
     }
 
     /// The columns holding only the tokens they name.
@@ -176,6 +179,13 @@ impl Columns {
                 let v = values_key(c, b);
                 assert((v - 0x100_0000_0000) / 0x100_0000 == c && (v - 0x100_0000_0000) % 0x100_0000 == b);
                 assert(self.names_body(v));
+                let s = seconds_key(c, b);
+                assert((s - 0x200_0000_0000) / 0x100_0000 == c && (s - 0x200_0000_0000) % 0x100_0000 == b);
+                if halved(self.width_of(c) as int) {
+                    assert(self.second_ok(id, c, b, self.width_of(c) as int));
+                    assert(self.names_body(s));
+                    assert(n.second_entry(c, b) == self.second_entry(c, b));
+                }
                 assert(n.body(c, b) == self.body(c, b));
                 assert(n.vals_entry(c, b) == self.vals_entry(c, b));
                 assert(n.vals(c, b) == self.vals(c, b));
@@ -215,9 +225,13 @@ impl Columns {
                 let (c, b) = (k / 0x100_0000, k % 0x100_0000);
                 assert(body_key(c, b) == k);
                 assert(self.body_ok(id, c, b));
-            } else {
+            } else if k < 0x200_0000_0000 {
                 let (c, b) = ((k - 0x100_0000_0000) / 0x100_0000, (k - 0x100_0000_0000) % 0x100_0000);
                 assert(values_key(c, b) == k);
+                assert(self.body_ok(id, c, b));
+            } else {
+                let (c, b) = ((k - 0x200_0000_0000) / 0x100_0000, (k - 0x200_0000_0000) % 0x100_0000);
+                assert(seconds_key(c, b) == k);
                 assert(self.body_ok(id, c, b));
             }
         }
@@ -377,7 +391,13 @@ impl Columns {
                 assert(k / 0x100_0000 == c && k % 0x100_0000 == b);
                 let v = values_key(c, b);
                 assert((v - 0x100_0000_0000) / 0x100_0000 == c && (v - 0x100_0000_0000) % 0x100_0000 == b);
+                let s = seconds_key(c, b);
                 assert(n.body(c, b) == self.body(c, b));
+                if halved(self.width_of(c) as int) {
+                    assert(self.second_ok(id, c, b, self.width_of(c) as int));
+                    assert(n.bodies@.contains_key(s));
+                    assert(n.second_entry(c, b) == self.second_entry(c, b));
+                }
                 assert(n.vals_entry(c, b) == self.vals_entry(c, b));
                 assert(n.vals(c, b) == self.vals(c, b));
             }

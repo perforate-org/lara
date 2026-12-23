@@ -3,7 +3,7 @@
 //! one a column has, no column past the last the root page names declared is, and each value a
 //! head marks lies between its bounds.
 
-use super::{CELLS, Columns, TOP};
+use super::{CELLS, Columns, MAX_COLUMN_WIDTH, TOP};
 #[cfg(verus_keep_ghost)]
 use super::{
     be_at, body_key, bounded, floor_at, index_key, table_key, top_key, value_at, values_key,
@@ -31,6 +31,7 @@ use vstd::prelude::*;
 use vstd::resource::Loc;
 
 mod bodies;
+mod values;
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -740,7 +741,7 @@ impl Columns {
         let wrong = if width == 0 {
             index != 0 || top != 0
         } else {
-            width > 16 || u32::from(c) >= declared
+            width > u32::from(MAX_COLUMN_WIDTH) || u32::from(c) >= declared
         };
         if wrong {
             return false;

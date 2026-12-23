@@ -23,6 +23,8 @@ const WIDEST: EdgeLabel = EdgeLabel::new(3);
 const LABELS: [EdgeLabel; 6] = [PLAIN, WIDE, NARROW, BOTH, FAR, WIDEST];
 /// A column of four bytes.
 const SCORE: Property<()> = Property::new(3);
+/// A column of 32 bytes, whose values take two extents a block.
+const HASH: Property<()> = Property::new(5);
 const NODES: u32 = 160;
 /// The node whose heads, one for each of [`MANY`] labels, are kept in a tree of leaves.
 const TREED: u32 = 1;
@@ -81,6 +83,7 @@ fn build(graph: &mut Graph) {
     low.declare_width(NARROW, Width::new(3).unwrap_or(Width::none()))
         .ok();
     low.declare_column(SCORE, 4).ok();
+    low.declare_column(HASH, 32).ok();
     let mut x: u32 = 1;
     for i in 0..2500_u32 {
         x ^= x << 13;
@@ -99,6 +102,7 @@ fn build(graph: &mut Graph) {
         };
         if i % 7 == 0 {
             low.set_node_value(a, SCORE, &bytes).ok();
+            low.set_node_value(a, HASH, &[bytes[0]; 32]).ok();
             low.set_node_labels(b, &[NodeLabel::new(1), NodeLabel::new(70)])
                 .ok();
         }
@@ -169,6 +173,7 @@ fn read_each_node(graph: &Graph) {
         let _ = low.edge_degrees(n);
         let _ = low.node_labels_into(n, &mut labels);
         let _ = low.node_value(n, SCORE, &mut out);
+        let _ = low.node_value(n, HASH, &mut [0; 32]);
         for direction in DIRECTIONS {
             low.label_edges(n, direction, &mut groups);
             for group in &groups {
@@ -281,6 +286,8 @@ fn apply(graph: &mut Graph, write: &Write) {
         }
         Write::Score(a, x) => {
             low.set_node_value(node(a), SCORE, &x.to_le_bytes()).ok();
+            let [byte, ..] = x.to_le_bytes();
+            low.set_node_value(node(a), HASH, &[byte; 32]).ok();
         }
         Write::Label(a, l) => {
             low.set_node_labels(node(a), &[NodeLabel::new(u16::from(l))])

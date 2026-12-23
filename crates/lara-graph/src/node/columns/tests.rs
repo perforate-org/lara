@@ -44,20 +44,20 @@ fn node_ids_up_to_2_pow_32_find_their_tables_through_the_top_page() {
         0x1_0000_0000 - 1,
     ];
     for (i, &n) in nodes.iter().enumerate().rev() {
-        store.ensure(5).unwrap();
+        store.ensure(6).unwrap();
         let value = u32::try_from(i).unwrap().to_be_bytes();
         columns.set(&mut store, 3, n, &value).unwrap();
     }
-    store.ensure(5).unwrap();
+    store.ensure(6).unwrap();
     columns
         .set(&mut store, 4, first + 1, &[0, 0, 0, 9])
         .unwrap();
     let mut out = [0; 4];
     for (i, &n) in nodes.iter().enumerate() {
-        assert!(columns.read(&store, 3, n, &mut out));
+        assert_eq!(columns.read(&store, 3, n, &mut out), Ok(true));
         assert_eq!(u32::from_be_bytes(out), u32::try_from(i).unwrap());
     }
-    assert!(!columns.read(&store, 3, first + 1, &mut out));
+    assert_eq!(columns.read(&store, 3, first + 1, &mut out), Ok(false));
     let all: Vec<(u64, u32)> = nodes.iter().copied().zip(0..).collect();
     assert_eq!(listed(&columns, &store, 3, (0, u128::MAX)), all);
     assert_eq!(listed(&columns, &store, 3, (2, 4)), all[2..5]);
