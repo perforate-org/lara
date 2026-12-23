@@ -585,6 +585,13 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         }
     }
 
+    /// The number of each property declared, ascending: for a caller that reads whatever a node
+    /// has, without knowing under which properties. It reads up to the last one declared.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub fn columns(self) -> impl Iterator<Item = u16> + 'g {
+        self.graph.declared_columns()
+    }
+
     /// Fills `out` with `v`'s value of `property`, as bytes; whether it has one. `out` is
     /// unchanged when it has none.
     ///
