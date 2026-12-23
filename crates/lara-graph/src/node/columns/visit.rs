@@ -1,12 +1,16 @@
 //! Visiting a column's values in ascending node order, those from a low to a high bound: a table
 //! page none of whose blocks has a head is passed over whole, and so is a block without one, a
 //! block whose bounds lie outside them and a bitmap byte of no values. A block's bitmap and the
-//! entry of its values are read in one read, its values in another.
+//! entry of its values are read in one read, its values in another. A column of values in two
+//! extents a block is visited apart, in [`wide`].
+
+mod wide;
 
 use super::{Columns, ENTRIES, FLOOR};
 #[cfg(verus_keep_ghost)]
 use super::{
-    at_of, be, be_at, body_as, body_key, bounded, floor_at, lemma_be_room, values_as, values_key,
+    at_of, be, be_at, body_as, body_key, bounded, floor_at, halved, lemma_be_room, room, values_as,
+    values_key,
 };
 use crate::bucket::read::sink::Until;
 #[cfg(verus_keep_ghost)]
@@ -75,50 +79,67 @@ impl Columns {
 }
 
 impl Columns {
-    /// A column's values are at most 16 bytes wide.
+    /// A column's values are at most 32 bytes wide.
     pub(crate) proof fn lemma_narrow<M: Memory>(&self, store: &Store<M>, c: int)
         requires
             self.wf(store),
             0 <= c < 65536,
         ensures
-            self.width_of(c) <= 16,
+            self.width_of(c) <= 32,
     {
         assert(self.index_ok(store.id(), c));
     }
 
     /// Node `n`'s value in column `c`, if it has one, is as wide as the column, and spells no
-    /// number past a `u128`.
+    /// number past those of 32 bytes, nor past a `u128` where it is no wider than 16.
     pub(crate) proof fn lemma_wide<M: Memory>(&self, store: &Store<M>, c: int, n: int)
         requires
             self.wf(store),
             0 <= c < 65536,
             0 <= n < 0x1_0000_0000,
         ensures
-            self.value(c, n) matches Some(v) ==> v.len() == self.width_of(c) && be(v) <= u128::MAX,
+            self.value(c, n) matches Some(v) ==> v.len() == self.width_of(c) && be(v) < room(32)
+                && (!halved(self.width_of(c) as int) ==> be(v) <= u128::MAX),
     {
         if let Some(v) = self.value(c, n) {
             let (b, x, w) = (n / 256, n % 256, self.width_of(c) as int);
             assert(self.index_ok(store.id(), c));
             assert(self.body_ok(store.id(), c, b));
-            assert(x * w + w <= 256 * w && 0 <= x * w) by (nonlinear_arith)
-                requires 0 <= x < 256, 1 <= w <= 16;
+            let y = self.lemma_extent(store.id(), c, b, x);
             assert(v.len() == w);
             lemma_be_room(v);
-            lemma_room_grows(v.len(), 16);
+            lemma_room_grows(v.len(), 32);
+            if !halved(w) {
+                lemma_room_grows(v.len(), 16);
+            }
             lemma_room_16();
         }
     }
 
-    /// Every value of column `c` lies within the widest bounds: a node has one in them exactly
-    /// when it has one.
+    /// Every value of column `c`, no wider than 16 bytes, lies within the widest bounds of a
+    /// `u128`: a node has one in them exactly when it has one.
     pub(crate) proof fn lemma_whole<M: Memory>(&self, store: &Store<M>, c: int)
         requires
             self.wf(store),
             0 <= c < 65536,
+            !halved(self.width_of(c) as int),
         ensures
             forall|n: int| 0 <= n < 0x1_0000_0000 ==> #[trigger] self.holds_in(c, n, 0, u128::MAX as int) == self.holds(c, n),
     {
         assert forall|n: int| 0 <= n < 0x1_0000_0000 implies #[trigger] self.holds_in(c, n, 0, u128::MAX as int) == self.holds(c, n) by {
+            self.lemma_wide(store, c, n);
+        }
+    }
+
+    /// As [`Self::lemma_whole`], for values of any width, of the least number and the greatest.
+    pub(crate) proof fn lemma_whole_wide<M: Memory>(&self, store: &Store<M>, c: int)
+        requires
+            self.wf(store),
+            0 <= c < 65536,
+        ensures
+            forall|n: int| 0 <= n < 0x1_0000_0000 ==> #[trigger] self.holds_in(c, n, 0, room(32) - 1) == self.holds(c, n),
+    {
+        assert forall|n: int| 0 <= n < 0x1_0000_0000 implies #[trigger] self.holds_in(c, n, 0, room(32) - 1) == self.holds(c, n) by {
             self.lemma_wide(store, c, n);
         }
     }
@@ -131,7 +152,7 @@ impl Columns {
         requires
             self.entry(c, b) != 0,
             0 <= b < 0x100_0000,
-            1 <= self.width_of(c) <= 16,
+            1 <= self.width_of(c) <= 32,
             256 * self.width_of(c) <= self.vals(c, b).len(),
             0 <= lo <= x < 256,
             bit_in(self.body(c, b), x),
@@ -331,14 +352,15 @@ fn within_wide(value: &[u8], bounds: &(u128, u128)) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Columns {
-    /// Calls `f` with each node from `from` on that has a value in `column`, which is declared,
-    /// within `bounds`, and the value, ascending, until it breaks; returns the break value. The proofs
+    /// Calls `f` with each node from `from` on that has a value in `column`, which is declared, of
+    /// values no wider than 16 bytes, within `bounds`, and the value, ascending, until it breaks; returns the break value. The proofs
     /// note each node in `log` and its value in `values`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             store.wf(),
             self.wf(store),
             self.width_of(column as int) != 0,
+            !halved(self.width_of(column as int) as int),
             from <= 0x1_0000_0000,
             targets(old(sink)@).len() == 0,
             worth(old(sink)@).len() == 0,
@@ -377,7 +399,7 @@ impl Columns {
             store.wf() && self.wf(store) && c == column as int,
             table != 0 ==> at < 32768 && table == self.table_of(c, at as int),
             marked == |n: int| self.holds_in(column as int, n, bounds.0 as int, bounds.1 as int),
-            self.at(&slot, column, from) && from < upto && upto == 0x1_0000_0000,
+            self.at(&slot, column, from) && !halved(slot.width as int) && from < upto && upto == 0x1_0000_0000,
             b <= 0x100_0000 && lo < 256 && b * 256 + lo >= from,
             lo != 0 ==> b * 256 + lo == from,
             visited(targets(sink@), marked, from as int, reach(b * 256 + lo, upto as int), false),
@@ -543,6 +565,7 @@ impl Columns {
             store.wf(),
             self.wf(store),
             self.at(slot, slot.column, from as u64),
+            !halved(slot.width as int),
             0 <= from < 0x1_0000_0000,
             block.number < 0x100_0000,
             block.entry != 0,

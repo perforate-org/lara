@@ -150,7 +150,7 @@ impl<M: Memory> Graph<M> {
     ///
     /// [`Error::UnknownNode`] when `v` is not a node, [`Error::Deleted`] when it is deleted (a
     /// deleted node has no values: [`Self::remove_node`] takes them away),
-    /// [`Error::WrongWidth`] when `V` is wider than 16 bytes or values of another width were
+    /// [`Error::WrongWidth`] when `V` is wider than 32 bytes or values of another width were
     /// written under `property`,
     /// [`Error::WrongKind`] when values as wide and of another kind were, [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -323,7 +323,7 @@ impl<M: Memory> Graph<M> {
     ///
     /// # Errors
     ///
-    /// [`Error::WrongWidth`] when `V` is wider than 16 bytes or `property` is declared with
+    /// [`Error::WrongWidth`] when `V` is wider than 32 bytes or `property` is declared with
     /// another width, [`Error::WrongKind`] when it is declared as wide with another kind,
     /// [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>

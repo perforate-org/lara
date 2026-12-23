@@ -20,15 +20,15 @@ use crate::graph::model::mark_of;
 use crate::node::NodeState;
 #[cfg(verus_keep_ghost)]
 use crate::node::columns::Columns;
+use crate::node::columns::{Column, MAX_COLUMN_WIDTH, ONE_PAGE};
 #[cfg(verus_keep_ghost)]
-use crate::node::columns::worth;
-use crate::node::columns::{Column, MAX_COLUMN_WIDTH};
+use crate::node::columns::{halved, worth};
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::{aside_kept, lemma_none, visited};
 use crate::store::memory::Memory;
+use crate::store::spell::{Number, number};
 #[cfg(verus_keep_ghost)]
-use crate::store::spell::be;
-use crate::store::spell::number;
+use crate::store::spell::{be, room};
 use core::ops::{Bound, ControlFlow};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -103,18 +103,38 @@ impl<M: Memory> Graph<M> {
     }
 
     /// A node's value in `column`, if it has one, is as wide as the column, and spells no
-    /// number past a `u128`.
+    /// number past those of 32 bytes, nor past a `u128` where it is no wider than 16.
     proof fn lemma_values_narrow(&self, column: Column, n: int)
         requires
             self.inv(),
             0 <= n < 0x1_0000_0000,
         ensures
             self.value_of(NodeId::numbered(n as u32), column) matches Some(v)
-                ==> v.len() == self.column_width_of(column) && be(v) <= u128::MAX,
+                ==> v.len() == self.column_width_of(column) && be(v) < room(32)
+                    && (!halved(self.column_width_of(column) as int) ==> be(v) <= u128::MAX),
     {
         self.lemma_columns_held();
         NodeId::lemma_number(n as u32);
         self.columns.lemma_wide(&self.store, column.number() as int, n);
+    }
+
+    /// A range of `column` that `marked` finds no node of, when none of its values can lie in it.
+    proof fn lemma_none_held(&self, column: Column, marked: spec_fn(int) -> bool)
+        requires
+            self.inv(),
+            forall|n: int| 0 <= n < 0x1_0000_0000 && #[trigger] marked(n)
+                ==> match self.value_of(NodeId::numbered(n as u32), column) {
+                    Some(v) => be(v) >= room(32)
+                        || !halved(self.column_width_of(column) as int) && be(v) > u128::MAX,
+                    None => false,
+                },
+        ensures
+            visited(Seq::empty(), marked, 0, 0x1_0000_0000, false),
+    {
+        lemma_none(marked, 0);
+        assert forall|n: int| 0 <= n < 0x1_0000_0000 implies !#[trigger] marked(n) by {
+            self.lemma_values_narrow(column, n);
+        }
     }
 
     /// A column without a width holds no node's value.
@@ -374,7 +394,7 @@ impl<M: Memory> Graph<M> {
         } else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(w <= 16);
+                assert(w <= 32);
             }
             Some(w)
         }
@@ -396,10 +416,6 @@ impl<M: Memory> Graph<M> {
             r matches Ok(has) ==> !has ==> final(out)@ == old(out)@,
             v.number() >= self.nodes() ==> r == Err::<bool, Error>(Error::UnknownNode),
     ))]
-    #[expect(
-        clippy::as_conversions,
-        reason = "a slice's length; Verus has no `u64::try_from`"
-    )]
     pub(crate) fn node_value(
         &self,
         v: NodeId,
@@ -411,15 +427,7 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.lemma_columns_held();
         }
-        let width = self.columns.width(&self.store, column.id());
-        if width == 0 {
-            return Err(Error::UndeclaredColumn);
-        }
-        if out.len() as u64 != u64::from(width) {
-            return Err(Error::WrongWidth);
-        }
-        let has = self.columns.read(&self.store, column.id(), n, out);
-        Ok(has)
+        self.columns.read(&self.store, column.id(), n, out)
     }
 
     /// Gives `v` the value `value` in `column`.
@@ -468,7 +476,7 @@ impl<M: Memory> Graph<M> {
             let ghost before = *self;
             self.lemma_columns_held();
         }
-        let ensured = self.store.ensure(5);
+        let ensured = self.store.ensure(6);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_columns_moved(&before);
@@ -542,7 +550,7 @@ impl<M: Memory> Graph<M> {
             let ghost before = *self;
             self.lemma_columns_held();
         }
-        let ensured = self.store.ensure(7);
+        let ensured = self.store.ensure(8);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_columns_moved(&before);
@@ -683,7 +691,8 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.lemma_columns_held();
         }
-        if self.columns.width(&self.store, column.id()) == 0 {
+        let width = self.columns.width(&self.store, column.id());
+        if width == 0 {
             return Err(Error::UndeclaredColumn);
         }
         let from = match after {
@@ -694,14 +703,24 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.lemma_columns_held();
         }
-        let r = self
-            .columns
-            .visit(&self.store, column.id(), from, (0, u128::MAX), &mut sink);
+        let r = if u64::from(width) > ONE_PAGE {
+            let all = (Number::least(), Number::greatest());
+            self.columns
+                .visit_wide(&self.store, column.id(), from, &all, &mut sink)
+        } else {
+            self.columns
+                .visit(&self.store, column.id(), from, (0, u128::MAX), &mut sink)
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
             let c = column.number() as int;
-            self.columns.lemma_whole(&self.store, c);
-            let a = |n: int| self.columns.holds_in(c, n, 0, u128::MAX as int);
+            let most = if halved(width as int) { room(32) - 1 } else { u128::MAX as int };
+            if halved(width as int) {
+                self.columns.lemma_whole_wide(&self.store, c);
+            } else {
+                self.columns.lemma_whole(&self.store, c);
+            }
+            let a = |n: int| self.columns.holds_in(c, n, 0, most);
             let b = |n: int| n < 0x1_0000_0000 && self.value_of(NodeId::numbered(n as u32), column) is Some;
             assert forall|n: int| from <= n < 0x1_0000_0000 implies #[trigger] a(n) == b(n) by {
                 NodeId::lemma_number(n as u32);
@@ -772,14 +791,19 @@ impl<M: Memory> Graph<M> {
             self.lemma_columns_held();
             self.columns.lemma_narrow(&self.store, column.number() as int);
         }
-        let range = (number(low), number(high));
-        let r = self
-            .columns
-            .visit(&self.store, column.id(), from, range, &mut sink);
+        let r = if u64::from(width) > ONE_PAGE {
+            let range = (Number::of(low), Number::of(high));
+            self.columns
+                .visit_wide(&self.store, column.id(), from, &range, &mut sink)
+        } else {
+            let range = (number(low), number(high));
+            self.columns
+                .visit(&self.store, column.id(), from, range, &mut sink)
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
             let c = column.number() as int;
-            let a = |n: int| self.columns.holds_in(c, n, range.0 as int, range.1 as int);
+            let a = |n: int| self.columns.holds_in(c, n, be(low@) as int, be(high@) as int);
             let b = |n: int| n < 0x1_0000_0000
                 && match self.value_of(NodeId::numbered(n as u32), column) {
                     Some(v) => be(low@) <= be(v) && be(v) <= be(high@),
@@ -851,6 +875,9 @@ impl<M: Memory> Graph<M> {
                     None => false,
                 };
         }
+        if u64::from(width) > ONE_PAGE {
+            return self.visit_wide_values_within_into(column, range, sink);
+        }
         let wide = usize::from(width);
         let low = match range.0 {
             Bound::Included(end) if end.len() == wide => Some(number(end)),
@@ -867,10 +894,7 @@ impl<M: Memory> Graph<M> {
         let (Some(low), Some(high)) = (low, high) else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_none(marked, 0);
-                assert forall|n: int| 0 <= n < 0x1_0000_0000 implies !#[trigger] marked(n) by {
-                    self.lemma_values_narrow(column, n);
-                }
+                self.lemma_none_held(column, marked);
                 assert(targets(sink@) =~= Seq::<u32>::empty());
             }
             return Ok((None, sink));
@@ -882,6 +906,92 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             let a = |n: int| self.columns.holds_in(c, n, bounds.0 as int, bounds.1 as int);
+            assert forall|n: int| 0 <= n < 0x1_0000_0000 implies #[trigger] a(n) == marked(n) by {
+                NodeId::lemma_number(n as u32);
+                self.lemma_values_narrow(column, n);
+            }
+            lemma_visited_agree(targets(sink@), a, marked, 0, 0x1_0000_0000, r is Some);
+            assert forall|i: int| 0 <= i < targets(sink@).len() implies #[trigger] self.value_of(NodeId::numbered(targets(sink@)[i]), column)
+                == Some(worth(sink@)[i]) by {
+                NodeId::lemma_number(targets(sink@)[i]);
+                assert(0 <= targets(sink@)[i] < 0x1_0000_0000);
+            }
+        }
+        Ok((r, sink))
+    }
+
+    /// As [`Self::visit_node_values_within_into`], for a column of values wider than a number an
+    /// integer holds.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] when an end is not as wide as the column.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+            sink.ok(),
+            sink@.len() == 0,
+            halved(self.column_width_of(column) as int),
+        ensures
+            r matches Ok((stop, s)) ==> visited(targets(s@), |n: int| n < 0x1_0000_0000
+                && match self.value_of(NodeId::numbered(n as u32), column) {
+                    Some(v) => holds_value(range, v),
+                    None => false,
+                },
+                0, 0x1_0000_0000, stop is Some),
+            r matches Ok((_, s)) ==> s.ok() && forall|i: int| 0 <= i < targets(s@).len()
+                ==> #[trigger] self.value_of(NodeId::numbered(targets(s@)[i]), column) == Some(worth(s@)[i]),
+            r matches Err(e) ==> e == Error::WrongWidth,
+            r is Err <==> !(fits(range.0, self.column_width_of(column) as int) && fits(range.1, self.column_width_of(column) as int)),
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn visit_wide_values_within_into<B, S: Until<B>>(
+        &self,
+        column: Column,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+        sink: S,
+    ) -> Result<(Option<B>, S), Error> {
+        let mut sink = sink;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            self.lemma_columns_held();
+            self.columns.lemma_narrow(&self.store, column.number() as int);
+            let ghost c = column.number() as int;
+            let ghost marked = |n: int| n < 0x1_0000_0000
+                && match self.value_of(NodeId::numbered(n as u32), column) {
+                    Some(v) => holds_value(range, v),
+                    None => false,
+                };
+        }
+        let wide = usize::from(self.columns.width(&self.store, column.id()));
+        let low = match range.0 {
+            Bound::Included(end) if end.len() == wide => Some(Number::of(end)),
+            Bound::Excluded(end) if end.len() == wide => Number::of(end).next(),
+            Bound::Unbounded => Some(Number::least()),
+            Bound::Included(_) | Bound::Excluded(_) => return Err(Error::WrongWidth),
+        };
+        let high = match range.1 {
+            Bound::Included(end) if end.len() == wide => Some(Number::of(end)),
+            Bound::Excluded(end) if end.len() == wide => Number::of(end).before(),
+            Bound::Unbounded => Some(Number::greatest()),
+            Bound::Included(_) | Bound::Excluded(_) => return Err(Error::WrongWidth),
+        };
+        let (Some(low), Some(high)) = (low, high) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_none_held(column, marked);
+                assert(targets(sink@) =~= Seq::<u32>::empty());
+            }
+            return Ok((None, sink));
+        };
+        let bounds = (low, high);
+        let r = self
+            .columns
+            .visit_wide(&self.store, column.id(), 0, &bounds, &mut sink);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let a = |n: int| self.columns.holds_in(c, n, bounds.0.value() as int, bounds.1.value() as int);
             assert forall|n: int| 0 <= n < 0x1_0000_0000 implies #[trigger] a(n) == marked(n) by {
                 NodeId::lemma_number(n as u32);
                 self.lemma_values_narrow(column, n);

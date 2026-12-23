@@ -3,8 +3,10 @@
 //! Node ids are cut into blocks of 256 (`n / 256`); a column keeps, for each block that has any
 //! of its values, a head (a bitmap of the block's nodes that have one, where their values are,
 //! and bounds on them) and the values: a value's room for each of the block's nodes, nothing
-//! else, so that values of 1, 2, 4, 8 or 16 bytes fill an extent of their class exactly. Every page
-//! and extent is held aside, outside the bytes the graph's records own; the graph names the root
+//! else, so that values of 1, 2, 4, 8 or 16 bytes fill an extent of their class exactly. A block's
+//! values wider than 16 bytes outgrow a page, the largest extent, and take two, of 128 nodes
+//! each; what they need beside is done apart, so that the narrower ones pay for none of it. Every
+//! page and extent is held aside, outside the bytes the graph's records own; the graph names the root
 //! in the store's header when it saves itself.
 //!
 //! ```text
@@ -19,10 +21,12 @@
 //! table page       512 entries (u64), one per block: its head's offset plus its class, 0 where
 //!                  none is
 //! head             32 bytes of bitmap, bit `x % 8` of byte `x / 8` set where node offset `x`
-//!                  has a value, then the values' offset plus their class (u64), then two values:
-//!                  one no greater and one no less than each value the bitmap marks, compared as
+//!                  has a value, then the values' offset plus their class (u64), then, only
+//!                  where they are wider than 16 bytes, those of the second extent of them
+//!                  (u64), then two values: one no greater and one no less than each value the bitmap marks, compared as
 //!                  big-endian numbers, so that a range scan passes over a block outside it
-//! values           256 values of the column's width, node offset `x`'s at `x` times it
+//! values           256 values of the column's width, node offset `x`'s at `x` times it; wider
+//!                  than 16 bytes, 128, the second extent's those of the offsets from 128 on
 //! ```
 
 mod check;
@@ -35,6 +39,7 @@ mod visit;
 pub(crate) use visit::worth;
 mod write;
 
+use crate::error::Error;
 use crate::node::aside;
 #[cfg(verus_keep_ghost)]
 use crate::node::aside::{bit_in, u32_in, u64_in};
@@ -73,7 +78,7 @@ numbered!(
         reason = "exported to the proofs only; a property's type sets it"
     )
 )]
-pub const MAX_COLUMN_WIDTH: u8 = 16;
+pub const MAX_COLUMN_WIDTH: u8 = 32;
 
 /// Columns per directory page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -102,6 +107,25 @@ const BITMAP: u64 = 32;
 /// Where a head keeps the bound below its block's values, and the one above them past it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const FLOOR: u64 = 40;
+
+/// The widest value whose block's values fill no more than a page, the largest extent: a block
+/// of wider ones keeps those of its nodes from [`HALF`] on in a second extent.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const ONE_PAGE: u64 = 16;
+
+/// Nodes of a block whose values one extent holds, where they take two.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const HALF: u64 = 128;
+
+/// Where the head of a block whose values take two extents keeps the second's entry, and the
+/// bounds past it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const SECOND: u64 = 40;
+
+/// Where the head of a block whose values take two extents keeps the bound below them, and the
+/// one above them past it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const WIDE_FLOOR: u64 = 48;
 
 /// Where a node's value would sit: its column, the column's directory page, width and index
 /// page, and the node's block and offset there.
@@ -176,6 +200,26 @@ pub(crate) open spec fn values_key(c: int, b: int) -> int {
     0x100_0000_0000 + body_key(c, b)
 }
 
+/// The key of column `c`'s second extent of values of block `b`: past every first's.
+pub(crate) open spec fn seconds_key(c: int, b: int) -> int {
+    0x200_0000_0000 + body_key(c, b)
+}
+
+/// Whether a block's values, `w` bytes wide, take two extents.
+pub(crate) open spec fn halved(w: int) -> bool {
+    w > 16
+}
+
+/// The nodes of a block whose values, `w` bytes wide, one extent holds.
+pub(crate) open spec fn stretch(w: int) -> int {
+    if halved(w) { 128 } else { 256 }
+}
+
+/// A block's values, `w` bytes wide, of which `first` and `second` are the extents.
+pub(crate) open spec fn joined_values(w: int, first: Seq<u8>, second: Seq<u8>) -> Seq<u8> {
+    if halved(w) { first.subrange(0, 128 * w) + second.subrange(0, 128 * w) } else { first }
+}
+
 /// The class of an entry's extent.
 pub(crate) open spec fn class_of(e: u64) -> int {
     (e % 16) as int
@@ -193,7 +237,7 @@ pub(crate) open spec fn value_at(w: int, x: int) -> int {
 
 /// Where a head keeps the bound below its values, and the one above them past it.
 pub(crate) open spec fn floor_at(w: int) -> int {
-    40
+    if halved(w) { 48 } else { 40 }
 }
 
 /// The `w` bytes of `bytes` at `at`, as a big-endian number.
@@ -221,19 +265,19 @@ pub(crate) open spec fn extent_as(e: u64, len: int) -> bool {
 }
 
 /// Whether `bytes`, a head of values `w` wide, is as entry `e` says: an extent of `e`'s class,
-/// with room for the bitmap, the values' entry and the bounds.
+/// with room for the bitmap, the values' entries and the bounds.
 pub(crate) open spec fn body_as(e: u64, w: int, bytes: Seq<u8>) -> bool {
     &&& extent_as(e, bytes.len() as int)
-    &&& 1 <= w <= 16
-    &&& 40 + 2 * w <= bytes.len()
+    &&& 1 <= w <= 32
+    &&& floor_at(w) + 2 * w <= bytes.len()
 }
 
-/// Whether `bytes`, the values `w` wide of a block, are as entry `e` says: an extent of `e`'s
-/// class, with room for 256 values.
+/// Whether `bytes`, an extent of the values `w` wide of a block, are as entry `e` says: an extent
+/// of `e`'s class, with room for the values of as many nodes as it holds.
 pub(crate) open spec fn values_as(e: u64, w: int, bytes: Seq<u8>) -> bool {
     &&& extent_as(e, bytes.len() as int)
-    &&& 1 <= w <= 16
-    &&& 256 * w <= bytes.len()
+    &&& 1 <= w <= 32
+    &&& stretch(w) * w <= bytes.len()
 }
 
 impl Columns {
@@ -306,9 +350,35 @@ impl Columns {
         u64_in(self.body(c, b), 4)
     }
 
-    /// Column `c`'s values of block `b`, as their token holds them.
-    pub(crate) closed spec fn vals(&self, c: int, b: int) -> Seq<u8> {
+    /// The entry of column `c`'s second extent of values of block `b`, as its head holds it.
+    pub(crate) closed spec fn second_entry(&self, c: int, b: int) -> u64 {
+        u64_in(self.body(c, b), 5)
+    }
+
+    /// Column `c`'s first extent of values of block `b`, as its token holds it.
+    pub(crate) closed spec fn first(&self, c: int, b: int) -> Seq<u8> {
         self.bodies@[values_key(c, b)].bytes()
+    }
+
+    /// Column `c`'s second extent of values of block `b`, as its token holds it.
+    pub(crate) closed spec fn second(&self, c: int, b: int) -> Seq<u8> {
+        self.bodies@[seconds_key(c, b)].bytes()
+    }
+
+    /// Column `c`'s values of block `b`, as their tokens hold them.
+    pub(crate) closed spec fn vals(&self, c: int, b: int) -> Seq<u8> {
+        joined_values(self.width_of(c) as int, self.first(c, b), self.second(c, b))
+    }
+
+    /// The key of the extent that holds the value of node offset `x` of column `c`'s block `b`.
+    pub(crate) closed spec fn extent_key(&self, c: int, b: int, x: int) -> int {
+        if x < stretch(self.width_of(c) as int) { values_key(c, b) } else { seconds_key(c, b) }
+    }
+
+    /// Where the value of node offset `x` of column `c`'s block `b` starts in the store.
+    pub(crate) closed spec fn value_start(&self, c: int, b: int, x: int) -> int {
+        let w = self.width_of(c) as int;
+        if x < stretch(w) { at_of(self.vals_entry(c, b)) + x * w } else { at_of(self.second_entry(c, b)) + (x - 128) * w }
     }
 
     /// Node `n`'s value in column `c`, if it has one.
@@ -361,7 +431,7 @@ impl Columns {
     /// Whether column `c`'s width is one a column has, and its top page's token is held, if
     /// its cell names one: only a declared column has one, or a first index page.
     closed spec fn index_ok(&self, id: Loc, c: int) -> bool {
-        &&& self.width_of(c) <= 16
+        &&& self.width_of(c) <= 32
         &&& self.index_of(c) != 0 ==> self.width_of(c) != 0
         &&& self.top_of(c) != 0 ==> {
             &&& self.width_of(c) != 0
@@ -392,6 +462,15 @@ impl Columns {
         &&& forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 32768 ==> #[trigger] self.table_ok(id, c, t)
     }
 
+    /// Whether column `c`'s second extent of the values, `w` wide, of block `b` is held where
+    /// the block's head says.
+    pub(crate) closed spec fn second_ok(&self, id: Loc, c: int, b: int, w: int) -> bool {
+        &&& self.bodies@.contains_key(seconds_key(c, b))
+        &&& self.bodies@[seconds_key(c, b)].id() == id
+        &&& self.bodies@[seconds_key(c, b)].start() == at_of(self.second_entry(c, b))
+        &&& values_as(self.second_entry(c, b), w, self.second(c, b))
+    }
+
     /// Whether column `c`'s head of block `b` is held where its entry says, and its values
     /// where the head says.
     pub(crate) closed spec fn body_ok(&self, id: Loc, c: int, b: int) -> bool {
@@ -405,7 +484,8 @@ impl Columns {
             &&& self.bodies@.contains_key(values_key(c, b))
             &&& self.bodies@[values_key(c, b)].id() == id
             &&& self.bodies@[values_key(c, b)].start() == at_of(self.vals_entry(c, b))
-            &&& values_as(self.vals_entry(c, b), self.width_of(c) as int, self.vals(c, b))
+            &&& values_as(self.vals_entry(c, b), self.width_of(c) as int, self.first(c, b))
+            &&& halved(self.width_of(c) as int) ==> self.second_ok(id, c, b, self.width_of(c) as int)
             &&& bounded(self.body(c, b), self.vals(c, b), self.width_of(c) as int)
         }
     }
@@ -448,7 +528,7 @@ impl Columns {
             before.held(id),
             forall|c: int, k: int| 0 <= c < 65536 && 1 <= k < 3 ==> #[trigger] self.cell(c, k) == before.cell(c, k),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.cell(c, 0) == before.cell(c, 0)
-                || (before.cell(c, 0) == 0 && self.cell(c, 0) <= 16),
+                || (before.cell(c, 0) == 0 && self.cell(c, 0) <= 32),
             forall|k: int| k >= 256 ==> #[trigger] self.pages@.contains_key(k) == before.pages@.contains_key(k)
                 && self.pages@[k] == before.pages@[k],
             self.bodies@ == before.bodies@,
@@ -636,13 +716,45 @@ impl Columns {
         assert(window(words, 4 * j, 4) =~= page.subrange(4 * (16 * g + j), 4 * (16 * g + j) + 4));
     }
 
+    /// The value of node offset `x` of column `c`'s block `b` lies whole in the extent
+    /// [`Self::extent_key`] names, held, `y` past its start.
+    proof fn lemma_extent(&self, id: Loc, c: int, b: int, x: int) -> (y: int)
+        requires
+            self.held(id),
+            0 <= c < 65536,
+            0 <= b < 0x100_0000,
+            0 <= x < 256,
+            self.entry(c, b) != 0,
+        ensures
+            y == self.value_start(c, b, x) - self.bodies@[self.extent_key(c, b, x)].start(),
+            self.bodies@.contains_key(self.extent_key(c, b, x)),
+            self.bodies@[self.extent_key(c, b, x)].id() == id,
+            0 <= y,
+            y + self.width_of(c) <= self.bodies@[self.extent_key(c, b, x)].bytes().len(),
+            0 <= value_at(self.width_of(c) as int, x),
+            value_at(self.width_of(c) as int, x) + self.width_of(c) <= self.vals(c, b).len(),
+            self.vals(c, b).subrange(value_at(self.width_of(c) as int, x), value_at(self.width_of(c) as int, x) + self.width_of(c))
+                == self.bodies@[self.extent_key(c, b, x)].bytes().subrange(y, y + self.width_of(c)),
+    {
+        let w = self.width_of(c) as int;
+        assert(self.body_ok(id, c, b));
+        let q = if x < stretch(w) { x } else { x - 128 };
+        assert(0 <= q * w && q * w + w <= stretch(w) * w) by (nonlinear_arith)
+            requires 0 <= q < stretch(w), 1 <= w;
+        assert(x * w == q * w + if x < stretch(w) { 0 } else { 128 * w }) by (nonlinear_arith)
+            requires q == if x < stretch(w) { x } else { x - 128 };
+        assert(self.vals(c, b).subrange(x * w, x * w + w)
+            =~= self.bodies@[self.extent_key(c, b, x)].bytes().subrange(q * w, q * w + w));
+        q * w
+    }
+
     /// `slot` is where node `n`'s value in `column` would sit, and the column is declared.
     closed spec fn at(&self, slot: &Slot, column: u16, n: u64) -> bool {
         &&& slot.column == column
         &&& slot.dir != 0
         &&& slot.dir == self.dir_id(column as int / 256)
         &&& slot.width == self.width_of(column as int)
-        &&& 1 <= slot.width <= 16
+        &&& 1 <= slot.width <= 32
         &&& slot.index == self.index_of(column as int)
         &&& slot.top == self.top_of(column as int)
         &&& slot.block == n / 256
@@ -768,12 +880,12 @@ impl Columns {
             self.wf(store),
         ensures
             r as u32 == self.width_of(column as int),
-            r <= 16,
+            r <= 32,
     ))]
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "a width of at most 16; Verus has no `u8::try_from`"
+        reason = "a width of at most 32; Verus has no `u8::try_from`"
     )]
     #[inline]
     pub(crate) fn width<M: Memory>(&self, store: &Store<M>, column: u16) -> u8 {
@@ -796,13 +908,13 @@ impl Columns {
             self.wf(store),
         ensures
             r.0 as u32 == self.width_of(column as int),
-            r.0 <= 16,
+            r.0 <= 32,
             r.0 != 0 ==> r.1 == self.kind_of(column as int),
     ))]
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "a width of at most 16; Verus has no `u8::try_from`"
+        reason = "a width of at most 32; Verus has no `u8::try_from`"
     )]
     pub(crate) fn shape<M: Memory>(&self, store: &Store<M>, column: u16) -> (u8, u32) {
         #[cfg(verus_keep_ghost)]
@@ -1204,7 +1316,8 @@ impl Columns {
         le::u64_at(entry, 0)
     }
 
-    /// The entry of column `c`'s values of block `b`, whose head is at `at`.
+    /// The entry column `c`'s head of block `b`, at `at`, holds `place` bytes past it: that of its
+    /// values at [`BITMAP`], and that of their second extent, where they take two, at [`SECOND`].
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(c): Ghost<int>, Ghost(b): Ghost<int>
         requires
             store.wf(),
@@ -1213,14 +1326,16 @@ impl Columns {
             0 <= b < 0x100_0000,
             self.entry(c, b) != 0,
             at == at_of(self.entry(c, b)),
+            place == BITMAP || place == SECOND && halved(self.width_of(c) as int),
         ensures
-            r == self.vals_entry(c, b),
+            place == BITMAP ==> r == self.vals_entry(c, b),
+            place == SECOND ==> r == self.second_entry(c, b),
     ))]
     #[expect(
         clippy::unused_self,
         reason = "the proofs take the head's token from `self`"
     )]
-    fn values_of<M: Memory>(&self, store: &Store<M>, at: u64) -> u64 {
+    fn values_of<M: Memory>(&self, store: &Store<M>, at: u64, place: u64) -> u64 {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.index_ok(store.id(), c));
@@ -1229,41 +1344,86 @@ impl Columns {
         let mut entry = [0; 8];
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.bodies.borrow().tracked_borrow(body_key(c, b))));
-        store.read_aside(at + BITMAP, &mut entry);
+        store.read_aside(at + place, &mut entry);
         #[cfg(verus_keep_ghost)]
-        proof! { assert(entry@ =~= self.body(c, b).subrange(32, 40)); }
+        proof! { assert(entry@ =~= self.body(c, b).subrange(place as int, place + 8)); }
         le::u64_from(entry)
     }
 
-    /// Fills `out`, as wide as the column, with node `n`'s value in `column`; whether it has
-    /// one. `out` is unchanged when it has none.
+    /// Where the value of node offset `slot.offset` of `slot`'s block starts, whose head is at
+    /// `at`, where the block's values take two extents.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            store.wf(),
+            self.wf(store),
+            self.at(slot, slot.column, n),
+            halved(slot.width as int),
+            self.entry(slot.column as int, slot.block as int) != 0,
+            at == at_of(self.entry(slot.column as int, slot.block as int)),
+        ensures
+            r == self.value_start(slot.column as int, slot.block as int, slot.offset as int),
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn wide_value<M: Memory>(&self, store: &Store<M>, slot: &Slot, at: u64) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost (c, b) = (slot.column as int, slot.block as int);
+            assert(self.index_ok(store.id(), c) && self.body_ok(store.id(), c, b));
+            let ghost (w, y) = (slot.width as int, slot.offset as int % 128);
+            assert(0 <= y * w && y * w <= 128 * w) by (nonlinear_arith)
+                requires 0 <= y < 128, 1 <= w <= 32;
+        }
+        if slot.offset < HALF {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(c), Ghost(b));
+            let v = self.values_of(store, at, BITMAP);
+            v - v % 16 + slot.offset * slot.width
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(c), Ghost(b));
+            let v = self.values_of(store, at, SECOND);
+            v - v % 16 + (slot.offset - HALF) * slot.width
+        }
+    }
+
+    /// Fills `out` with node `n`'s value in `column`; whether it has one. `out` is unchanged when
+    /// it has none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UndeclaredColumn`]; [`Error::WrongWidth`] when `out` is not as wide as the column.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             store.wf(),
             self.wf(store),
             n < 0x1_0000_0000,
-            self.width_of(column as int) != 0,
-            old(out)@.len() == self.width_of(column as int),
         ensures
-            r == self.value(column as int, n as int) is Some,
-            r ==> Some(final(out)@) == self.value(column as int, n as int),
-            !r ==> final(out)@ == old(out)@,
+            r is Ok <==> self.width_of(column as int) != 0 && old(out)@.len() == self.width_of(column as int),
+            r matches Ok(has) ==> has == self.value(column as int, n as int) is Some
+                && (has ==> Some(final(out)@) == self.value(column as int, n as int)),
+            !(r matches Ok(true)) ==> final(out)@ == old(out)@,
+            r matches Err(e) ==> e == if self.width_of(column as int) == 0 { Error::UndeclaredColumn } else { Error::WrongWidth },
     ))]
+    #[expect(clippy::as_conversions, reason = "Verus has no `u64::try_from`")]
     pub(crate) fn read<M: Memory>(
         &self,
         store: &Store<M>,
         column: u16,
         n: u64,
         out: &mut [u8],
-    ) -> bool {
+    ) -> Result<bool, Error> {
         let Some(slot) = self.slot(store, column, n) else {
-            return false;
+            return Err(Error::UndeclaredColumn);
         };
+        if out.len() as u64 != slot.width {
+            return Err(Error::WrongWidth);
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n));
         let e = self.entry_of(store, &slot);
         if e == 0 {
-            return false;
+            return Ok(false);
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -1280,21 +1440,34 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof! { assert(at == at_of(e) && byte == self.body(c, b)[x / 8]); }
         if (byte >> (slot.offset % 8)) & 1 != 1 {
-            return false;
+            return Ok(false);
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(c), Ghost(b));
-        let v = self.values_of(store, at);
+        let from = if slot.width > ONE_PAGE {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n));
+            self.wide_value(store, &slot, at)
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(c), Ghost(b));
+            let v = self.values_of(store, at, BITMAP);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(0 <= x * w <= 256 * w) by (nonlinear_arith)
+                    requires 0 <= x < 256, 1 <= w <= 16;
+            }
+            v - v % 16 + slot.offset * slot.width
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(x * w + w <= 256 * w) by (nonlinear_arith)
-                requires 0 <= x < 256, 1 <= w <= 16;
+            self.lemma_extent(store.id(), c, b, x);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(
-            self.bodies.borrow().tracked_borrow(values_key(c, b))
+            self.bodies
+                .borrow()
+                .tracked_borrow(self.extent_key(c, b, x))
         ));
-        store.read_aside(v - v % 16 + slot.offset * slot.width, out);
-        true
+        store.read_aside(from, out);
+        Ok(true)
     }
 }

@@ -4,6 +4,7 @@
     reason = "a test stops at the first thing it did not expect"
 )]
 
+use core::ops::Bound::{Excluded, Included, Unbounded};
 use lara_graph::{EdgeLabel, Error, Graph, NodeId, NodeLabel, Property};
 
 const AGE: Property<u32> = Property::new(0);
@@ -12,7 +13,8 @@ const AS_BYTE: Property<u8> = Property::new(0);
 const BALANCE: Property<i32> = Property::new(1);
 const SCORE: Property<f64> = Property::new(2);
 const NAME: Property<[u8; 16]> = Property::new(3);
-const LONG: Property<[u8; 17]> = Property::new(4);
+const LONG: Property<Long> = Property::new(4);
+const WIDEST: Property<[u8; 32]> = Property::new(4);
 const WEALTH: Property<i128> = Property::new(5);
 const SERIAL: Property<u128> = Property::new(6);
 const PERSON: NodeLabel = NodeLabel::new(0);
@@ -52,15 +54,55 @@ fn a_property_keeps_the_type_it_was_first_written_with() {
     assert_eq!(graph.nodes_in_range(AS_BYTE, ..).count(), 0);
 }
 
+/// A value of 33 bytes, one more than a property holds.
+#[derive(Debug, PartialEq)]
+struct Long;
+
+/// The bytes of a [`Long`].
+struct LongBytes([u8; 33]);
+
+impl Default for LongBytes {
+    fn default() -> Self {
+        Self([0; 33])
+    }
+}
+
+impl AsRef<[u8]> for LongBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsMut<[u8]> for LongBytes {
+    fn as_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+impl lara_graph::Value for Long {
+    type Bytes = LongBytes;
+
+    fn to_bytes(&self) -> Self::Bytes {
+        LongBytes::default()
+    }
+
+    fn from_bytes(_: &Self::Bytes) -> Self {
+        Self
+    }
+}
+
 #[test]
 fn a_value_wider_than_a_property_holds_is_refused() {
     let (mut graph, nodes) = graph_of(1);
     assert_eq!(
-        graph.set_property(nodes[0], LONG, [0; 17]),
+        graph.set_property(nodes[0], LONG, Long),
         Err(Error::WrongWidth)
     );
     assert_eq!(graph.property(nodes[0], LONG), Err(Error::WrongWidth));
     assert_eq!(graph.nodes_in_range(LONG, ..).count(), 0);
+    // It declares nothing: the property still takes a type of its own.
+    graph.set_property(nodes[0], WIDEST, [9; 32]).unwrap();
+    assert_eq!(graph.property(nodes[0], WIDEST), Ok(Some([9; 32])));
 }
 
 #[test]
@@ -93,6 +135,62 @@ fn a_property_holds_values_of_16_bytes() {
     assert_eq!(found, wanted);
     let copy = Graph::open(graph.into_memory()).unwrap();
     assert_eq!(copy.property(nodes[599], NAME), Ok(Some(name(599))));
+}
+
+/// Values of 32 bytes range in their bytes' order, whichever half of them tells two apart, with
+/// each kind of end, the least and the greatest among them.
+#[test]
+fn values_of_32_bytes_range_in_their_order() {
+    const HASH: Property<[u8; 32]> = Property::new(7);
+    let (mut graph, nodes) = graph_of(700);
+    let spelled = |high: u128, low: u128| {
+        let mut bytes = [0; 32];
+        bytes[..16].copy_from_slice(&high.to_be_bytes());
+        bytes[16..].copy_from_slice(&low.to_be_bytes());
+        bytes
+    };
+    let mut values: Vec<[u8; 32]> = (0..700_u128)
+        .map(|i| spelled(i / 100, (i % 100) << 100))
+        .collect();
+    values[130] = [0xFF; 32];
+    values[3] = spelled(2, u128::MAX);
+    for (&v, &value) in nodes.iter().zip(&values) {
+        graph.set_property(v, HASH, value).unwrap();
+    }
+    let wanted = |keeps: &dyn Fn(&[u8; 32]) -> bool| -> Vec<(NodeId, [u8; 32])> {
+        let all = nodes.iter().copied().zip(values.iter().copied());
+        all.filter(|(_, value)| keeps(value)).collect()
+    };
+    let ends = [
+        [0; 32],
+        spelled(0, 1),
+        spelled(1, 3 << 100),
+        spelled(2, u128::MAX),
+        spelled(3, 0),
+        spelled(6, 99 << 100),
+        [0xFF; 32],
+    ];
+    for low in ends {
+        for high in ends {
+            let found: Vec<_> = graph.nodes_in_range(HASH, low..high).collect();
+            assert_eq!(found, wanted(&|v| low <= *v && *v < high));
+            let found: Vec<_> = graph.nodes_in_range(HASH, low..=high).collect();
+            assert_eq!(found, wanted(&|v| low <= *v && *v <= high));
+            let past = (Excluded(low), Included(high));
+            let found: Vec<_> = graph.nodes_in_range(HASH, past).collect();
+            assert_eq!(found, wanted(&|v| low < *v && *v <= high));
+        }
+        assert_eq!(
+            graph.nodes_in_range(HASH, low..).count(),
+            wanted(&|v| low <= *v).len()
+        );
+        assert_eq!(
+            graph.nodes_in_range(HASH, ..low).count(),
+            wanted(&|v| *v < low).len()
+        );
+    }
+    assert_eq!(graph.nodes_in_range(HASH, ..).count(), 700);
+    assert_eq!(graph.nodes_in_range(HASH, ..).take(3).count(), 3);
 }
 
 #[test]
@@ -164,10 +262,7 @@ fn ranges_follow_the_numbers_order() {
     let ages: Vec<u32> = graph.nodes_in_range(AGE, 10..30).map(|(_, a)| a).collect();
     assert_eq!(ages, [10, 20]);
     let after: Vec<u32> = graph
-        .nodes_in_range(
-            AGE,
-            (core::ops::Bound::Excluded(40), core::ops::Bound::Unbounded),
-        )
+        .nodes_in_range(AGE, (Excluded(40), Unbounded))
         .map(|(_, a)| a)
         .collect();
     assert_eq!(after, [50]);
@@ -175,13 +270,7 @@ fn ranges_follow_the_numbers_order() {
     assert_eq!(graph.nodes_in_range(AGE, ..0).count(), 0);
     assert_eq!(
         graph
-            .nodes_in_range(
-                AGE,
-                (
-                    core::ops::Bound::Excluded(u32::MAX),
-                    core::ops::Bound::Unbounded
-                )
-            )
+            .nodes_in_range(AGE, (Excluded(u32::MAX), Unbounded))
             .count(),
         0
     );

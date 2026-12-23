@@ -33,7 +33,7 @@ use vstd::std_specs::vec::into_iter_elts;
 ///
 /// Implemented for the integers, `f32`, `f64`, `bool`, `()` and byte arrays; numbers are
 /// kept little-endian. An edge's value takes 0 to 16 bytes, or 20, 24, 28 or 32
-/// ([`MAX_WIDTH`](crate::MAX_WIDTH)); a node's, at most 16.
+/// ([`MAX_WIDTH`](crate::MAX_WIDTH)); a node's, 1 to 32.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub trait Value: Sized {
     /// The value as stored: as many bytes as the label is wide.
@@ -538,7 +538,7 @@ impl<V: Value> Until<Never> for Decoded<V> {
 
 /// A node property: one of 65,536, numbered by a `u16`, under which a node keeps at most one
 /// value of type `V`, as [`Graph::property`](crate::Graph::property) reads it. A property's
-/// values are at most 16 bytes wide.
+/// values are at most 32 bytes wide.
 ///
 /// Properties are named as constants. A property has its values' width fixed by the first value
 /// written under it, and keeps it in the graph; a property read before any value is written

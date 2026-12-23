@@ -7,7 +7,7 @@
 
 use alloc::collections::BTreeMap;
 use lara_graph::low_level::{Edge, LowLevel, LowLevelMut, Width};
-use lara_graph::{Direction, EdgeLabel, Error, Graph, MAX_WIDTH, NodeId, Property, Value};
+use lara_graph::{Direction, EdgeLabel, Error, Graph, MAX_WIDTH, NodeId, Value};
 
 const NODES: u32 = 800;
 const LABEL: EdgeLabel = EdgeLabel::new(9);
@@ -174,16 +174,6 @@ fn wide_values_are_told_apart_by_any_byte() {
     let mut into: Vec<_> = (0..32).map(|at| (a, marked(at))).collect();
     into.sort_unstable();
     assert_eq!(sorted(&opened, b, Direction::Incoming), into);
-}
-
-/// A property keeps no more than 16 bytes, though an edge keeps 32.
-#[test]
-fn a_property_of_more_than_16_bytes_is_refused() {
-    let mut graph = Graph::new();
-    let a = graph.add_node().unwrap();
-    let wide = Property::<[u8; 32]>::new(0);
-    assert_eq!(graph.set_property(a, wide, [1; 32]), Err(Error::WrongWidth));
-    assert_eq!(graph.property(a, wide), Err(Error::WrongWidth));
 }
 
 /// An integer of the caller's own, wider than any of Rust's.

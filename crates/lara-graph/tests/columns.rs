@@ -9,6 +9,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use core::ops::ControlFlow;
 use lara_graph::low_level::{LowLevel, LowLevelMut};
+use lara_graph::memory::HeapMemory;
 use lara_graph::{Error, Graph, NodeId, Property};
 
 /// Property `c`, read and written as bytes.
@@ -29,7 +30,7 @@ impl Rng {
 }
 
 /// The widths of the columns the test declares, by column number.
-const WIDTHS: [u8; 4] = [1, 3, 8, 8];
+const WIDTHS: [u8; 7] = [1, 3, 8, 8, 16, 17, 32];
 
 type Model = BTreeMap<(u16, u32), Vec<u8>>;
 
@@ -116,8 +117,8 @@ fn columns_agree_with_a_model() {
                 .unwrap();
         }
         let mut model = Model::new();
-        for step in 0..4000 {
-            let c = u16::try_from(rng.below(4)).unwrap();
+        for step in 0..7000 {
+            let c = u16::try_from(rng.below(7)).unwrap();
             let width = WIDTHS[usize::from(c)];
             // Runs of nearby nodes, so that blocks fill and empty.
             let n = u32::try_from(rng.below(u64::from(nodes))).unwrap() / 7 * 7;
@@ -135,7 +136,7 @@ fn columns_agree_with_a_model() {
                     .unwrap();
                 model.insert((c, n), value);
             }
-            if step % 500 == 0 {
+            if step % 875 == 0 {
                 check(&graph, &model, nodes);
             }
         }
@@ -189,6 +190,86 @@ fn range_scans_pass_over_blocks_by_their_bounds() {
     }
 }
 
+/// A graph whose property holds a value of its own for each of 300 nodes, in both halves of a
+/// block and in a second one, saved, and where a value starts there.
+fn saved_with_values<const N: usize>(at: u32) -> (Vec<u8>, usize)
+where
+    [u8; N]: Default,
+{
+    let mut graph = Graph::new();
+    graph.add_nodes(300).unwrap();
+    let property = Property::<[u8; N]>::new(1);
+    let value = |v: u32| {
+        let mut bytes = [0x5A; N];
+        bytes[..4].copy_from_slice(&(v + 1).to_be_bytes());
+        bytes
+    };
+    for v in graph.node_indices().collect::<Vec<_>>() {
+        graph
+            .set_property(v, property, value(v.index().try_into().unwrap()))
+            .unwrap();
+    }
+    let bytes = graph.into_memory().into_bytes();
+    // The value itself, past the head's bounds where it is one of them.
+    let found = bytes.windows(N).rposition(|w| w == value(at)).unwrap();
+    (bytes, found)
+}
+
+/// Opening checked refuses a value past the bounds its block's head keeps, wherever in the
+/// block it is, and takes the graph as it was saved.
+fn refuses_values_past_their_bounds<const N: usize>()
+where
+    [u8; N]: Default,
+{
+    for at in [100, 127, 128, 200, 280] {
+        let (mut bytes, found) = saved_with_values::<N>(at);
+        let whole = Graph::open_checked(HeapMemory::from_bytes(bytes.clone()).unwrap()).unwrap();
+        assert_eq!(
+            whole
+                .nodes_in_range(Property::<[u8; N]>::new(1), ..)
+                .count(),
+            300
+        );
+        let value = |bytes: &mut Vec<u8>, head: [u8; 4]| {
+            let place = bytes.get_mut(found..found + 4).unwrap();
+            place.copy_from_slice(&head);
+        };
+        value(&mut bytes, [0xFF; 4]);
+        assert!(Graph::open_checked(HeapMemory::from_bytes(bytes.clone()).unwrap()).is_err());
+        value(&mut bytes, [0; 4]);
+        assert!(Graph::open_checked(HeapMemory::from_bytes(bytes).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn opening_checked_refuses_values_past_their_bounds() {
+    refuses_values_past_their_bounds::<8>();
+    refuses_values_past_their_bounds::<16>();
+    refuses_values_past_their_bounds::<17>();
+    refuses_values_past_their_bounds::<32>();
+}
+
+/// A block whose last value goes gives its extents back: writing and taking away the same values
+/// again takes no more memory.
+#[test]
+fn a_block_of_wide_values_gives_its_room_back() {
+    let property = Property::<[u8; 32]>::new(0);
+    let mut graph = Graph::new();
+    graph.add_nodes(2000).unwrap();
+    let nodes: Vec<_> = graph.node_indices().collect();
+    let mut sizes = Vec::new();
+    for _ in 0..4 {
+        for &v in &nodes {
+            graph.set_property(v, property, [7; 32]).unwrap();
+        }
+        for &v in &nodes {
+            assert_eq!(graph.remove_property(v, property), Ok(Some([7; 32])));
+        }
+        sizes.push(graph.clone().into_memory().into_bytes().len());
+    }
+    assert!(sizes.iter().all(|size| *size == sizes[0]), "{sizes:?}");
+}
+
 #[test]
 fn columns_refuse_what_they_do_not_hold() {
     let mut graph = Graph::new();
@@ -203,7 +284,7 @@ fn columns_refuse_what_they_do_not_hold() {
         Err(Error::WrongWidth)
     );
     assert_eq!(
-        LowLevelMut::new(&mut graph).declare_column(c, 17),
+        LowLevelMut::new(&mut graph).declare_column(c, 33),
         Err(Error::WrongWidth)
     );
     LowLevelMut::new(&mut graph).declare_column(c, 2).unwrap();
@@ -213,12 +294,12 @@ fn columns_refuse_what_they_do_not_hold() {
         Err(Error::ColumnWidthConflict)
     );
     assert_eq!(LowLevel::new(&graph).column_width(c), Some(2));
-    // The widest width a column takes (16, one past it is refused above) is one it takes.
+    // The widest width a column takes (32, one past it is refused above) is one it takes.
     let widest = bytes_of(40);
     LowLevelMut::new(&mut graph)
-        .declare_column(widest, 16)
+        .declare_column(widest, 32)
         .unwrap();
-    assert_eq!(LowLevel::new(&graph).column_width(widest), Some(16));
+    assert_eq!(LowLevel::new(&graph).column_width(widest), Some(32));
     assert_eq!(LowLevel::new(&graph).column_width(bytes_of(10)), None);
     assert_eq!(
         LowLevelMut::new(&mut graph).set_node_value(v, c, &[1]),
