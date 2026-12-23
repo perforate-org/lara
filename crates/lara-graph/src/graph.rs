@@ -6,7 +6,7 @@ use crate::bucket::{Bucket, PAGES_PER_EDGE, Scratch, Spot};
 use crate::bucket::{Head, Held, numbers, ordered, targets};
 #[cfg(verus_keep_ghost)]
 use crate::edge::ValueKind;
-use crate::edge::{Direction, Key, Label, NodeId, Width};
+use crate::edge::{Direction, Key, Label, MAX_LEN, NodeId, Width};
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 use crate::error::LoadError;
 use crate::error::{Error, OpenError};
@@ -364,7 +364,7 @@ impl<M: Memory> Graph<M> {
 
     /// The kind of `label`'s values: raw bytes until another is declared.
     pub(crate) open spec fn kind_of(&self, label: Label) -> ValueKind {
-        ValueKind::tagged(((self.entry_of(label) & 0x7fu8) / 17) as u8)
+        ValueKind::tagged(crate::labels::tag_in(self.entry_of(label) & 0x7fu8))
     }
 
     /// Whether edges of `label` were added, so that its width is fixed.
@@ -1172,7 +1172,7 @@ impl<M: Memory> Graph<M> {
         ensures
             r matches Ok(z) ==> z@ == Seq::new(self.width_of(label).size() as nat, |i: int| 0u8),
     ))]
-    fn zeros<'z>(&self, label: Label, room: &'z [u8; 16]) -> Result<&'z [u8], Error> {
+    fn zeros<'z>(&self, label: Label, room: &'z [u8; MAX_LEN]) -> Result<&'z [u8], Error> {
         match room.get(..self.labels.width(label).len()) {
             Some(z) => {
                 #[cfg(verus_keep_ghost)]

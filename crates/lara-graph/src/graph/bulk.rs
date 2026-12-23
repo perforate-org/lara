@@ -9,7 +9,7 @@ use super::model::*;
 use crate::bucket::fill_pages;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{fill_cost, fill_fits, lemma_fill_cost, pairs, sorted};
-use crate::edge::{Direction, Edge, Key, Label};
+use crate::edge::{Direction, Edge, Key, Label, MAX_LEN};
 #[cfg(verus_keep_ghost)]
 use crate::edge::{MAX_WIDTH, NodeId};
 use crate::error::{BatchError, Error};
@@ -144,7 +144,7 @@ enum Rows<'a> {
 struct Source<'a> {
     /// The edges that carry values of their own: all of them, or none when none carries one.
     own: &'a [Edge<'a>],
-    zeros: &'a [u8; 16],
+    zeros: &'a [u8; MAX_LEN],
     /// The edges loaded.
     #[cfg(verus_keep_ghost)]
     all: Ghost<Seq<Edge<'a>>>,
@@ -155,12 +155,12 @@ impl<'a> Source<'a> {
     /// Where the values of the halves of `edges` are, `zeros` being zeros.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            forall|i: int| 0 <= i < 16 ==> zeros@[i] == 0u8,
+            forall|i: int| 0 <= i < 32 ==> zeros@[i] == 0u8,
         ensures
             r.zeroed(),
             r.rows() == edges.seq(),
     ))]
-    fn of(edges: Rows<'a>, zeros: &'a [u8; 16]) -> Self {
+    fn of(edges: Rows<'a>, zeros: &'a [u8; MAX_LEN]) -> Self {
         let own: &'a [Edge<'a>] = match edges {
             Rows::Whole(whole) => whole,
             Rows::Plain(_) => &[],
@@ -190,7 +190,7 @@ impl<'a> Source<'a> {
             self.zeroed(),
             self.carries(*h),
             h.value@.len() == width,
-            width <= 16,
+            width <= 32,
         ensures
             r is Some,
             r matches Some(v) ==> v@ == h.value@,
@@ -249,7 +249,7 @@ impl<'a> Source<'a> {
     /// The zeros are zeros, and the edges that carry values of their own are all the edges,
     /// or else no edge carries one.
     spec fn zeroed(self) -> bool {
-        &&& forall|i: int| 0 <= i < 16 ==> self.zeros@[i] == 0u8
+        &&& forall|i: int| 0 <= i < 32 ==> self.zeros@[i] == 0u8
         &&& self.own@ == self.rows() || (self.own@.len() == 0
             && forall|k: int| 0 <= k < self.rows().len() ==> (#[trigger] self.rows()[k]).value_of() is None)
     }
@@ -729,7 +729,7 @@ impl<M: Memory> Graph<M> {
                 (Some(Counts::new(wide(plain.len()), 0, 0)), plain.len())
             }
         };
-        let zeros = [0; 16];
+        let zeros = [0; MAX_LEN];
         let origin = Source::of(edges, &zeros);
         let halves = self.halves(origin, edges)?;
         #[cfg(verus_keep_ghost)]
@@ -1182,7 +1182,7 @@ impl<M: Memory> Graph<M> {
     /// value is as wide as its label's.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            forall|i: int| 0 <= i < 16 ==> zeros@[i] == 0u8,
+            forall|i: int| 0 <= i < 32 ==> zeros@[i] == 0u8,
         ensures
             r matches Ok(v) ==> {
                 &&& v@ == self.edge_from(*edge).3
@@ -1191,7 +1191,7 @@ impl<M: Memory> Graph<M> {
                 &&& edge.target_of().number() < self.store.nodes()
             },
     ))]
-    fn check_edge<'a>(&self, edge: &Edge<'a>, zeros: &'a [u8; 16]) -> Result<&'a [u8], Error> {
+    fn check_edge<'a>(&self, edge: &Edge<'a>, zeros: &'a [u8; MAX_LEN]) -> Result<&'a [u8], Error> {
         let label = edge.label();
         let value = self.value_for(edge, zeros)?;
         if value.len() != self.labels.width(label).len() {

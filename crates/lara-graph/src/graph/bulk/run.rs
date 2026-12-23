@@ -591,7 +591,7 @@ impl Source<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             self.holds(sorted@),
-            width <= 16,
+            width <= 32,
             run.0 < run.1 <= sorted@.len(),
             (run.1 - run.0) * (4 + width) <= usize::MAX,
             forall|q: int| run.0 <= q < run.1 ==> (#[trigger] sorted@[q]).value@.len() == width,
@@ -627,7 +627,7 @@ impl Source<'_> {
                 k <= n,
                 n == run.1 - run.0,
                 self.holds(sorted@),
-                width <= 16,
+                width <= 32,
                 run.1 <= sorted@.len(),
                 n * (4 + width) <= usize::MAX,
                 4 * n <= usize::MAX,

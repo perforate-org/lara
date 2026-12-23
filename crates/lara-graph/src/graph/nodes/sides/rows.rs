@@ -9,6 +9,7 @@ use crate::graph::model::{Edge, edge_of, edges_from, mirror};
 use crate::node::NodeState;
 #[cfg(verus_keep_ghost)]
 use crate::record::width_for;
+use crate::store::spell::Number;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::{be, lemma_be_order};
 use alloc::vec::Vec;
@@ -30,7 +31,7 @@ pub(in crate::graph::nodes) struct Row {
     to: u32,
     label: Label,
     size: u8,
-    value: u128,
+    value: Number,
     /// The value's bytes.
     #[cfg(verus_keep_ghost)]
     bytes: Ghost<Seq<u8>>,
@@ -53,7 +54,7 @@ pub(in crate::graph::nodes) open spec fn edges(rows: Seq<Row>) -> Multiset<Edge>
 
 /// `r` spells its value: as many bytes as it says, and the number they are.
 pub(in crate::graph::nodes) closed spec fn row_ok(r: Row) -> bool {
-    &&& r.value == be(r.bytes@)
+    &&& r.value.value() == be(r.bytes@)
     &&& r.bytes@.len() == r.size
 }
 
@@ -141,7 +142,7 @@ proof fn lemma_alike(a: Row, b: Row)
         row_ok(a),
         row_ok(b),
         a.from == b.from && a.to == b.to && a.label.number() == b.label.number(),
-        a.size == b.size && a.value == b.value,
+        a.size == b.size && a.value.value() == b.value.value(),
     ensures
         edge(a) == edge(b),
 {
@@ -398,7 +399,7 @@ impl Row {
     /// The edge from `from` to `to` of `label`, its value of `size` bytes spelling `value`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(bytes): Ghost<Seq<u8>>
         requires
-            value == be(bytes),
+            value.value() == be(bytes),
             bytes.len() == size,
         ensures
             row_ok(r),
@@ -409,7 +410,7 @@ impl Row {
         to: u32,
         label: Label,
         size: u8,
-        value: u128,
+        value: Number,
     ) -> Self {
         #[cfg(verus_keep_ghost_body)]
         proof_with! {bytes: Ghost(bytes)}
@@ -458,7 +459,7 @@ impl Row {
         if self.size != other.size {
             return self.size < other.size;
         }
-        self.value <= other.value
+        self.value.at_most(&other.value)
     }
 
     /// Whether `self` and `other` are the same edge.
@@ -472,7 +473,7 @@ impl Row {
     fn same(&self, other: &Self) -> bool {
         let ends = self.from == other.from && self.to == other.to;
         let held = self.label.id() == other.label.id() && self.size == other.size;
-        let r = ends && held && self.value == other.value;
+        let r = ends && held && self.value.same(&other.value);
         #[cfg(verus_keep_ghost)]
         proof! {
             if r {
@@ -1004,6 +1005,13 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    /// A 32-byte value that differs from others in its first half, its second or both.
+    fn wide(value: u8) -> [u8; 32] {
+        let mut bytes = [value >> 4; 32];
+        bytes[16..].fill(value & 15);
+        bytes
+    }
+
     proptest! {
         /// Sorting keeps every row and leaves them in the order of [`Row::ahead`], from rows in
         /// any order, or in runs that already rise.
@@ -1020,10 +1028,11 @@ mod tests {
             }
             let given: Vec<Row> = drawn
                 .iter()
-                .map(|&(from, to, label, value)| Row::new(from, to, Label::new(label), 1, u128::from(value)))
+                .map(|&(from, to, label, value)| Row::new(from, to, Label::new(label), 32, Number::of(&wide(value))))
                 .collect();
-            let mut want: Vec<_> = drawn.iter().map(|&(f, t, l, v)| (f, t, l, u128::from(v))).collect();
+            let mut want: Vec<_> = drawn.iter().map(|&(f, t, l, v)| (f, t, l, wide(v))).collect();
             want.sort_unstable();
+            let want: Vec<_> = want.iter().map(|(f, t, l, v)| (*f, *t, *l, Number::of(v))).collect();
             let sorted = sorted(given);
             let got: Vec<_> = sorted.iter().map(|r| (r.from, r.to, r.label.id(), r.value)).collect();
             prop_assert_eq!(got, want);

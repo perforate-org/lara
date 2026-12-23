@@ -671,7 +671,7 @@ fn visit_taken<M: Memory, B, S: Until<B>>(
         cursor.bucket == *bucket,
         bucket.head_of().tier is Hub,
         sizes.0 == model.size(),
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         ordered(targets(walk.noted())),
         forall|i: int| 0 <= i < walk.noted().len() ==> sizes.1 <= #[trigger] walk.noted()[i].0 <= cursor.floor(store),
         forall|e: (u32, Seq<u8>)| #[trigger] walk.noted().to_multiset().count(e) == kept(cursor.done(store, model), sizes.1 as int, e),
@@ -877,7 +877,7 @@ fn visit_array<M: Memory, B, S: Until<B>>(
         chunk.len - chunk.sorted <= TAIL_ROOM,
         ascends(bytes@, chunk.sorted as int),
         VALUES + sizes.0 * chunk.len <= BUFFER,
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         part.len() == chunk.len,
         holds_part(bytes@, part, Values::Read(sizes.0)),
         between(bytes@, chunk.len as int, bounds.0, bounds.1),
@@ -955,7 +955,7 @@ fn emit_chunk<B, S: Until<B>>(
         words@.len() == 4 * part.len(),
         values@.len() == sizes.0 * part.len(),
         part.len() <= 1024,
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         n_sorted.0 == part.len(),
         n_sorted.1 <= n_sorted.0,
         n_sorted.0 - n_sorted.1 <= TAIL_ROOM,
@@ -1132,7 +1132,7 @@ proof fn lemma_stopped_at(part: Seq<(u32, Seq<u8>)>, order: (Seq<usize>, Seq<usi
 proof fn lemma_run_slices(part: Seq<(u32, Seq<u8>)>, bytes: (Seq<u8>, Seq<u8>), slices: (Seq<u8>, Seq<u8>), width: int, run: (int, int))
     requires
         0 <= run.0 < run.1 <= part.len() <= 1024,
-        0 <= width <= 16,
+        0 <= width <= 32,
         bytes.0.len() == 4 * part.len() && bytes.1.len() == width * part.len(),
         slices.0 == window(bytes.0, 4 * run.0, 4 * (run.1 - run.0)),
         slices.1 == window(bytes.1, width * run.0, width * (run.1 - run.0)),
@@ -1218,7 +1218,7 @@ spec fn merging(
     let (log0, log) = logs;
     let (i, j) = at;
     let n = part.len() as int;
-    &&& n <= 1024 && 0 <= width <= 16
+    &&& n <= 1024 && 0 <= width <= 32
     &&& words.len() == 4 * n && values.len() == width * n
     &&& forall|k: int| 0 <= k < n ==> #[trigger] part[k]
         == (key_of(words, k), values.subrange(width * k, width * k + width))
@@ -1384,8 +1384,8 @@ fn merge_tail<B, S: Until<B>>(
         assert(sorted <= at < n);
         assert(width * at + width <= width * n && 0 <= width * at) by (nonlinear_arith)
             requires 0 <= at < n, width >= 0;
-        assert(width * n <= 16 * 1024) by (nonlinear_arith)
-            requires width <= 16, n <= 1024, width >= 0;
+        assert(width * n <= 32 * 1024) by (nonlinear_arith)
+            requires width <= 32, n <= 1024, width >= 0;
     }
     let value = le::slice(values, width * at, width);
     #[cfg(verus_keep_ghost)]
@@ -1496,8 +1496,8 @@ fn merge_run<B, S: Until<B>>(
         assert(i < end);
         assert(width * i <= width * end && width * end <= width * n) by (nonlinear_arith)
             requires i <= end <= n, width >= 0;
-        assert(width * n <= 16 * 1024) by (nonlinear_arith)
-            requires width <= 16, n <= 1024, width >= 0;
+        assert(width * n <= 32 * 1024) by (nonlinear_arith)
+            requires width <= 32, n <= 1024, width >= 0;
         assert(width * (end - i) == width * end - width * i) by (nonlinear_arith);
     }
     let words_run = le::slice(words, i * 4, (end - i) * 4);
@@ -1589,7 +1589,7 @@ fn merge_run<B, S: Until<B>>(
         words@.len() == 4 * part.len(),
         values@.len() == sizes.0 * part.len(),
         part.len() <= 1024,
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         forall|k: int| 0 <= k < part.len() ==> #[trigger] part[k]
             == (key_of(words@, k), values@.subrange(sizes.0 * k, sizes.0 * k + sizes.0)),
         run.0 <= part.len(),
@@ -1718,7 +1718,7 @@ fn emit_merging<B, S: Until<B>>(
         words@.len() == 4 * part.len(),
         values@.len() == sizes.0 * part.len(),
         part.len() <= 1024,
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         sizes.1 <= sizes.2,
         forall|k: int| 0 <= k < part.len() ==> #[trigger] part[k]
             == (key_of(words@, k), values@.subrange(sizes.0 * k, sizes.0 * k + sizes.0)),
@@ -1777,8 +1777,8 @@ pub(crate) fn emit<B, S: Until<B>>(
         assert(part.take(n as int) =~= part);
         assert(w * m <= w * n) by (nonlinear_arith)
             requires 0 <= w, m <= n;
-        assert(width * m <= 16 * 1024) by (nonlinear_arith)
-            requires width <= 16, m <= 1024;
+        assert(width * m <= 32 * 1024) by (nonlinear_arith)
+            requires width <= 32, m <= 1024;
         assert(m > 0 ==> key_of(words@, m - 1) <= till);
     }
     if m > 0 {

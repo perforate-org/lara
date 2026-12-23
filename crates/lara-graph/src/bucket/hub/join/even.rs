@@ -190,8 +190,8 @@ proof fn lemma_spare_moves(w: int)
     ensures
         leaf_cap_of(w) / SPARE_SHARE as int >= 2,
 {
-    assert(leaf_cap_of(w) >= 201int) by (nonlinear_arith)
-        requires leaf_cap_of(w) == 4032int / (4 + w), 0 <= w <= 16;
+    assert(leaf_cap_of(w) >= 112int) by (nonlinear_arith)
+        requires leaf_cap_of(w) == 4032int / (4 + w), 0 <= w <= 32;
 }
 
 } // verus!

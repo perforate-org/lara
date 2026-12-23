@@ -719,6 +719,9 @@ impl Spelled for bool {
 
 pub(crate) mod le;
 mod numbers;
+mod wide;
+
+pub(crate) use wide::Number;
 
 #[cfg(test)]
 mod tests;

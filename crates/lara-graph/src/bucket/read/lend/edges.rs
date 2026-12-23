@@ -181,7 +181,7 @@ impl<'g, M: Memory> Edges<'g, M> {
     /// store whose unread edges are those noted.
     #[verifier::type_invariant]
     closed spec fn wf(self) -> bool {
-        &&& self.width <= 16
+        &&& self.width <= 32
         &&& self.lease.buffer@.len() <= BUFFER
         &&& lent_ok(self.lent.targets@, self.lent.values@, self.width as int)
         &&& run_ok(self.run, self.width as int, self.lease.buffer@, (self.head, self.few))
@@ -295,7 +295,7 @@ proof fn lemma_held_run(buf: Seq<u8>, edges: Seq<(u32, Seq<u8>)>, n: int, w: int
         0 <= w,
         edges.len() == n,
         holds_part(buf, edges, Values::Read(w as usize)),
-        w <= 16,
+        w <= 32,
     ensures
         paired(buf, buf, TARGETS as int, VALUES as int, n, w) == edges,
 {
@@ -318,7 +318,7 @@ proof fn lemma_held_run(buf: Seq<u8>, edges: Seq<(u32, Seq<u8>)>, n: int, w: int
         arrays_wf(store, arrays, n as int, width as int),
         4 * n <= PAGE,
         width * n <= PAGE,
-        width <= 16,
+        width <= 32,
     ensures
         lent_ok(r.0@, r.1@, width as int),
         forall|own: ([u8; FULL], [u8; 20])| #[trigger] run_ok(r.2, width as int, final(lease).buffer@, own),
@@ -403,7 +403,7 @@ fn read_edges<'g, M: Memory>(
     requires
         store.wf(),
         leaf_ok(store, entry, width as int),
-        width <= 16,
+        width <= 32,
     ensures
         r.0 == leaf_edges(store, entry, width as int).len(),
         lent_ok(r.1.0@, r.1.1@, width as int),
@@ -449,7 +449,7 @@ impl<'g, M: Memory> Edges<'g, M> {
     /// buffer or held in `own`, with values of `width` bytes.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            at_width.1 <= 16,
+            at_width.1 <= 32,
             lease.buffer@.len() <= BUFFER,
             lent_ok(part.0@, part.1@, at_width.1 as int),
             run_ok(part.2, at_width.1 as int, lease.buffer@, own),
@@ -500,7 +500,7 @@ impl<'g, M: Memory> Edges<'g, M> {
     /// the hub's cursor `at.0` has yet to reach.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Ghost(unread): Ghost<Seq<(u32, Seq<u8>)>>
         requires
-            at_width.1 <= 16,
+            at_width.1 <= 32,
             at.1.buffer@.len() <= BUFFER,
             lent_ok(part.0@, part.1@, at_width.1 as int),
             run_ok(part.2, at_width.1 as int, at.1.buffer@, own),
@@ -962,7 +962,7 @@ impl<'g, M: Memory> Edges<'g, M> {
             bucket.head_of().tier is Hub,
             all == bucket_edges(store, bucket, model),
             width == model.size(),
-            width <= 16,
+            width <= 32,
             was == self.left(),
             cursor.done(store, model) + was == all,
         decreases cursor.left(store),

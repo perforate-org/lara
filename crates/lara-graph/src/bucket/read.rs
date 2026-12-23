@@ -596,7 +596,7 @@ pub(crate) proof fn lemma_head_bytes<M: Memory>(store: &Store<M>, node: int, b: 
             let at = super::NAME + super::Slot::Fit(size).values_at(w);
             &&& e.len() == n
             &&& super::NAME <= size <= super::FULL
-            &&& 0 <= w <= 16
+            &&& 0 <= w <= 32
             &&& n * (4 + w) <= 20
             &&& super::NAME + 4 * n <= size
             &&& super::NAME + 4 * n <= at
@@ -1219,7 +1219,7 @@ pub(crate) fn visit_values<M: Memory>(
         bytes@.len() == BUFFER,
         chunk_len <= 1024,
         VALUES + width * chunk_len <= BUFFER,
-        width <= 16,
+        width <= 32,
         part.len() == chunk_len,
         holds_part(bytes@, part, Values::Read(width)),
     ensures
@@ -1253,7 +1253,7 @@ fn visit_chunk(bytes: &[u8], chunk_len: usize, width: usize, sink: &mut impl Sin
         sink.ok(),
         0 <= i <= chunk_len <= 1024,
         VALUES + width * chunk_len <= BUFFER,
-        width <= 16,
+        width <= 32,
         bytes@.len() == BUFFER,
         part.len() == chunk_len,
         holds_part(bytes@, part, Values::Read(width)),

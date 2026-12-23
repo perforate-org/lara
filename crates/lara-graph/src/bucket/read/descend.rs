@@ -478,7 +478,7 @@ fn hub_down<M: Memory, B, S: Until<B>>(
         back.bucket() == *bucket,
         buffer@.len() == BUFFER,
         sizes.0 == model.size(),
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         sp == (sizes.1 as int, sizes.2 as int),
         all == bucket_edges(store, *bucket, model),
         sink.ok(),
@@ -562,14 +562,14 @@ verus! {
 proof fn lemma_value_in(width: int, k: int, n: int)
     requires
         0 <= k < n <= 1024,
-        0 <= width <= 16,
+        0 <= width <= 32,
     ensures
-        width * k + width <= width * n <= 16 * 1024,
+        width * k + width <= width * n <= 32 * 1024,
 {
     assert(width * k + width <= width * n) by (nonlinear_arith)
         requires k < n, width >= 0;
-    assert(width * n <= 16 * 1024) by (nonlinear_arith)
-        requires n <= 1024, width <= 16, width >= 0;
+    assert(width * n <= 32 * 1024) by (nonlinear_arith)
+        requires n <= 1024, width <= 32, width >= 0;
 }
 
 /// How a chunk lies: `part`'s targets and values in `bytes` (of `bytes.2` bytes each), between
@@ -889,7 +889,7 @@ fn back_from(words: &[u8], tail: &[(u32, usize)], at: (usize, usize)) -> (usize,
         words@.len() == 4 * part.len(),
         values@.len() == sizes.0 * part.len(),
         part.len() <= 1024,
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         n_sorted.0 == part.len(),
         n_sorted.1 <= n_sorted.0,
         n_sorted.0 - n_sorted.1 <= TAIL_ROOM,
@@ -960,7 +960,7 @@ pub(super) fn emit_down<B, S: Until<B>>(
         log0 == old(sink)@,
         sp == (sizes.1 as int, sizes.2 as int),
         i <= sorted <= n && j <= tail@.len() && tail@.len() == n - sorted,
-        words@.len() == 4 * part.len() && values@.len() == sizes.0 * part.len() && sizes.0 <= 16 && n == part.len() <= 1024,
+        words@.len() == 4 * part.len() && values@.len() == sizes.0 * part.len() && sizes.0 <= 32 && n == part.len() <= 1024,
         laid(part, (words@, values@, sizes.0 as int), tail@, sorted as int, bounds),
     decreases i + j,
     ))]
@@ -1035,7 +1035,7 @@ pub(super) fn emit_down<B, S: Until<B>>(
         entry.sorted + entry.tail == part.len(),
         forall|a: int, b: int| 0 <= a <= b < entry.sorted ==> #[trigger] part[a].0 <= #[trigger] part[b].0,
         old(buffer)@.len() == BUFFER,
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         forall|k: int| 0 <= k < part.len() ==> bounds.0 <= #[trigger] part[k].0 <= bounds.1,
         bounds.0 <= bounds.1,
         old(sink).ok(),
@@ -1098,7 +1098,7 @@ pub(super) fn leaf_down<M: Memory, B, S: Until<B>>(
         sizes.0 * run.1.0 <= PAGE,
         forall|a: int, b: int| 0 <= a <= b < run.1.1 ==> #[trigger] part[a].0 <= #[trigger] part[b].0,
         old(buffer)@.len() == BUFFER,
-        sizes.0 <= 16,
+        sizes.0 <= 32,
         forall|k: int| 0 <= k < part.len() ==> bounds.0 <= #[trigger] part[k].0 <= bounds.1,
         bounds.0 <= bounds.1,
         old(sink).ok(),

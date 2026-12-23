@@ -4,7 +4,7 @@
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
 use crate::bucket::{Bucket, PAGES_PER_EDGE};
-use crate::edge::{Direction, Edge, Key, Label, NodeId};
+use crate::edge::{Direction, Edge, Key, Label, MAX_LEN, NodeId};
 use crate::error::{BatchError, Error};
 #[cfg(verus_keep_ghost)]
 use crate::graph::bulk::plain::{Plain, whole_of};
@@ -593,7 +593,7 @@ impl<M: Memory> Graph<M> {
         let label = edge.label();
         let target = edge.target();
         let width = self.labels.width(label).len();
-        let zeros = [0; 16];
+        let zeros = [0; MAX_LEN];
         let value = self.value_for(edge, &zeros)?;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -690,7 +690,7 @@ impl<M: Memory> Graph<M> {
     pub(super) fn value_for<'a>(
         &self,
         edge: &Edge<'a>,
-        zeros: &'a [u8; 16],
+        zeros: &'a [u8; MAX_LEN],
     ) -> Result<&'a [u8], Error> {
         let label = edge.label();
         match edge.value() {

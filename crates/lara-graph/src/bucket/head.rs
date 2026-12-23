@@ -104,7 +104,7 @@ impl Slot {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.wf(),
-            width <= 16,
+            width <= 32,
         ensures
             r as int == self.room() / (4 + width),
     ))]
@@ -123,7 +123,7 @@ impl Slot {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.wf(),
-            width <= 16,
+            width <= 32,
         ensures
             r as int == self.values_at(width as int),
     ))]
@@ -166,7 +166,7 @@ impl Slot {
     pub(crate) proof fn lemma_room(self, count: int, width: int)
         requires
             0 <= count,
-            0 <= width <= 16,
+            0 <= width <= 32,
             count * (4 + width) <= self.room(),
         ensures
             4 * count <= self.values_at(width),
@@ -881,8 +881,8 @@ impl Head {
                 let stride = width.stride();
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    assert(count * stride <= 255 * 20) by (nonlinear_arith)
-                        requires count <= 255, stride <= 20;
+                    assert(count * stride <= 255 * 36) by (nonlinear_arith)
+                        requires count <= 255, stride <= 36;
                 }
                 usize::from(count) * stride <= Slot::Compact.data()
             }
@@ -1326,7 +1326,7 @@ fn kept(raw: [u8; 20], room: usize) -> [u8; 20] {
     requires
         from.wf(),
         to.wf(),
-        width <= 16,
+        width <= 32,
         count * (4 + width) <= from.room(),
         count * (4 + width) <= to.room(),
     ensures
@@ -1339,7 +1339,7 @@ fn relaid(data: &[u8; 20], count: u8, from: Slot, to: Slot, width: usize) -> [u8
         from.lemma_room(n as int, width as int);
         to.lemma_room(n as int, width as int);
         assert(n * width <= 20) by (nonlinear_arith)
-            requires n * (4 + width) <= 20, width <= 16;
+            requires n * (4 + width) <= 20, width <= 32;
     }
     let mut out = [0; 20];
     le::put(&mut out, 0, le::slice(data, 0, n * 4));

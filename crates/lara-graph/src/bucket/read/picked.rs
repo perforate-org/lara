@@ -311,7 +311,7 @@ pub(super) fn seek<M: Memory>(
         bytes@.len() == BUFFER,
         sizes.0 <= 1024,
         VALUES + sizes.1 * sizes.0 <= BUFFER,
-        sizes.1 <= 16,
+        sizes.1 <= 32,
         part.len() == sizes.0,
         holds_part(bytes@, part, Values::Read(sizes.1)),
         old(out)@ == o + picked(done, target).flatten(),
@@ -342,7 +342,7 @@ pub(super) fn pick_chunk(
     // Bound: slice: the part lies in `words`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
-        0 <= i <= n <= 1024 && VALUES + width * n <= BUFFER && width <= 16 && bytes@.len() == BUFFER,
+        0 <= i <= n <= 1024 && VALUES + width * n <= BUFFER && width <= 32 && bytes@.len() == BUFFER,
         part.len() == n,
         holds_part(bytes@, part, Values::Read(width)),
         targets@ == bytes@.subrange(TARGETS + 4 * i, TARGETS + 4 * n),

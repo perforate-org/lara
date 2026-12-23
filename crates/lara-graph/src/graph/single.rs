@@ -13,7 +13,7 @@ use crate::bucket::read::pick;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::picked::{lemma_picked_count, picked};
 use crate::bucket::{Bucket, Removed, Spot, Want};
-use crate::edge::{Direction, Key, Label, NodeId};
+use crate::edge::{Direction, Key, Label, MAX_LEN, NodeId};
 use crate::error::Error;
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::lemma_states_kept;
@@ -343,7 +343,7 @@ impl<M: Memory> Graph<M> {
         label: Label,
         target: NodeId,
     ) -> Result<(), Error> {
-        let room = [0; 16];
+        let room = [0; MAX_LEN];
         let value = self.zeros(label, &room)?;
         self.add_edge_with(source, label, target, value)
     }
@@ -434,7 +434,7 @@ impl<M: Memory> Graph<M> {
         label: Label,
         b: NodeId,
     ) -> Result<(), Error> {
-        let room = [0; 16];
+        let room = [0; MAX_LEN];
         let value = self.zeros(label, &room)?;
         self.add_undirected_edge_with(a, label, b, value)
     }
@@ -1050,7 +1050,7 @@ impl<M: Memory> Graph<M> {
             let ghost g0 = *self;
         }
         let width = self.labels.width(label);
-        let mut room = [0; 16];
+        let mut room = [0; MAX_LEN];
         let Some(was) = room.get_mut(..width.len()) else {
             return false;
         };
@@ -1108,7 +1108,7 @@ impl<M: Memory> Graph<M> {
             let ghost g0 = *self;
         }
         let width = self.labels.width(label);
-        let mut room = [0; 16];
+        let mut room = [0; MAX_LEN];
         let Some(was) = room.get_mut(..width.len()) else {
             return false;
         };
@@ -1169,7 +1169,7 @@ impl<M: Memory> Graph<M> {
         if value.len() != width.len() {
             return Err(Error::WrongWidth);
         }
-        let mut room = [0; 16];
+        let mut room = [0; MAX_LEN];
         let Some(was) = room.get_mut(..width.len()) else {
             return Ok(false);
         };
@@ -1233,7 +1233,7 @@ impl<M: Memory> Graph<M> {
         if value.len() != width.len() {
             return Err(Error::WrongWidth);
         }
-        let mut room = [0; 16];
+        let mut room = [0; MAX_LEN];
         let Some(was) = room.get_mut(..width.len()) else {
             return Ok(false);
         };
@@ -1465,7 +1465,7 @@ impl<M: Memory> Graph<M> {
         if value.len() != width.len() {
             return Err(Error::WrongWidth);
         }
-        let mut room = [0; 16];
+        let mut room = [0; MAX_LEN];
         let Some(was) = room.get_mut(..width.len()) else {
             return Ok(false);
         };

@@ -339,7 +339,7 @@ pub(super) fn sorted_array<M: Memory>(
     requires
         store.wf(),
         count <= 1024,
-        width <= 16,
+        width <= 32,
         store.owns(run.0 as int, 4 * count),
         width > 0 && count > 0 ==> store.owns(run.1 as int, width * count),
     ensures
@@ -359,8 +359,8 @@ pub(super) fn lent<M: Memory>(
     let words = store.slice(run.0, count * 4)?;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(width * count <= 16 * 1024) by (nonlinear_arith)
-            requires width <= 16, count <= 1024;
+        assert(width * count <= 32 * 1024) by (nonlinear_arith)
+            requires width <= 32, count <= 1024;
         if width == 0 || count == 0 {
             assert(width * count == 0) by (nonlinear_arith)
                 requires width == 0 || count == 0;

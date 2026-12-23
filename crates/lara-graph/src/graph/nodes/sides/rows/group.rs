@@ -455,18 +455,19 @@ fn scatter(from: &[Row], start: &mut [usize], to: &mut [Row]) {
 mod tests {
     use super::*;
     use crate::edge::Label;
+    use crate::store::spell::Number;
     use proptest::prelude::*;
 
-    /// Rows from the drawn `(from, to, value)`, of one label and eight-byte values.
+    /// Rows from the drawn `(from, to, value)`, of one label and one-byte values.
     fn rows(drawn: &[(u32, u32, u8)]) -> Vec<Row> {
         drawn
             .iter()
-            .map(|&(from, to, value)| Row::new(from, to, Label::new(1), 8, u128::from(value)))
+            .map(|&(from, to, value)| Row::new(from, to, Label::new(1), 1, Number::of(&[value])))
             .collect()
     }
 
     /// The rows as tuples, to compare.
-    fn seen(rows: &[Row]) -> Vec<(u32, u32, u128)> {
+    fn seen(rows: &[Row]) -> Vec<(u32, u32, Number)> {
         rows.iter().map(|r| (r.from, r.to, r.value)).collect()
     }
 
@@ -493,7 +494,7 @@ mod tests {
             past in 0_u32..3,
         ) {
             let mut given = rows(&drawn);
-            let row = Row::new(12 + past, 0, Label::new(1), 8, 0);
+            let row = Row::new(12 + past, 0, Label::new(1), 1, Number::of(&[0]));
             given.insert(at.index(given.len() + 1), row);
             prop_assert!(grouped(given, 12).is_none());
         }

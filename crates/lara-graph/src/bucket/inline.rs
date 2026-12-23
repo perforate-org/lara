@@ -845,8 +845,8 @@ impl Bucket {
             slot.lemma_room(n as int, width_len as int);
             assert(slot.room() <= DATA);
             assert(n <= 5);
-            assert((n + 1) * (4 + width_len) <= 120) by (nonlinear_arith)
-                requires n <= 5, width_len <= 16;
+            assert((n + 1) * (4 + width_len) <= 216) by (nonlinear_arith)
+                requires n <= 5, width_len <= 32;
         }
         let at = seek(&data, n, target, Stop::Above);
         #[cfg(verus_keep_ghost)]

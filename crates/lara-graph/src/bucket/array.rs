@@ -299,34 +299,36 @@ pub(super) proof fn lemma_laid_out<M: Memory>(
     lemma_changed(after, mid, before, node, b, region);
 }
 
-/// An extent of the next larger class holds more edges than one of class `c`, and no extent
-/// holds more than 1024.
-proof fn lemma_larger_cap(c: int, width: int)
+/// Entries of `4 + width` bytes, no more than fit a page's edges, fit its body.
+proof fn lemma_paged(width: int, n: int)
     requires
-        0 <= c < SLAB_CLASSES,
         0 <= width <= MAX_WIDTH,
+        0 <= n <= leaf_cap_of(width),
     ensures
-        cap_of(c, width) < cap_of(c + 1, width) <= 1024,
+        n * (4 + width) <= BODY,
 {
-    let (s, t, d) = (room_of(c), room_of(c + 1), 4 + width);
-    assert(16 <= s && s + 16 <= t <= 4096 && (t - s >= 32 || s <= 48)) by {
-        lemma_sizes_rise(c);
-    }
-    let (q, r) = (s / d, s % d);
-    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(s, d);
-    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(t, d);
-    if t - s >= d {
-        assert(q < t / d) by (nonlinear_arith)
-            requires s == d * q + r, 0 <= r < d, t == d * (t / d) + t % d, 0 <= t % d < d, t - s >= d;
-    } else {
-        // Classes 16, 32 and 48 grow by 16 bytes, less than an entry of more than 12 value bytes.
-        assert(d > 16 && s <= 48 && t == s + 16);
-        assert(q < t / d) by (nonlinear_arith)
-            requires s == d * q + r, 0 <= r < d, t == d * (t / d) + t % d, 0 <= t % d < d,
-                17 <= d <= 20, t == s + 16, s == 16 || s == 32 || s == 48;
-    }
-    assert(t / d <= 1024) by (nonlinear_arith)
-        requires t == d * (t / d) + t % d, 0 <= t % d, t <= 4096, 4 <= d;
+    let d = 4 + width;
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(BODY as int, d);
+    assert(n * d <= BODY) by (nonlinear_arith)
+        requires n <= BODY as int / d, BODY == d * (BODY as int / d) + BODY as int % d, 0 <= BODY as int % d, d > 0;
+}
+
+/// An extent whose bytes hold `n` entries of `4 + width` bytes, no more than fit a page's edges,
+/// has room for as many edges.
+proof fn lemma_roomy(c: int, width: int, n: int)
+    requires
+        0 <= c <= SLAB_CLASSES,
+        0 <= width <= MAX_WIDTH,
+        0 <= n <= leaf_cap_of(width),
+        n * (4 + width) <= size_of(c),
+    ensures
+        n <= cap_of(c, width),
+{
+    let (room, d) = (room_of(c), 4 + width);
+    lemma_paged(width, n);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(room, d);
+    assert(n <= room / d) by (nonlinear_arith)
+        requires n * d <= room, room == d * (room / d) + room % d, room % d < d, d > 0;
 }
 
 } // verus!
@@ -390,7 +392,7 @@ pub(super) fn values_of(class: Class, at: u64, width: usize) -> u64 {
 ))]
 #[expect(
     clippy::as_conversions,
-    reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 17"
+    reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 33"
 )]
 pub(super) fn value_at(class: Class, at: u64, i: u32, width: usize) -> u64 {
     #[cfg(verus_keep_ghost)]
@@ -792,7 +794,8 @@ impl Bucket {
     }
 
     /// Inserts `target` and `value` in order into a full array, moving its edges to a new extent
-    /// of the next larger class and giving the old one back.
+    /// and giving the old one back: of the next larger class, or of the first past it with room
+    /// for an edge more when the value is wider than the step between them.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
             old(store).wf(),
@@ -803,7 +806,7 @@ impl Bucket {
             value@.len() == width.size(),
             old(self).head_of().fits(old(self).place_of().slot_of()),
             array_ok(old(store), old(self).head_of(), width.size() as int),
-            old(self).head_of().tier matches Tier::Array { class, .. } && class.id() < SLAB_CLASSES,
+            old(self).head_of().tier matches Tier::Array { count, .. } && count < leaf_cap_of(width.size() as int),
             forall|x: nat| #[trigger] extent_set(old(self).head_of()).contains(x) ==> !in_place(old(self).place_of(), x as int),
         ensures
             final(self).place_of() == old(self).place_of(),
@@ -819,6 +822,10 @@ impl Bucket {
             array_edges(final(store), final(self).head_of(), width.size() as int).to_multiset()
                 == array_edges(old(store), old(self).head_of(), width.size() as int).to_multiset().insert((target, value@)),
     ))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 33"
+    )]
     fn grow_array<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -830,15 +837,29 @@ impl Bucket {
             Tier::Array { count, class, at } => (count, class, at),
             Tier::Inline { .. } | Tier::Hub { .. } => return,
         };
-        let Some(larger) = class.larger() else {
-            return;
-        };
         let n = u32::from(count);
         #[cfg(verus_keep_ghost)]
         proof! {
             let w = width.size() as int;
+            assert(count + 1 <= leaf_cap_of(w) <= 1008) by (nonlinear_arith)
+                requires count < leaf_cap_of(w), leaf_cap_of(w) == BODY as int / (4 + w), w >= 0, BODY == 4032;
+            assert((n + 1) * (4 + w) <= 1008 * 36) by (nonlinear_arith)
+                requires n + 1 <= 1008, 0 <= w <= 32;
+        }
+        let bytes = (u64::from(n) + 1) * (4 + value.len() as u64);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_paged(width.size() as int, n + 1);
+        }
+        let Some(larger) = Class::fitting(bytes) else {
+            return;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let w = width.size() as int;
             class.lemma_valid();
-            lemma_larger_cap(class.id(), w);
+            larger.lemma_valid();
+            lemma_roomy(larger.id(), w, n + 1);
             self.head.lemma_array(self.place.slot_of(), width);
             lemma_arrays(store, self.head, w, count as int);
             run::lemma_sorted_run(store, arrays_of(self.head, w), count as int, w);
