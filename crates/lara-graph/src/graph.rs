@@ -1587,14 +1587,14 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// Hints the memory at the two buckets an edge's halves go into, so that both are fetched
-    /// while the first is worked on.
+    /// Hints the memory at the two buckets an edge's halves are in or go into, so that both are
+    /// fetched while the first is worked on.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             self.inv(),
     ))]
     #[inline]
-    fn hint_both(&self, found_out: Option<Bucket>, found_in: Option<Bucket>) {
+    pub(super) fn hint_both(&self, found_out: Option<Bucket>, found_in: Option<Bucket>) {
         if let Some(bucket) = found_in {
             bucket.hint(&self.store);
         }
