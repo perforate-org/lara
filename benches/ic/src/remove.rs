@@ -38,6 +38,26 @@ fn hub_remove_edges_parallel_4096_between() -> BenchResult {
     bench_fn(|| black_box(g.remove_edges_between(hub, target, LABEL)))
 }
 
+/// 1024 single edges, a `remove_edges_between` each, among 64 nodes each joined to the same 64
+/// others: arrays at both ends.
+#[bench(raw)]
+fn array_remove_edges_between_1024() -> BenchResult {
+    let mut g = graph();
+    let (sources, targets) = (nodes(&mut g, 64), nodes(&mut g, 64));
+    for &a in &sources {
+        for &b in &targets {
+            directed(&mut g, a, b);
+        }
+    }
+    bench_fn(|| {
+        for &a in &sources {
+            for &b in targets.iter().step_by(4) {
+                black_box(g.remove_edges_between(a, black_box(b), LABEL));
+            }
+        }
+    })
+}
+
 /// Removes every other edge of a hub of `degree` edges.
 fn remove_half(degree: u32) -> BenchResult {
     let mut g = graph();

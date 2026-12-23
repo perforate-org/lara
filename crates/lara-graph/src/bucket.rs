@@ -329,6 +329,15 @@ impl Spot {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Spot {
+    /// The index in an inline or array bucket, if the spot is in one.
+    #[inline]
+    pub(crate) const fn index(self) -> Option<u32> {
+        match self {
+            Self::Index(i) => Some(i),
+            Self::Leaf { .. } => None,
+        }
+    }
+
     /// The spot one edge earlier in the same run, if there is one: after the edge at a spot is
     /// removed, the one before it is still where it was.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1397,6 +1406,55 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(width));
         self.find(store, target, want)
+    }
+
+    /// Whether the edges on either side of index `gone`, where one to `target` was removed, show
+    /// that no other is left: an array's targets ascend, so one below the target or the start,
+    /// and one above it or the end, leave none between. False says nothing.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            self.ok(store, node, width),
+        ensures
+            r ==> forall|k: int| 0 <= k < self.edges_in(store, width).len()
+                ==> !Want::Target.admits(#[trigger] self.edges_in(store, width)[k], target),
+    ))]
+    #[inline]
+    pub(crate) fn none_beside<M: Memory>(
+        &self,
+        store: &Store<M>,
+        gone: Option<u32>,
+        target: u32,
+    ) -> bool {
+        let (Some(i), Tier::Array { count, .. }) = (gone, self.head.tier) else {
+            return false;
+        };
+        let count = u32::from(count);
+        if i > count {
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_model(store, node, width);
+            let w = width.size() as int;
+            array::lemma_arrays(store, self.head, w, count as int);
+            run::lemma_sorted_run(store, array::arrays_of(self.head, w), count as int, w);
+        }
+        if i > 0 {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(width.size() as int));
+            let below = self.target_array(store, i - 1);
+            if below >= target {
+                return false;
+            }
+        }
+        if i == count {
+            return true;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(width.size() as int));
+        let above = self.target_array(store, i);
+        above > target
     }
 
     /// Whether `want` admits the edge at `spot` to `target`.
