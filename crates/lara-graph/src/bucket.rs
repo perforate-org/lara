@@ -329,6 +329,15 @@ impl Spot {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Spot {
+    /// The index in an inline or array bucket, if the spot is in one.
+    #[inline]
+    pub(crate) const fn index(self) -> Option<u32> {
+        match self {
+            Self::Index(i) => Some(i),
+            Self::Leaf { .. } => None,
+        }
+    }
+
     /// The spot one edge earlier in the same run, if there is one: after the edge at a spot is
     /// removed, the one before it is still where it was.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>

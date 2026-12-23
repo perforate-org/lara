@@ -41,6 +41,13 @@ benches:
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
+  array_remove_edges_between_1024:
+    total:
+      calls: 1
+      instructions: 5986907
+      heap_increase: 0
+      stable_memory_increase: 0
+    scopes: {}
   ascending_from_60000_of_hub_65536:
     total:
       calls: 1
@@ -583,7 +590,7 @@ benches:
   hub_remove_edges_parallel_4096_between:
     total:
       calls: 1
-      instructions: 9365052
+      instructions: 9567893
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}

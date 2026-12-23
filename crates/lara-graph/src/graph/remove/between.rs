@@ -2,8 +2,8 @@
 //! other end, without looking the bucket up again for each edge.
 
 #[cfg(verus_keep_ghost)]
-use crate::bucket::Head;
-use crate::bucket::Want;
+use crate::bucket::{Head, Spot};
+use crate::bucket::{Removed, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::graph::count::Counts;
 #[cfg(verus_keep_ghost)]
@@ -227,10 +227,6 @@ impl<M: Memory> Graph<M> {
             }
             self.lemma_census_same(&g0);
         }
-        if removed > 0 {
-            self.settle(source, Key::new(label, Direction::Outgoing), target.id());
-            self.settle(target, Key::new(label, Direction::Incoming), source.id());
-        }
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|n: NodeId| n.number() < old(self).nodes()
@@ -322,10 +318,6 @@ impl<M: Memory> Graph<M> {
             }
             self.lemma_census_same(&g0);
         }
-        if removed > 0 {
-            self.settle(a, key, b.id());
-            self.settle(b, key, a.id());
-        }
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|n: NodeId| n.number() < old(self).nodes()
@@ -338,7 +330,8 @@ impl<M: Memory> Graph<M> {
 
     /// Removes from `at.0`'s bucket of key `at.1` every edge with `other` at the other end,
     /// returning how many there were: the half of the key's direction loses the edges of
-    /// `ends.1` from `ends.0` to `ends.2`, which those are.
+    /// `ends.1` from `ends.0` to `ends.2`, which those are. The bucket then moves to a smaller
+    /// place if that left it far from full.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(ends): Ghost<(NodeId, Label, NodeId)>
         requires
             sound(&old(self).store, &old(self).labels, old(self).heads@),
@@ -391,6 +384,7 @@ impl<M: Memory> Graph<M> {
         };
         let mut removed = 0_u32;
         let mut hint = None;
+        let mut gone = None;
         // Each edge taken away burns a unit of fuel, and a right bucket holds fewer edges than
         // there is fuel: on bytes it did not write (opened on trust) a removal that takes nothing
         // away would otherwise find the same edge again without end.
@@ -454,6 +448,16 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(w));
+            let done = bucket.none_beside(&self.store, gone, other.id());
+            if done {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_lacks(&self.store, &self.labels, self.heads@, (n, key), other.number(), ends);
+                }
+                break;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(w));
             let found = bucket.find_from(&self.store, hint, (other.id(), Want::Target));
             let Some(spot) = found else {
                 #[cfg(verus_keep_ghost)]
@@ -483,6 +487,7 @@ impl<M: Memory> Graph<M> {
             let edited = self.apply(bucket, spot, Change::Remove(width));
             bucket = edited;
             hint = spot.earlier();
+            gone = spot.index();
             #[cfg(verus_keep_ghost)]
             proof! {
                 broadcast use vstd::multiset::group_multiset_axioms;
@@ -491,6 +496,11 @@ impl<M: Memory> Graph<M> {
                 lemma_one_fewer(half(&self.store, &self.labels, self.heads@, d), half(&before.store, &labels, before.heads@, d), half(&s0, &labels, h0, d), removed as nat, x, ends);
             }
             removed += 1;
+        }
+        if removed > 0 {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(key), Ghost((n, key, Spot::Index(0))));
+            self.settle_at(bucket, (width, Removed::To(other.id())));
         }
         removed
     }
