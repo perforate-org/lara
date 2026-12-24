@@ -1,9 +1,8 @@
 #!/bin/sh
-# Runs every structure on both graphs, one process each, after build.sh: three rounds, but one of
+# Runs every structure on both graphs, one process each, after build.sh: six rounds, but one of
 # Aspen, Teseo and LiveGraph, whose inserts take most of the time. Then the reads over several
 # threads. Writes the JSON lines to $WORK/results.jsonl and $WORK/threads.jsonl and prints the
-# tables, each figure the least of the rounds. About an hour and a half at scale 20 on a 4-core
-# machine.
+# tables, each figure the least of the rounds. About two hours at scale 20 on a 4-core machine.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 WORK=${WORK:-$here/target/research}
@@ -13,7 +12,7 @@ cd "$WORK"
     echo "# lara $(git -C "$here" rev-parse --short HEAD), $(date -u +%Y-%m-%dT%H:%MZ)"
     echo "# $(uname -srm); $(nproc) cpus; $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
 } > machine.txt
-for round in 1 2 3; do
+for round in 1 2 3 4 5 6; do
     for graph in "kron$SCALE" "uniform$SCALE"; do
         ./vecvec "$graph.bin" vv
         ./vecvec "$graph.bin" csr
