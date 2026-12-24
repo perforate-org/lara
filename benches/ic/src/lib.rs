@@ -94,6 +94,14 @@ impl Rng {
         usize::try_from((z ^ (z >> 31)) % n).unwrap_or(0)
     }
 
+    fn pick(&mut self, among: &[NodeId]) -> NodeId {
+        let at = self.below(among.len());
+        among
+            .get(at)
+            .copied()
+            .unwrap_or_else(|| panic!("no node to pick"))
+    }
+
     /// Fisher-Yates.
     fn shuffle<T>(&mut self, items: &mut [T]) {
         for i in (1..items.len()).rev() {
