@@ -247,6 +247,20 @@ pub(super) fn search_before<M: Memory>(
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// `r` is what [`search_before`] finds: how many of the run's targets are not above `target`, and
+/// the last of them.
+spec fn parted<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32, r: (u32, u32)) -> bool {
+    &&& r.0 <= count
+    &&& r.0 > 0 ==> r.1 == nth_of(store, run.0 as int, r.0 - 1, run.1)
+    &&& forall|k: int| 0 <= k < r.0 ==> #[trigger] nth_of(store, run.0 as int, k as int, run.1) <= target
+    &&& r.0 < count ==> nth_of(store, run.0 as int, r.0 as int, run.1) > target
+}
+
+} // verus!
+
 /// [`search_before`], compiled anew where the width is known.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -256,10 +270,7 @@ pub(super) fn search_before<M: Memory>(
         run.0 + run.1.off(count as int) <= u64::MAX,
         run_ascending(store, run.0 as int, count as int, run.1),
     ensures
-        r.0 <= count,
-        r.0 > 0 ==> r.1 == nth_of(store, run.0 as int, r.0 - 1, run.1),
-        forall|k: int| 0 <= k < r.0 ==> #[trigger] nth_of(store, run.0 as int, k as int, run.1) <= target,
-        r.0 < count ==> nth_of(store, run.0 as int, r.0 as int, run.1) > target,
+        parted(store, run, count, target, r),
 ))]
 #[expect(
     clippy::inline_always,
@@ -458,6 +469,7 @@ pub(in crate::bucket) fn ascends<M: Memory>(
         final(room)@.len() == old(room)@.len(),
         ids.1.all(final(room)@) == run_of(store, at as int, ids.1.all(old(room)@).len() as int, ids.0),
 ))]
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[inline]
 pub(super) fn read_as<M: Memory>(store: &Store<M>, at: u64, ids: (Ids, Ids), room: &mut [u8]) {
     let _len = room.len();
