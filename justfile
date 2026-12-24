@@ -6,6 +6,8 @@ examples := "lara-graph-examples"
 bench := "--manifest-path benches/ic/Cargo.toml"
 # The comparison with other libraries is a workspace of its own too (benches/compare).
 compare := "--manifest-path benches/compare/Cargo.toml"
+# So is the count of what each operation costs (benches/cost).
+cost := "--manifest-path benches/cost/Cargo.toml"
 
 # Every gate; CI and pre-commit run this.
 gate: fmt clippy test doc deslop smells unproved loops
@@ -14,6 +16,7 @@ fmt:
     cargo fmt -p {{crate}} -p {{examples}} --check
     cargo fmt {{bench}} --check
     cargo fmt {{compare}} --check
+    cargo fmt {{cost}} --check
 
 clippy:
     cargo clippy -p {{crate}} --all-targets --all-features -- -D warnings
@@ -26,6 +29,11 @@ clippy:
 # its own.
 compare-check:
     cargo clippy {{compare}} --all-targets --locked -- -D warnings
+
+# What each operation costs at each degree (benches/cost) builds and is lint-clean; a CI job of its
+# own as well.
+cost-check:
+    cargo clippy {{cost}} --all-targets --locked -- -D warnings
 
 # The modules' documentation is the specification: every link in it must resolve.
 doc:

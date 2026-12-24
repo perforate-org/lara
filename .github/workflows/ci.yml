@@ -69,6 +69,22 @@ jobs:
           tool: just
       - run: just compare-check
 
+  cost:
+    name: Cost counts build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: benches/cost -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just cost-check
+
   deny:
     name: Dependencies (cargo-deny)
     runs-on: ubuntu-latest
