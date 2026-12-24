@@ -61,6 +61,16 @@ impl Bucket {
         matches!(self.head.tier, Tier::Inline { .. })
     }
 
+    /// Whether the bucket holds no edges, and nothing out of its head.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r ==> self.head_of().count_spec() == 0,
+    ))]
+    #[inline]
+    pub(crate) fn is_bare(&self) -> bool {
+        self.in_head() && self.count() == 0
+    }
+
     /// Whether removals may have left the bucket so far from full that it shrinks: an array
     /// that moves to a smaller place, or any hub, whose leaves are checked where the removal was.
     #[cfg_attr(verus_keep_ghost, verus_spec(

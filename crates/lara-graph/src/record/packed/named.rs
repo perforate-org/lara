@@ -4,9 +4,10 @@ use super::super::Record;
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{
-    Bucket, Change, Entry, HINTS, Head, Key, LIST, Labels, List, Memory, Need, Peek, Place, Probe,
-    SHORT, ShortHeads, Slot, Store, Walk, find, find_short, le, nth, peek_short, peek_to, place_of,
-    prefix, probe_short, seek, short_nth, splice,
+    Bucket, Change, Entry, FULL, HINTS, Head, Key, LIST, Labels, List, Memory, Need, Peek, Place,
+    Probe, SHORT, Scratch, ShortHeads, Slot, Sought, Store, Walk, find, find_short, le, nth,
+    peek_bare, peek_short, peek_to, place_of, prefix, probe_short, read_whole, seek, short_nth,
+    splice, swap,
 };
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -427,7 +428,7 @@ impl Record {
         found
     }
 
-    /// Puts `fresh`, with room for `more` edges, into the record's packed list where its key
+    /// Puts the head `put.0`, with room for `put.1` edges, into the record's packed list where its key
     /// ranks.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
         requires
@@ -438,22 +439,25 @@ impl Record {
             super::super::is_packed(old(self).bytes@),
             list.named(old(self).bytes@),
             list.count < MOST,
-            blank(fresh),
-            lacks(heads, fresh.spec_key()),
+            blank(put.0),
+            lacks(heads, put.0.spec_key()),
+            old(scratch).ready(),
         ensures
-            r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, b)
-                && b.spacious(width_for(labels, fresh), more as int),
+            final(scratch).ready(),
+            r matches Some(b) && b.head_of() == put.0 && made(final(store), old(store), labels, old(self).node_of(), heads, b)
+                && b.spacious(width_for(labels, put.0), put.1 as int),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::rlimit(100))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(in crate::record) fn packed_push<M: Memory>(
         &mut self,
         store: &mut Store<M>,
+        scratch: &mut Scratch,
         labels: &Labels,
         list: List,
-        fresh: Head,
-        more: u8,
+        put: (Head, u8),
     ) -> Option<Bucket> {
+        let (fresh, more) = put;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s0 = *store;
@@ -465,10 +469,12 @@ impl Record {
             Self::lemma_named_wf(store, list, self.bytes@);
         }
         let want = super::super::extent::rank(fresh.key());
+        let (from, to) = scratch.both();
+        read_whole(store, &list, from)?;
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
-        let sought = seek(store, &list, want);
-        let Some(entry) = sought else {
+        let sought = seek(store, &list, from, want);
+        let Some(Sought::Before(entry)) = sought else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let i = choose|i: int| 0 <= i < list.count && #[trigger] rank_of(heads[i].spec_key()) == want;
@@ -485,7 +491,7 @@ impl Record {
             fresh.lemma_blank(Slot::Fit(size), width);
         }
         let change = Change::Put(&fresh, size);
-        let Some((next, at)) = splice(store, list, entry, change) else {
+        let Some((next, at)) = splice(store, list, (entry, change), from, to) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(false);
@@ -539,18 +545,19 @@ impl Record {
         Some(b)
     }
 
-    /// Drops the head of `key`, head `p` of the node's `heads`, from the record's packed list.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>, Ghost(p): Ghost<int>, Ghost(labels): Ghost<Labels>
+    /// Drops the head of `key` from the record's packed list if the list has one and it is a
+    /// bucket's that holds no edges, and returns whether it did.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>, Ghost(labels): Ghost<Labels>
         requires
             old(store).wf(),
             old(self).read_from(old(store)),
             tidy(old(store), &labels, old(self).node_of(), heads),
             super::super::is_packed(old(self).bytes@),
             list.named(old(self).bytes@),
-            0 <= p < heads.len(),
-            heads[p].spec_key() == key,
+            old(scratch).ready(),
         ensures
-            r ==> unmade(final(store), old(store), &labels, old(self).node_of(), heads, p),
+            final(scratch).ready(),
+            r ==> exists|p: int| #[trigger] dropped(final(store), old(store), &labels, old(self).node_of(), heads, p, key),
             !r ==> *final(store) == *old(store),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::rlimit(100))]
@@ -558,6 +565,7 @@ impl Record {
     pub(in crate::record) fn packed_drop<M: Memory>(
         &mut self,
         store: &mut Store<M>,
+        scratch: &mut Scratch,
         list: List,
         key: Key,
     ) -> bool {
@@ -573,25 +581,47 @@ impl Record {
             list.class.lemma_valid();
             store.lemma_bounded(list.base as int, size_of(list.class.id()) as int);
         }
+        let want = super::super::extent::rank(key);
+        let (from, to) = scratch.both();
+        if read_whole(store, &list, from).is_none() {
+            return false;
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
-        let found = find(store, &list, key);
-        let Some((entry, _)) = found else {
+        let sought = seek(store, &list, from, want);
+        let Some(Sought::At(entry)) = sought else {
             return false;
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            let j = choose|j: int| 0 <= j < list.count
-                && (Place::Packed { at: (list.base + entry.offset) as u64, size: entry.size, index: entry.index }) == #[trigger] list.place_at(store, j)
-                && heads[j].spec_key() == key;
-            if j != p {
-                assert(heads[j].spec_key() != heads[p].spec_key());
-            }
-            lemma_offsets(list.ext(store), list.count as int, p, list.count as int);
-            assert(entry.index == p);
+            lemma_offsets(list.ext(store), list.count as int, entry.index as int, list.count as int);
+        }
+        let Some(head) = from.get(entry.offset..entry.offset + FULL) else {
+            return false;
+        };
+        if !peek_bare(head) {
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost p = entry.index as int;
+            super::super::lemma_rank_unique(heads[p].spec_key(), key);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_offsets(list.ext(store), list.count as int, p, p + 1);
+            lemma_offsets(list.ext(store), list.count as int, p + 1, list.count as int);
+            let slot = Slot::Fit(entry.size);
+            let written = bytes_of(store.owned(), (list.base + entry.offset) as nat, entry.size as nat);
+            assert(written =~= list.ext(store).subrange(entry.offset as int, entry.offset + entry.size));
+            assert(head@.subrange(0, entry.size as int) =~= written.subrange(0, entry.size as int));
+            assert(heads[p].fits(slot));
+            crate::bucket::lemma_fitted(heads[p], slot);
+            heads[p].lemma_prefix(slot, written, head@);
+            assert(heads[p].count_spec() == 0);
         }
         let change = Change::Drop;
-        let Some((next, _)) = splice(store, list, entry, change) else {
+        let Some((next, _)) = splice(store, list, (entry, change), from, to) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(false);
@@ -625,6 +655,7 @@ impl Record {
                 }
             }
             assert(unmade_as(store, &s0, &labels, node, heads, (p, later)));
+            assert(dropped(store, &s0, &labels, node, heads, p, key));
         }
         true
     }
@@ -647,7 +678,9 @@ impl Record {
             3 <= size <= 23,
             bucket.head_of().laid(Slot::Fit(size), width_for(labels, heads[j])),
             size >= 11 || bucket.head_of().takes_more(width_for(labels, heads[j]), 1, size as int),
+            old(scratch).ready(),
         ensures
+            final(scratch).ready(),
             final(self).read_from(final(store)),
             final(self).node_of() == old(self).node_of(),
             exists|later: Seq<Head>| {
@@ -663,6 +696,7 @@ impl Record {
     pub(crate) fn widen<M: Memory>(
         &mut self,
         store: &mut Store<M>,
+        scratch: &mut Scratch,
         labels: &Labels,
         bucket: &Bucket,
         size: u8,
@@ -714,8 +748,9 @@ impl Record {
         };
         let width = labels.width(bucket.key().label());
         let head = bucket.moved_to(Slot::Fit(size), width);
+        #[cfg(verus_keep_ghost)]
         let change = Change::Swap(&head, size);
-        let Some((next, put)) = splice(store, list, entry, change) else {
+        let Some((next, put)) = swap(store, scratch, list, entry, (&head, size)) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(false);

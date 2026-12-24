@@ -3,8 +3,8 @@
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{
-    Class, Entry, FRONT, FULL, HINTS, Head, List, Memory, Slot, Store, WIDE, hint, le, move_parts,
-    prefix, record_sizes,
+    Class, Entry, FULL, HINTS, Head, List, Memory, Scratch, Slot, Store, hint, le, prefix,
+    record_sizes,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -85,77 +85,6 @@ broadcast use crate::bucket::lemma_fitted;
 
 } // verus!
 
-/// Writes a list's sizes and hints, `front`, at `to`, and the new head of `change`, if it puts
-/// one in, at `head_at` past it.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires
-        old(store).wf(),
-        old(store).owns(to as int, front@.len() as int),
-        front@.len() <= head_at,
-        old(store).owns(to + head_at, put_of(change)),
-        to + head_at + put_of(change) < 0x1000_0000_0000,
-        match change {
-            Change::Put(head, size) | Change::Swap(head, size) => head.fits(Slot::Fit(size)) && head.least() <= size,
-            Change::Drop => true,
-        },
-    ensures
-        final(store).wf(),
-        final(store).id() == old(store).id(),
-        final(store).spare() == old(store).spare(),
-        final(store).nodes() == old(store).nodes(),
-        forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
-        forall|i: int| #[trigger] final(store).record_bytes(i) == old(store).record_bytes(i),
-        final(store).owned().dom() == old(store).owned().dom(),
-        forall|a: nat| #[trigger] final(store).owned().contains_key(a) && !(to + head_at <= a < to + head_at + put_of(change))
-            ==> final(store).owned()[a] == if to <= a < to + front@.len() { front@[a - to] } else { old(store).owned()[a] },
-        match change {
-            Change::Put(head, size) | Change::Swap(head, size) => head.written(Slot::Fit(size),
-                bytes_of(final(store).owned(), (to + head_at) as nat, size as nat)),
-            Change::Drop => true,
-        },
-))]
-#[expect(
-    clippy::as_conversions,
-    reason = "offsets within a page widen to the store's"
-)]
-pub(super) fn write_front<M: Memory>(
-    store: &mut Store<M>,
-    to: u64,
-    front: &[u8],
-    head_at: usize,
-    change: Change<'_>,
-) {
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost was = store.owned();
-    }
-    store.write(to, front);
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost fronted = store.owned();
-    }
-    if let Change::Put(head, size) | Change::Swap(head, size) = change {
-        let mut encoded = [0; FULL];
-        head.encode(Slot::Fit(size), &mut encoded);
-        let put = usize::from(size);
-        if let Some(bytes) = encoded.get(0..put) {
-            store.write(to + head_at as u64, bytes);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let at = (to + head_at) as nat;
-                let piece = bytes_of(store.owned(), at, size as nat);
-                assert forall|x: int| 0 <= x < size implies #[trigger] piece[x] == encoded@.take(size as int)[x] by {
-                    assert(fronted.contains_key((at + x) as nat));
-                }
-                assert(piece =~= encoded@.take(size as int));
-                assert(piece.take(size as int) =~= piece);
-                head.lemma_written_take(Slot::Fit(size), encoded@, piece);
-            }
-        }
-    }
-}
-
 /// What a splice does at an entry.
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -166,328 +95,6 @@ pub(super) enum Change<'h> {
     Swap(&'h Head, u8),
     /// Drops the entry.
     Drop,
-}
-
-/// Makes `change` at `entry` of the list, moving the list to a larger extent when it outgrows its
-/// own or a smaller one when it shrinks well below; returns the list and where the entry's new
-/// head is.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        old(store).wf(),
-        old(store).spare() >= 1 || kind_of(change) == 2,
-        list.wf(),
-        list.right(old(store)),
-        kind_of(change) == 0 ==> entry.index <= list.count && list.count < MOST,
-        kind_of(change) > 0 ==> entry.index < list.count,
-        entry.offset == list.offset(old(store), entry.index as int),
-        kind_of(change) > 0 ==> entry.size == list.ext(old(store))[entry.index as int],
-        match change {
-            Change::Put(head, size) | Change::Swap(head, size) => head.fits(Slot::Fit(size)) && head.least() <= size,
-            Change::Drop => true,
-        },
-    ensures
-        r is Some,
-        r matches Some((next, put)) ==> {
-            &&& relaid(final(store), old(store), list, next)
-            &&& spliced(final(store), old(store), list, next, entry.index as int, change)
-            &&& put == next.base + next.offset(final(store), entry.index as int)
-        },
-))]
-pub(super) fn splice<M: Memory>(
-    store: &mut Store<M>,
-    list: List,
-    entry: Entry,
-    change: Change<'_>,
-) -> Option<(List, u64)> {
-    if let Change::Swap(head, size) = change {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost before = *store;
-        }
-        if let Some(done) = swap_near(store, list, entry, head, size) {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_swap_spliced(store, &before, list, done.0, entry.index as int, change);
-            }
-            return Some(done);
-        }
-    }
-    let used = usize::from(list.used) + 2 + FULL;
-    if used <= SMALL {
-        return splice_small::<SMALL, { 2 * SMALL }, SPAN, { 2 * SPAN }, M>(
-            store, list, entry, change,
-        );
-    }
-    if used <= 2 * SMALL {
-        return splice_small::<{ 2 * SMALL }, { 4 * SMALL }, { 2 * SPAN }, { 4 * SPAN }, M>(
-            store, list, entry, change,
-        );
-    }
-    if usize::from(list.count) < SPAN - 1 {
-        splice_in::<{ 2 * SPAN }, SPAN, { 2 * SPAN }, M>(store, list, entry, change)
-    } else {
-        splice_in::<FRONT, WIDE, FRONT, M>(store, list, entry, change)
-    }
-}
-
-/// Bytes of a list a splice reads and writes whole.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(super) const SMALL: usize = 256;
-
-/// The sizes and hints of the list a splice lays out, from the list's bytes `from`.
-#[inline(always)]
-#[expect(
-    clippy::inline_always,
-    reason = "inlined into the splice, its copies keep constant lengths and stay a few loads (measured on adds)"
-)]
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verifier::rlimit(200))]
-#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(wext): Ghost<Seq<u8>>
-    requires
-        list.wf(),
-        kind_of(change) == 0 ==> entry.index <= list.count && list.count < MOST,
-        kind_of(change) > 0 ==> entry.index < list.count,
-        list.count < P,
-        list.count <= MOST,
-        list.used as int == offset_in(wext, list.count as int, list.count as int),
-        list.used <= wext.len(),
-        forall|k: int| 0 <= k < prefix_of(list.count as int) ==> #[trigger] from@[k] == wext[k],
-        list.count + P + 1 <= D,
-        list.count + P + 1 <= Q,
-        HINTS + P <= Q,
-    ensures
-        r is Some,
-        r matches Some((sizes, hints)) ==> {
-            let (cnt, e, kind) = (list.count as int, entry.index as int, kind_of(change));
-            forall|j: int| 0 <= j < count_after(kind, cnt) ==> {
-                &&& #[trigger] sizes@[j] == if source(kind, e, j) >= 0 { wext[source(kind, e, j)] as int } else { put_of(change) }
-                &&& hints@[j] == if source(kind, e, j) >= 0 { hint_from(*list, wext, source(kind, e, j)) } else { new_hint_from(*list, wext, e, change) }
-            }
-        },
-))]
-pub(super) fn small_sizes<const D: usize, const P: usize, const Q: usize>(
-    from: &[u8; D],
-    list: &List,
-    entry: Entry,
-    change: Change<'_>,
-) -> Option<([u8; Q], [u8; Q])> {
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost (cnt, e, kind) = (list.count as int, entry.index as int, kind_of(change));
-        let ghost n = count_after(kind, cnt);
-        let ghost put = put_of(change);
-        lemma_offset_front(wext, cnt, cnt);
-        assert(cnt <= prefix_of(cnt));
-    }
-    let i = usize::from(entry.index);
-    let count = usize::from(list.count);
-    let mut olds = [0; Q];
-    le::put_u64(&mut olds, 0, list.hints);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        le::lemma_u64();
-        le::lemma_u64_byte(le::u64_bytes(list.hints));
-        assert forall|j: int| 0 <= j < HINTS implies #[trigger] olds@[j] == list.hint_at(j) by {
-            assert(olds@[j] == le::u64_bytes(list.hints)[j]);
-        }
-    }
-    span(&mut olds, HINTS, from.get(count..count + P)?)?;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|j: int| 0 <= j < cnt implies #[trigger] olds@[j] == hint_from(*list, wext, j) by {
-            if j >= HINTS {
-                assert(olds@[j] == from@[count + j - HINTS]);
-            }
-        }
-    }
-    let mut sizes = [0; Q];
-    let mut hints = [0; Q];
-    span(&mut sizes, 0, from.get(0..P)?)?;
-    span(&mut hints, 0, olds.get(0..P)?)?;
-    match change {
-        Change::Put(head, size) => {
-            span(&mut sizes, i + 1, from.get(i..i + P)?)?;
-            span(&mut hints, i + 1, olds.get(i..i + P)?)?;
-            *sizes.get_mut(i)? = size;
-            *hints.get_mut(i)? = hint(super::super::extent::rank(head.key()));
-        }
-        Change::Swap(_, size) => *sizes.get_mut(i)? = size,
-        Change::Drop => {
-            span(&mut sizes, i, from.get(i + 1..i + 1 + P)?)?;
-            span(&mut hints, i, olds.get(i + 1..i + 1 + P)?)?;
-        }
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|j: int| 0 <= j < n implies {
-            &&& #[trigger] sizes@[j] == if source(kind, e, j) >= 0 { wext[source(kind, e, j)] as int } else { put as int }
-            &&& hints@[j] == if source(kind, e, j) >= 0 { hint_from(*list, wext, source(kind, e, j)) } else { new_hint_from(*list, wext, e, change) }
-        } by {
-            let s = source(kind, e, j);
-            if s >= 0 {
-                assert(from@[s] == wext[s]);
-                assert(olds@[s] == hint_from(*list, wext, s));
-            }
-        }
-    }
-    Some((sizes, hints))
-}
-
-/// The list [`splice_small`] lays out in `to`, from the list's bytes `from`: its sizes, its
-/// hints past the record's, its heads before the entry, the new head and the heads past it;
-/// returns its sizes.
-#[inline(always)]
-#[expect(
-    clippy::inline_always,
-    reason = "inlined into the splice, its copies keep constant lengths and stay a few loads (measured on adds)"
-)]
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verifier::rlimit(300))]
-#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(wext): Ghost<Seq<u8>>
-    requires
-        list.wf(),
-        kind_of(change) == 0 ==> entry.index <= list.count && list.count < MOST,
-        kind_of(change) > 0 ==> entry.index < list.count,
-        list.count < P,
-        list.count <= MOST,
-        forall|i: int| 0 <= i < list.count ==> NAME <= #[trigger] wext[i] <= FULL,
-        list.used as int == offset_in(wext, list.count as int, list.count as int),
-        list.used <= wext.len(),
-        entry.offset == offset_in(wext, list.count as int, entry.index as int),
-        kind_of(change) > 0 ==> entry.size == wext[entry.index as int],
-        forall|k: int| 0 <= k < list.used ==> #[trigger] from@[k] == wext[k],
-        match change {
-            Change::Put(head, size) | Change::Swap(head, size) => head.fits(Slot::Fit(size)) && head.least() <= size,
-            Change::Drop => true,
-        },
-        list.used + 2 + FULL <= S,
-        (S == 256 && D == 512 && P == 64 && Q == 128) || (S == 512 && D == 1024 && P == 128 && Q == 256),
-    ensures
-        final(to)@.len() == D,
-        r is Some,
-        r matches Some(sizes) ==> {
-            let (cnt, e, kind) = (list.count as int, entry.index as int, kind_of(change));
-            let (n, put) = (count_after(kind, cnt), put_of(change));
-            let at = entry.offset - prefix_of(cnt) + prefix_of(n);
-            &&& spliced_ext(final(to)@, wext, cnt, kind, e, put)
-            &&& forall|j: int| 0 <= j < n ==> {
-                &&& #[trigger] sizes@[j] == final(to)@[j]
-                &&& HINTS <= j ==> ext_hint(final(to)@, n, j)
-                    == if source(kind, e, j) >= 0 { hint_from(*list, wext, source(kind, e, j)) } else { new_hint_from(*list, wext, e, change) }
-            }
-            &&& match change {
-                Change::Put(head, size) | Change::Swap(head, size) => head.written(Slot::Fit(size), final(to)@.subrange(at, at + size)),
-                Change::Drop => true,
-            }
-        },
-))]
-pub(super) fn lay_small<const S: usize, const D: usize, const P: usize, const Q: usize>(
-    from: &[u8; D],
-    list: &List,
-    entry: Entry,
-    change: Change<'_>,
-    to: &mut [u8; D],
-) -> Option<[u8; Q]> {
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost (cnt, e, kind) = (list.count as int, entry.index as int, kind_of(change));
-        lemma_offsets(wext, cnt, e, cnt);
-        if kind > 0 {
-            lemma_offsets(wext, cnt, e, e + 1);
-        }
-        assert(cnt <= prefix_of(cnt));
-    }
-    let off = entry.offset;
-    let old = usize::from(entry.size);
-    let count = usize::from(list.count);
-    #[cfg(verus_keep_ghost)]
-    let used = usize::from(list.used);
-    let (gone, put, after_count) = match change {
-        Change::Put(_, size) => (0, usize::from(size), count + 1),
-        Change::Swap(_, size) => (old, usize::from(size), count),
-        Change::Drop => (old, 0, count.checked_sub(1)?),
-    };
-    let (was, will) = (prefix(count), prefix(after_count));
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost n = after_count as int;
-        assert(gone == gone_of(wext, kind, e) && put == put_of(change));
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(wext));
-    let (sizes, hints) = small_sizes::<D, P, Q>(from, list, entry, change)?;
-    span(to, 0, sizes.get(0..P)?)?;
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost t0 = to@;
-    }
-    span(to, after_count, hints.get(HINTS..HINTS + P)?)?;
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost t1 = to@;
-    }
-    let head_at = off + will - was;
-    let tail_to = head_at + put;
-    span(to, will, from.get(was..was + S)?)?;
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost spanned = to@;
-    }
-    if let Change::Put(head, size) | Change::Swap(head, size) = change {
-        head.encode(Slot::Fit(size), to.get_mut(head_at..head_at + FULL)?);
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost laid = to@;
-        let ghost out = to@.subrange(head_at as int, head_at + FULL);
-    }
-    span(to, tail_to, from.get(off + gone..off + gone + S)?)?;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        let (p, q) = (was as int, will as int);
-        assert forall|k: int| 0 <= k < n implies #[trigger] to@[k] == sizes@[k] by {
-            assert(to@[k] == laid[k]);
-            assert(laid[k] == spanned[k]);
-            assert(spanned[k] == t1[k]);
-            assert(t1[k] == t0[k]);
-        }
-        assert forall|j: int| HINTS <= j < n implies #[trigger] to@[n + j - HINTS] == hints@[j] by {
-            let k = n + j - HINTS;
-            assert(to@[k] == laid[k]);
-            assert(laid[k] == spanned[k]);
-            assert(spanned[k] == t1[k]);
-        }
-        assert(spliced_ext(to@, wext, cnt, kind, e, put as int)) by {
-            assert forall|j: int| 0 <= j < n && source(kind, e, j) >= 0 implies #[trigger] to@[j] == wext[source(kind, e, j)] by {
-                assert(sizes@[j] == wext[source(kind, e, j)]);
-            }
-            if kind < 2 {
-                assert(sizes@[e] == put);
-            }
-            assert forall|x: int| 0 <= x < off - p implies #[trigger] to@[q + x] == wext[p + x] by {
-                assert(to@[q + x] == laid[q + x]);
-                assert(laid[q + x] == spanned[q + x]);
-                assert(from@[p + x] == wext[p + x]);
-            }
-            assert forall|x: int| 0 <= x < used - off - gone implies #[trigger] to@[off - p + q + put + x] == wext[off + gone + x] by {
-                assert(to@[tail_to + x] == from@[off + gone + x]);
-                assert(from@[off + gone + x] == wext[off + gone + x]);
-            }
-        }
-        if let Change::Put(head, size) | Change::Swap(head, size) = change {
-            lemma_piece_kept(*head, size, laid, to@, head_at as int);
-        }
-        assert(spliced_ext(to@, wext, cnt, kind, e, put as int));
-        assert forall|j: int| HINTS <= j < n implies #[trigger] ext_hint(to@, n, j)
-                == if source(kind, e, j) >= 0 { hint_from(*list, wext, source(kind, e, j)) } else { new_hint_from(*list, wext, e, change) } by {
-            assert(to@[n + j - HINTS] == hints@[j]);
-            let z = sizes@[j];
-        }
-    }
-    Some(sizes)
 }
 
 /// The extent a list of `after` bytes, now `list`'s, is to be in: its own, or a new one of the
@@ -572,215 +179,6 @@ pub(super) fn extent_for<M: Memory>(
 /// without values, so that removing an edge and adding it back does not move it each time.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const SHRINK_ROOM: u64 = 8;
-
-/// [`splice`] of a small list: reads it whole, lays out the new list in a buffer and writes it
-/// whole.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        old(store).wf(),
-        old(store).spare() >= 1 || kind_of(change) == 2,
-        list.wf(),
-        list.right(old(store)),
-        kind_of(change) == 0 ==> entry.index <= list.count && list.count < MOST,
-        kind_of(change) > 0 ==> entry.index < list.count,
-        entry.offset == list.offset(old(store), entry.index as int),
-        kind_of(change) > 0 ==> entry.size == list.ext(old(store))[entry.index as int],
-        match change {
-            Change::Put(head, size) | Change::Swap(head, size) => head.fits(Slot::Fit(size)) && head.least() <= size,
-            Change::Drop => true,
-        },
-        list.used + 2 + FULL <= S,
-        (S == 256 && D == 512 && P == 64 && Q == 128) || (S == 512 && D == 1024 && P == 128 && Q == 256),
-    ensures
-        r is Some,
-        r matches Some((next, put)) ==> {
-            &&& relaid(final(store), old(store), list, next)
-            &&& spliced(final(store), old(store), list, next, entry.index as int, change)
-            &&& put == next.base + next.offset(final(store), entry.index as int)
-        },
-))]
-#[cfg_attr(verus_keep_ghost, verifier::rlimit(400))]
-#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-#[expect(
-    clippy::as_conversions,
-    reason = "offsets within a page widen to the store's"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "two thirds is the proof that the new list is the old one spliced; split up, each step would take the same dozen ghost facts in and out"
-)]
-pub(super) fn splice_small<
-    const S: usize,
-    const D: usize,
-    const P: usize,
-    const Q: usize,
-    M: Memory,
->(
-    store: &mut Store<M>,
-    list: List,
-    entry: Entry,
-    change: Change<'_>,
-) -> Option<(List, u64)> {
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost before = *store;
-        let ghost (wext, cnt, e, kind) = (list.ext(store), list.count as int, entry.index as int, kind_of(change));
-        let ghost len = size_of(list.class.id());
-        list.class.lemma_valid();
-        lemma_class_bytes(list.class.id());
-        lemma_class_lanes(list.class.id());
-        lemma_offsets(wext, cnt, e, cnt);
-        if kind > 0 {
-            lemma_offsets(wext, cnt, e, e + 1);
-        }
-        lemma_offset_least(wext, cnt, cnt);
-        assert(cnt <= prefix_of(cnt));
-        assert(cnt < P);
-    }
-    let off = entry.offset;
-    let old = usize::from(entry.size);
-    let count = usize::from(list.count);
-    let used = usize::from(list.used);
-    let (gone, put, after_count) = match change {
-        Change::Put(_, size) => (0, usize::from(size), count + 1),
-        Change::Swap(_, size) => (old, usize::from(size), count),
-        Change::Drop => (old, 0, count.checked_sub(1)?),
-    };
-    let (was, will) = (prefix(count), prefix(after_count));
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost n = after_count as int;
-        assert(gone == gone_of(wext, kind, e) && put == put_of(change));
-        lemma_lanes_end(0, used as int, len as int);
-    }
-    let mut from = [0; D];
-    read_lanes(store, list.base, &mut from, used);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|k: int| 0 <= k < used implies #[trigger] from@[k] == wext[k] by {
-            assert(from@[k] == before.owned()[(list.base + k) as nat]);
-        }
-    }
-    let mut to = [0; D];
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(wext));
-    let sizes = lay_small::<S, D, P, Q>(&from, &list, entry, change, &mut to)?;
-    let head_at = off + will - was;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(spliced_ext(to@, wext, cnt, kind, e, put as int));
-    }
-    let after = used + will + put - was - gone;
-    let length = u16::try_from(after).ok()?;
-    let n8 = u8::try_from(after_count).ok()?;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_class_bytes(list.class.id());
-    }
-    let (class, base) = extent_for(store, &list, after)?;
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost moved = base != list.base;
-        let ghost taken = store.owned();
-        let ghost nlen = size_of(class.id());
-        class.lemma_valid();
-        lemma_class_bytes(class.id());
-        lemma_class_lanes(class.id());
-        assert forall|a: nat| list.base <= a < list.base + len implies #[trigger] taken.contains_key(a) by {
-            assert(before.owned().contains_key(a));
-        }
-        lemma_lanes_end(0, after as int, nlen as int);
-    }
-    write_lanes(store, base, &to, after);
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost lanes = store.owned();
-        assert forall|a: nat| list.base <= a < list.base + len implies #[trigger] lanes.contains_key(a) by {
-            assert(taken.contains_key(a));
-        }
-    }
-    if base != list.base {
-        store.give(list.class, list.base);
-    }
-    let next = if count > HINTS { *from.get(count)? } else { 0 };
-    let kept = kept_hints(&list, entry.index, change, next);
-    let next = List {
-        count: n8,
-        class,
-        base,
-        used: length,
-        hints: kept,
-        sizes: record_sizes(&sizes, after_count),
-    };
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        let now = next.ext(store);
-        let (p, q) = (was as int, will as int);
-        assert(p == prefix_of(cnt) && q == prefix_of(count_after(kind, cnt)) && n == count_after(kind, cnt));
-        assert(off == offset_in(wext, cnt, e) && used == offset_in(wext, cnt, cnt));
-        assert(gone == gone_of(wext, kind, e) && put == put_of(change));
-        assert forall|a: nat| base <= a < base + nlen implies #[trigger] store.owned().contains_key(a) && store.owned()[a] == lanes[a] by {
-            assert(taken.contains_key(a));
-            if moved {
-                assert(!before.owned().contains_key(a));
-                if list.base <= a < list.base + len {
-                    assert(before.owned().contains_key(a));
-                }
-            }
-        }
-        assert forall|k: int| 0 <= k < after implies #[trigger] now[k] == to@[k] by {
-            assert(store.owned()[(base + k) as nat] == lanes[(base + k) as nat]);
-        }
-        lemma_spliced_same(now, to@, wext, cnt, kind, e, put as int);
-        if let Change::Put(head, size) | Change::Swap(head, size) = change {
-            assert(now.subrange(head_at as int, head_at + put) =~= to@.subrange(head_at as int, head_at + put));
-        }
-        assert forall|j: int| 0 <= j < n && j < HINTS implies #[trigger] next.size_at(j) == now[j] by {
-            let x = sizes@[j];
-            assert(x < 32 ==> x & 31 == x) by (bit_vector);
-            assert(now[j] == to@[j]);
-            if source(kind, e, j) >= 0 {
-                assert(to@[j] == wext[source(kind, e, j)]);
-            }
-        }
-        assert forall|j: int| 0 <= j < n implies #[trigger] next.hint_of(store, j)
-            == if source(kind, e, j) >= 0 { list.hint_of(&before, source(kind, e, j)) } else { new_hint(&before, list, e, change) } by {
-            let s = source(kind, e, j);
-            if s >= 0 {
-                assert(hint_from(list, wext, s) == list.hint_of(&before, s));
-            } else {
-                assert(new_hint_from(list, wext, e, change) == new_hint(&before, list, e, change));
-            }
-            let want = if s >= 0 { list.hint_of(&before, s) } else { new_hint(&before, list, e, change) };
-            if j >= HINTS {
-                assert(n + j - HINTS < q);
-                assert(q <= after);
-                assert(now[n + j - HINTS] == to@[n + j - HINTS]);
-                assert(next.hint_of(store, j) == now[n + j - HINTS]);
-                assert(to@[n + j - HINTS] == ext_hint(to@, n, j));
-                assert(sizes@[j] == to@[j]);
-                assert(ext_hint(to@, n, j) == want);
-            } else {
-                assert(next.hint_of(store, j) == byte_of(kept, j));
-                lemma_kept_hint(&before, list, kept, e, change, j);
-            }
-            assert(next.hint_of(store, j) == want);
-        }
-        lemma_spliced(store, &before, list, next, e, change);
-        lemma_spliced_ext(now, wext, cnt, kind, e, put as int);
-        assert(head_at == next.offset(store, e));
-        if moved {
-            assert forall|a: nat| next.base <= a < next.base + nlen implies !#[trigger] before.owned().contains_key(a) by {}
-        }
-        assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(list.base <= a < list.base + len)
-            implies store.owned().contains_key(a) && store.owned()[a] == before.owned()[a] by {
-            assert(taken.contains_key(a));
-            assert(lanes[a] == taken[a]);
-        }
-    }
-    Some((next, base + head_at as u64))
-}
 
 /// The hints the record keeps after `change` at the `index`-th head of `list`, worked out in a
 /// register: built byte by byte in memory, they would be read back before the bytes land.
@@ -971,10 +369,6 @@ pub(super) fn swap_near<M: Memory>(
     Some((next, list.base + off as u64))
 }
 
-/// More heads than a small list holds.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(super) const SPAN: usize = 64;
-
 /// Copies `src` into `dst` at `at`: a copy of the known length of `src`.
 #[inline(always)]
 #[expect(
@@ -1126,51 +520,390 @@ pub(super) fn write_lanes<M: Memory>(store: &mut Store<M>, at: u64, buf: &[u8], 
     }
 }
 
-/// [`splice`] of a large list: reads its sizes and hints into, and writes them from, `D` bytes,
-/// and moves its heads in place or to a new extent.
+/// Replaces the head at `entry` of the list with `new`'s, in a slot of its size: where the list is
+/// when the heads past it are few ([`swap_near`]), else laid out anew ([`splice`]).
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         old(store).wf(),
-        old(store).spare() >= 1 || kind_of(change) == 2,
+        old(store).spare() >= 1,
         list.wf(),
         list.right(old(store)),
+        entry.index < list.count,
+        entry.offset == list.offset(old(store), entry.index as int),
+        entry.size == list.ext(old(store))[entry.index as int],
+        new.0.fits(Slot::Fit(new.1)),
+        new.0.least() <= new.1,
+        old(scratch).ready(),
+    ensures
+        final(scratch).ready(),
+        r is Some,
+        r matches Some((next, put)) ==> {
+            &&& relaid(final(store), old(store), list, next)
+            &&& spliced(final(store), old(store), list, next, entry.index as int, Change::Swap(new.0, new.1))
+            &&& put == next.base + next.offset(final(store), entry.index as int)
+        },
+))]
+pub(super) fn swap<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    list: List,
+    entry: Entry,
+    new: (&Head, u8),
+) -> Option<(List, u64)> {
+    let change = Change::Swap(new.0, new.1);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+    }
+    if let Some(done) = swap_near(store, list, entry, new.0, new.1) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_swap_spliced(store, &before, list, done.0, entry.index as int, change);
+        }
+        return Some(done);
+    }
+    let (from, to) = scratch.both();
+    read_whole(store, &list, from)?;
+    splice(store, list, (entry, change), from, to)
+}
+
+/// Reads the list's bytes in use into `buf`, unless it is too short.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        list.right(store),
+        list.used + FULL <= old(buf)@.len(),
+    ensures
+        final(buf)@.len() == old(buf)@.len(),
+        r is Some,
+        front_read(store, *list, final(buf)@, list.used as int),
+))]
+pub(super) fn read_whole<M: Memory>(store: &Store<M>, list: &List, buf: &mut [u8]) -> Option<()> {
+    let used = usize::from(list.used);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost (ext, count) = (list.ext(store), list.count as int);
+        list.class.lemma_valid();
+        lemma_class_bytes(list.class.id());
+        lemma_offsets(ext, count, count, count);
+        lemma_offset_least(ext, count, count);
+        store.lemma_bounded(list.base as int, size_of(list.class.id()) as int);
+    }
+    let bytes = buf.get_mut(..used)?;
+    store.read(list.base, bytes);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|k: int| 0 <= k < used implies #[trigger] buf@[k] == ext[k] by {}
+    }
+    Some(())
+}
+
+/// Copies `src` into `dst` at `at`: a short run a byte at a time, which costs less than a call
+/// to copy it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        final(dst)@.len() == old(dst)@.len(),
+        r is Some <==> at + src@.len() <= old(dst)@.len(),
+        r is Some ==> forall|k: int| 0 <= k < old(dst)@.len()
+            ==> #[trigger] final(dst)@[k] == if at <= k < at + src@.len() { src@[k - at] } else { old(dst)@[k] },
+))]
+fn run(dst: &mut [u8], at: usize, src: &[u8]) -> Option<()> {
+    if at > dst.len() || src.len() > dst.len() - at {
+        return None;
+    }
+    let len = src.len();
+    if len >= CALL {
+        le::put(dst, at, src);
+        return Some(());
+    }
+    let mut k = 0;
+    // Bound: slice: `len` is the run's length.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= len,
+            len == src@.len(),
+            dst@.len() == old(dst)@.len(),
+            at + len <= dst@.len(),
+            dst@.len() <= usize::MAX,
+            forall|j: int| 0 <= j < dst@.len()
+                ==> #[trigger] dst@[j] == if at <= j < at + k { src@[j - at] } else { old(dst)@[j] },
+        decreases len - k,
+    ))]
+    while k < len {
+        if let (Some(to), Some(from)) = (dst.get_mut(at + k), src.get(k)) {
+            *to = *from;
+        }
+        k += 1;
+    }
+    Some(())
+}
+
+/// The shortest run [`run`] copies with a call.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const CALL: usize = 24;
+
+/// Lays out in `to` the list whose bytes in use are `from`, with `change` made at `entry`;
+/// returns where the entry's head is. The bytes kept are four runs: the sizes before the entry;
+/// the sizes past it and the hints before the one that comes or goes; the hints past that one
+/// and the heads before the entry; and the heads past it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(300))]
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(wext): Ghost<Seq<u8>>
+    requires
+        list.wf(),
         kind_of(change) == 0 ==> entry.index <= list.count && list.count < MOST,
         kind_of(change) > 0 ==> entry.index < list.count,
-        entry.offset == list.offset(old(store), entry.index as int),
-        kind_of(change) > 0 ==> entry.size == list.ext(old(store))[entry.index as int],
+        list.count <= MOST,
+        forall|i: int| 0 <= i < list.count ==> NAME <= #[trigger] wext[i] <= FULL,
+        list.used as int == offset_in(wext, list.count as int, list.count as int),
+        list.used <= wext.len(),
+        list.used <= from@.len(),
+        entry.offset == offset_in(wext, list.count as int, entry.index as int),
+        kind_of(change) > 0 ==> entry.size == wext[entry.index as int],
+        forall|k: int| 0 <= k < list.used ==> #[trigger] from@[k] == wext[k],
         match change {
             Change::Put(head, size) | Change::Swap(head, size) => head.fits(Slot::Fit(size)) && head.least() <= size,
             Change::Drop => true,
         },
-        list.count < P,
-        list.count + P + 1 <= D,
-        D == Q,
-        HINTS + P <= Q,
+        old(to)@.len() >= PAGE + FULL,
     ensures
+        final(to)@.len() == old(to)@.len(),
+        r is Some,
+        r matches Some(at) ==> {
+            let (cnt, e, kind) = (list.count as int, entry.index as int, kind_of(change));
+            let (n, put) = (count_after(kind, cnt), put_of(change));
+            &&& at == entry.offset - prefix_of(cnt) + prefix_of(n)
+            &&& spliced_ext(final(to)@, wext, cnt, kind, e, put)
+            &&& forall|j: int| HINTS <= j < n ==> #[trigger] ext_hint(final(to)@, n, j)
+                == if source(kind, e, j) >= 0 { hint_from(*list, wext, source(kind, e, j)) } else { new_hint_from(*list, wext, e, change) }
+            &&& match change {
+                Change::Put(head, size) | Change::Swap(head, size) => head.written(Slot::Fit(size), final(to)@.subrange(at as int, at + size)),
+                Change::Drop => true,
+            }
+        },
+))]
+#[expect(
+    clippy::too_many_lines,
+    reason = "two thirds is the proof that the bytes laid out are the list's spliced"
+)]
+fn lay(from: &[u8], list: &List, entry: Entry, change: Change<'_>, to: &mut [u8]) -> Option<usize> {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost (cnt, e, kind) = (list.count as int, entry.index as int, kind_of(change));
+        let ghost n = count_after(kind, cnt);
+        lemma_offsets(wext, cnt, e, cnt);
+        if kind > 0 {
+            lemma_offsets(wext, cnt, e, e + 1);
+        }
+        lemma_offset_front(wext, cnt, e);
+        lemma_splice_fits(wext, cnt, kind, e, put_of(change));
+    }
+    let (i, count, used) = (
+        usize::from(entry.index),
+        usize::from(list.count),
+        usize::from(list.used),
+    );
+    let (off, old) = (entry.offset, usize::from(entry.size));
+    // The bytes of sizes, of hints and of heads that go, and that come.
+    let (gone, come) = match change {
+        Change::Put(_, size) => (
+            (0, 0, 0),
+            (1, prefix(count + 1) - prefix(count) - 1, usize::from(size)),
+        ),
+        Change::Swap(_, size) => ((1, 0, old), (1, 0, usize::from(size))),
+        Change::Drop => ((1, prefix(count) - prefix(count - 1) - 1, old), (0, 0, 0)),
+    };
+    let past = i.saturating_sub(HINTS);
+    let turn = count + past;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_offsets(wext, cnt, 0, e);
+        assert(prefix_of(cnt) <= off <= used);
+        assert(past == if e > HINTS { e - HINTS } else { 0 });
+        assert(gone.1 == if kind == 2 && cnt > HINTS { 1int } else { 0 });
+        assert(come.1 == if kind == 0 && cnt >= HINTS { 1int } else { 0 });
+        assert(prefix_of(cnt) == if cnt <= HINTS { cnt } else { 2 * cnt - HINTS });
+        assert(turn + gone.1 <= prefix_of(cnt));
+        assert(used <= PAGE + 2 * FULL);
+    }
+    let turned = turn + come.0 - gone.0;
+    let at = turned + come.1 + (off - turn - gone.1);
+    run(to, 0, from.get(..i)?)?;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost t1 = to@;
+    }
+    if let Change::Put(_, size) | Change::Swap(_, size) = change {
+        *to.get_mut(i)? = size;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost t2 = to@;
+    }
+    run(to, i + come.0, from.get(i + gone.0..turn)?)?;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost t3 = to@;
+    }
+    if let Change::Put(head, _) = change {
+        // The hint that comes past the record's: the new head's, or the record's last.
+        *to.get_mut(turned)? = if i < HINTS {
+            last_hint(list)
+        } else {
+            hint(super::super::extent::rank(head.key()))
+        };
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost t4 = to@;
+    }
+    run(to, turned + come.1, from.get(turn + gone.1..off)?)?;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost t5 = to@;
+    }
+    if let Change::Put(head, size) | Change::Swap(head, size) = change {
+        head.encode(Slot::Fit(size), to.get_mut(at..at + FULL)?);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost laid = to@;
+        let ghost out = to@.subrange(at as int, at + FULL);
+    }
+    run(to, at + come.2, from.get(off + gone.2..used)?)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let (p, q) = (prefix_of(cnt), prefix_of(n));
+        assert(at == off - p + q);
+        assert forall|k: int| 0 <= k < at implies #[trigger] to@[k] == t5[k] by {
+            assert(to@[k] == laid[k]);
+        }
+        assert forall|k: int| 0 <= k < e implies #[trigger] to@[k] == wext[k] by {
+            assert(to@[k] == t5[k] && t5[k] == t4[k] && t4[k] == t3[k] && t3[k] == t2[k] && t2[k] == t1[k]);
+            assert(t1[k] == from@[k]);
+        }
+        if kind < 2 {
+            assert(to@[e] == t5[e] && t5[e] == t4[e] && t4[e] == t3[e] && t3[e] == t2[e]);
+        }
+        assert forall|k: int| e + gone.0 <= k < turn implies #[trigger] to@[k + come.0 - gone.0] == wext[k] by {
+            let m = k + come.0 - gone.0;
+            assert(to@[m] == t5[m] && t5[m] == t4[m] && t4[m] == t3[m]);
+            assert(t3[m] == from@[k]);
+        }
+        if come.1 == 1 {
+            assert(to@[turned as int] == t5[turned as int] && t5[turned as int] == t4[turned as int]);
+        }
+        assert forall|k: int| turn + gone.1 <= k < off implies #[trigger] to@[k + turned + come.1 - turn - gone.1] == wext[k] by {
+            let m = k + turned + come.1 - turn - gone.1;
+            assert(to@[m] == t5[m]);
+            assert(t5[m] == from@[k]);
+        }
+        assert(spliced_ext(to@, wext, cnt, kind, e, put_of(change))) by {
+            assert forall|j: int| 0 <= j < n && source(kind, e, j) >= 0 implies #[trigger] to@[j] == wext[source(kind, e, j)] by {
+                let k = source(kind, e, j);
+                if k >= e + gone.0 {
+                    assert(to@[k + come.0 - gone.0] == wext[k]);
+                }
+            }
+            assert forall|x: int| 0 <= x < off - p implies #[trigger] to@[q + x] == wext[p + x] by {
+                let k = p + x;
+                assert(to@[k + turned + come.1 - turn - gone.1] == wext[k]);
+            }
+            assert forall|x: int| 0 <= x < used - off - gone.2 implies #[trigger] to@[off - p + q + come.2 + x] == wext[off + gone.2 + x] by {
+                assert(to@[at + come.2 + x] == from@[off + gone.2 + x]);
+            }
+        }
+        assert forall|j: int| HINTS <= j < n implies #[trigger] ext_hint(to@, n, j)
+                == if source(kind, e, j) >= 0 { hint_from(*list, wext, source(kind, e, j)) } else { new_hint_from(*list, wext, e, change) } by {
+            let s = source(kind, e, j);
+            let m = n + j - HINTS;
+            assert(ext_hint(to@, n, j) == to@[m]);
+            if s >= HINTS {
+                let k = cnt + s - HINTS;
+                assert(hint_from(*list, wext, s) == wext[k]);
+                if k < turn {
+                    assert(to@[k + come.0 - gone.0] == wext[k]);
+                } else {
+                    assert(to@[k + turned + come.1 - turn - gone.1] == wext[k]);
+                }
+            } else {
+                assert(m == turned);
+            }
+        }
+        if let Change::Put(head, size) | Change::Swap(head, size) = change {
+            lemma_piece_kept(*head, size, laid, to@, at as int);
+        }
+    }
+    Some(at)
+}
+
+/// The hint the record keeps of the last head it hints at.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == list.hint_at(HINTS - 1),
+))]
+#[expect(clippy::as_conversions, reason = "a hint is the word's top byte")]
+const fn last_hint(list: &List) -> u8 {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let h = list.hints;
+        assert(h >> 56u64 < 256 && (h >> 56u64) & 0xffu64 == h >> 56u64) by (bit_vector);
+    }
+    (list.hints >> 56) as u8
+}
+
+/// Makes the change `edit.1` at the entry `edit.0` of the list, whose bytes in use are in `from`, laying it out in `to`,
+/// and moves it to a larger extent when it outgrows its own or a smaller one when it shrinks
+/// well below; returns the list and where the entry's new head is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 1 || kind_of(edit.1) == 2,
+        list.wf(),
+        list.right(old(store)),
+        kind_of(edit.1) == 0 ==> edit.0.index <= list.count && list.count < MOST,
+        kind_of(edit.1) > 0 ==> edit.0.index < list.count,
+        edit.0.offset == list.offset(old(store), edit.0.index as int),
+        kind_of(edit.1) > 0 ==> edit.0.size == list.ext(old(store))[edit.0.index as int],
+        match edit.1 {
+            Change::Put(head, size) | Change::Swap(head, size) => head.fits(Slot::Fit(size)) && head.least() <= size,
+            Change::Drop => true,
+        },
+        front_read(old(store), list, from@, list.used as int),
+        old(to)@.len() >= PAGE + FULL,
+    ensures
+        final(to)@.len() == old(to)@.len(),
         r is Some,
         r matches Some((next, put)) ==> {
             &&& relaid(final(store), old(store), list, next)
-            &&& spliced(final(store), old(store), list, next, entry.index as int, change)
-            &&& put == next.base + next.offset(final(store), entry.index as int)
+            &&& spliced(final(store), old(store), list, next, edit.0.index as int, edit.1)
+            &&& put == next.base + next.offset(final(store), edit.0.index as int)
         },
 ))]
-#[cfg_attr(verus_keep_ghost, verifier::rlimit(1000))]
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(400))]
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-#[expect(
-    clippy::as_conversions,
-    reason = "offsets within a page widen to the store's"
-)]
 #[expect(
     clippy::too_many_lines,
     reason = "two thirds is the proof that the new list is the old one spliced; split up, each step would take the same dozen ghost facts in and out"
 )]
-pub(super) fn splice_in<const D: usize, const P: usize, const Q: usize, M: Memory>(
+#[expect(
+    clippy::as_conversions,
+    reason = "offsets within a page widen to the store's"
+)]
+pub(super) fn splice<M: Memory>(
     store: &mut Store<M>,
     list: List,
-    entry: Entry,
-    change: Change<'_>,
+    edit: (Entry, Change<'_>),
+    from: &[u8],
+    to: &mut [u8],
 ) -> Option<(List, u64)> {
+    let (entry, change) = edit;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost before = *store;
@@ -1182,10 +915,11 @@ pub(super) fn splice_in<const D: usize, const P: usize, const Q: usize, M: Memor
         if kind > 0 {
             lemma_offsets(wext, cnt, e, e + 1);
         }
-        lemma_offset_front(wext, cnt, e);
+        lemma_offset_least(wext, cnt, cnt);
         assert(cnt <= prefix_of(cnt));
-        store.lemma_bounded(list.base as int, len as int);
+        lemma_splice_fits(wext, cnt, kind, e, put_of(change));
     }
+    #[cfg(verus_keep_ghost)]
     let off = entry.offset;
     let old = usize::from(entry.size);
     let count = usize::from(list.count);
@@ -1199,40 +933,23 @@ pub(super) fn splice_in<const D: usize, const P: usize, const Q: usize, M: Memor
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost n = after_count as int;
-        let ghost (p, q) = (was as int, will as int);
         assert(gone == gone_of(wext, kind, e) && put == put_of(change));
-        assert(p == prefix_of(cnt) && q == prefix_of(count_after(kind, cnt)) && n == count_after(kind, cnt));
-    }
-    let mut buf = [0; D];
-    store.read(list.base, buf.get_mut(0..was)?);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|k: int| 0 <= k < prefix_of(cnt) implies #[trigger] buf@[k] == wext[k] by {
-            assert(buf@[k] == before.owned()[(list.base + k) as nat]);
-        }
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(wext));
-    let (sizes, hints) = small_sizes::<D, P, Q>(&buf, &list, entry, change)?;
-    let next = if count > HINTS { *buf.get(count)? } else { 0 };
-    // The old front is read: its buffer takes the new one.
-    let mut front = buf;
-    span(&mut front, 0, sizes.get(0..P)?)?;
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost t0 = front@;
-    }
-    span(&mut front, after_count, hints.get(HINTS..HINTS + P)?)?;
-    let after = used + will + put - was - gone;
+    let head_at = lay(from, &list, entry, change, to)?;
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_splice_fits(wext, cnt, kind, e, put as int);
+        assert(spliced_ext(to@, wext, cnt, kind, e, put as int));
     }
+    let after = used + will + put - was - gone;
     let length = u16::try_from(after).ok()?;
     let n8 = u8::try_from(after_count).ok()?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_class_bytes(list.class.id());
+    }
     let (class, base) = extent_for(store, &list, after)?;
-    let head_at = off + will - was;
-    let tail_to = head_at + put;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost moved = base != list.base;
@@ -1240,54 +957,22 @@ pub(super) fn splice_in<const D: usize, const P: usize, const Q: usize, M: Memor
         let ghost nlen = size_of(class.id());
         class.lemma_valid();
         lemma_class_bytes(class.id());
-        if moved {
-            assert(before.owned() <= taken);
-        } else {
-            assert(taken == before.owned());
-        }
-        assert(list.right(&before));
-        assert(before.owns(list.base as int, len as int));
-        assert forall|a: nat| list.base <= a < list.base + len implies #[trigger] taken.contains_key(a) && taken[a] == before.owned()[a] by {
-            assert(before.owned().dom().contains(a));
+        assert forall|a: nat| list.base <= a < list.base + len implies #[trigger] taken.contains_key(a) by {
             assert(before.owned().contains_key(a));
-            if moved {
-                assert(before.owned() <= taken);
-                assert(taken.contains_key(a));
-                assert(taken[a] == before.owned()[a]);
-            } else {
-                assert(taken == before.owned());
-            }
-        }
-        if moved {
-            if !(base + nlen <= list.base || list.base + len <= base) {
-                let a = if base < list.base { list.base as nat } else { base as nat };
-                assert(before.owned().contains_key(a));
-            }
         }
     }
-    move_parts(
-        store,
-        list.base,
-        base,
-        (was as u64, will as u64, (off - was) as u64),
-        (
-            (off + gone) as u64,
-            tail_to as u64,
-            (used - off - gone) as u64,
-        ),
-    );
+    store.write(base, to.get(..after)?);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
-        let ghost moves = store.owned();
-    }
-    write_front(store, base, front.get(0..will)?, head_at, change);
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost headed = store.owned();
+        let ghost lanes = store.owned();
+        assert forall|a: nat| list.base <= a < list.base + len implies #[trigger] lanes.contains_key(a) by {
+            assert(taken.contains_key(a));
+        }
     }
     if base != list.base {
         store.give(list.class, list.base);
     }
+    let next = if count > HINTS { *from.get(count)? } else { 0 };
     let kept = kept_hints(&list, entry.index, change, next);
     let next = List {
         count: n8,
@@ -1295,14 +980,16 @@ pub(super) fn splice_in<const D: usize, const P: usize, const Q: usize, M: Memor
         base,
         used: length,
         hints: kept,
-        sizes: record_sizes(&sizes, after_count),
+        sizes: record_sizes(to, after_count),
     };
     #[cfg(verus_keep_ghost)]
     proof! {
         let now = next.ext(store);
+        let (p, q) = (was as int, will as int);
+        assert(p == prefix_of(cnt) && q == prefix_of(count_after(kind, cnt)) && n == count_after(kind, cnt));
         assert(off == offset_in(wext, cnt, e) && used == offset_in(wext, cnt, cnt));
-        assert forall|k: int| 0 <= k < after implies #[trigger] now[k] == headed[(base + k) as nat] by {
-            let a = (base + k) as nat;
+        assert(gone == gone_of(wext, kind, e) && put == put_of(change));
+        assert forall|a: nat| base <= a < base + nlen implies #[trigger] store.owned().contains_key(a) && store.owned()[a] == lanes[a] by {
             assert(taken.contains_key(a));
             if moved {
                 assert(!before.owned().contains_key(a));
@@ -1311,73 +998,37 @@ pub(super) fn splice_in<const D: usize, const P: usize, const Q: usize, M: Memor
                 }
             }
         }
-        assert forall|k: int| 0 <= k < q implies #[trigger] now[k] == front@[k] by {
-            let a = (base + k) as nat;
-            assert(taken.contains_key(a));
-            assert(now[k] == headed[a]);
+        assert forall|k: int| 0 <= k < after implies #[trigger] now[k] == to@[k] by {
+            assert(store.owned()[(base + k) as nat] == lanes[(base + k) as nat]);
         }
-        assert forall|k: int| q <= k < head_at implies #[trigger] now[k] == wext[p + k - q] by {
-            let a = (base + k) as nat;
-            assert(taken.contains_key(a));
-            assert(now[k] == headed[a]);
-            assert(headed[a] == moves[a]);
-            assert(moves[a] == taken[(list.base + p + k - q) as nat]);
-            assert(taken.contains_key((list.base + p + k - q) as nat));
-            assert(wext[p + k - q] == before.owned()[(list.base + p + k - q) as nat]);
-        }
-        assert forall|k: int| tail_to <= k < after implies #[trigger] now[k] == wext[off + gone + k - tail_to] by {
-            let a = (base + k) as nat;
-            assert(taken.contains_key(a));
-            assert(now[k] == headed[a]);
-            assert(headed[a] == moves[a]);
-            assert(moves[a] == taken[(list.base + off + gone + k - tail_to) as nat]);
-            assert(taken.contains_key((list.base + off + gone + k - tail_to) as nat));
-            assert(wext[off + gone + k - tail_to] == before.owned()[(list.base + off + gone + k - tail_to) as nat]);
-        }
-        assert forall|k: int| 0 <= k < n implies #[trigger] front@[k] == sizes@[k] by {
-            assert(front@[k] == t0[k]);
-        }
-        assert(spliced_ext(now, wext, cnt, kind, e, put as int)) by {
-            assert forall|j: int| 0 <= j < n && source(kind, e, j) >= 0 implies #[trigger] now[j] == wext[source(kind, e, j)] by {
-                assert(sizes@[j] == wext[source(kind, e, j)]);
-            }
-            if kind < 2 {
-                assert(sizes@[e] == put);
-            }
-            assert forall|x: int| 0 <= x < off - p implies #[trigger] now[q + x] == wext[p + x] by {}
-            assert forall|x: int| 0 <= x < used - off - gone implies #[trigger] now[off - p + q + put + x] == wext[off + gone + x] by {}
-        }
+        lemma_spliced_same(now, to@, wext, cnt, kind, e, put as int);
         if let Change::Put(head, size) | Change::Swap(head, size) = change {
-            assert forall|x: int| 0 <= x < put implies #[trigger] now.subrange(head_at as int, head_at + put)[x]
-                == bytes_of(headed, (base + head_at) as nat, size as nat)[x] by {
-                let a = (base + head_at + x) as nat;
-                assert(taken.contains_key(a));
-                if moved {
-                    assert(!before.owned().contains_key(a));
-                    if list.base <= a < list.base + len {
-                        assert(before.owned().contains_key(a));
-                    }
-                }
-            }
-            assert(now.subrange(head_at as int, head_at + put) =~= bytes_of(headed, (base + head_at) as nat, size as nat));
+            assert(now.subrange(head_at as int, head_at + put) =~= to@.subrange(head_at as int, head_at + put));
         }
         assert forall|j: int| 0 <= j < n && j < HINTS implies #[trigger] next.size_at(j) == now[j] by {
-            let x = sizes@[j];
+            let x = to@[j];
             assert(x < 32 ==> x & 31 == x) by (bit_vector);
+            assert(now[j] == to@[j]);
             if source(kind, e, j) >= 0 {
-                assert(sizes@[j] == wext[source(kind, e, j)]);
+                assert(to@[j] == wext[source(kind, e, j)]);
             }
         }
         assert forall|j: int| 0 <= j < n implies #[trigger] next.hint_of(store, j)
             == if source(kind, e, j) >= 0 { list.hint_of(&before, source(kind, e, j)) } else { new_hint(&before, list, e, change) } by {
             let s = source(kind, e, j);
-            let z = sizes@[j];
+            if s >= 0 {
+                assert(hint_from(list, wext, s) == list.hint_of(&before, s));
+            } else {
+                assert(new_hint_from(list, wext, e, change) == new_hint(&before, list, e, change));
+            }
             let want = if s >= 0 { list.hint_of(&before, s) } else { new_hint(&before, list, e, change) };
             if j >= HINTS {
-                assert(now[n + j - HINTS] == front@[n + j - HINTS]);
-                assert(front@[n + j - HINTS] == hints@[j]);
+                assert(n + j - HINTS < q);
+                assert(q <= after);
+                assert(now[n + j - HINTS] == to@[n + j - HINTS]);
                 assert(next.hint_of(store, j) == now[n + j - HINTS]);
-                assert(hints@[j] == want);
+                assert(to@[n + j - HINTS] == ext_hint(to@, n, j));
+                assert(ext_hint(to@, n, j) == want);
             } else {
                 assert(next.hint_of(store, j) == byte_of(kept, j));
                 lemma_kept_hint(&before, list, kept, e, change, j);
@@ -1386,12 +1037,14 @@ pub(super) fn splice_in<const D: usize, const P: usize, const Q: usize, M: Memor
         }
         lemma_spliced(store, &before, list, next, e, change);
         lemma_spliced_ext(now, wext, cnt, kind, e, put as int);
+        assert(head_at == next.offset(store, e));
         if moved {
             assert forall|a: nat| next.base <= a < next.base + nlen implies !#[trigger] before.owned().contains_key(a) by {}
         }
         assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(list.base <= a < list.base + len)
             implies store.owned().contains_key(a) && store.owned()[a] == before.owned()[a] by {
             assert(taken.contains_key(a));
+            assert(lanes[a] == taken[a]);
         }
     }
     Some((next, base + head_at as u64))

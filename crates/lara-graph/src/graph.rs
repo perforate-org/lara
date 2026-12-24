@@ -1763,7 +1763,7 @@ impl<M: Memory> Graph<M> {
                 let mut record = at.1;
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(h0[n]), Ghost(j));
-                let wide = record.widen(&mut self.store, &self.labels, &b, size);
+                let wide = record.widen(&mut self.store, &mut self.scratch, &self.labels, &b, size);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(is_at(h0, n, j));
@@ -1778,13 +1778,12 @@ impl<M: Memory> Graph<M> {
         } else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert forall|i: int| 0 <= i < h0[n].len() implies #[trigger] h0[n][i].spec_key() != key by {
-                    assert(is_at(h0, n, i));
-                }
+                assert forall|i: int| 0 <= i < h0[n].len() implies #[trigger] h0[n][i].spec_key() != key by { assert(is_at(h0, n, i)); }
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(h0[n]));
-            let made = at.1.make(&mut self.store, &self.labels, key, 1);
+            let made =
+                at.1.make(&mut self.store, &mut self.scratch, &self.labels, (key, 1));
             let Some(b) = made else {
                 return;
             };

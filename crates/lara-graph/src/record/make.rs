@@ -15,7 +15,7 @@ use super::{
     moves, offset_in, ordered, places, rank_of, redone, room_of, shape_of, splits, tidy, total_of,
     width_for,
 };
-use crate::bucket::{Bucket, FULL, Head, Place, Slot};
+use crate::bucket::{Bucket, FULL, Head, Place, Scratch, Slot};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Held, in_place, names_of, rewrote, saved};
 use crate::edge::Key;
@@ -70,7 +70,8 @@ impl Record {
         }
     }
 
-    /// Makes an empty bucket of `key`, which the node lacks. The caller made sure the node has
+    /// Makes an empty bucket of the key `of.0`, which the node lacks, with room for `of.1` edges
+    /// where its head can hold them. The caller made sure the node has
     /// room ([`Self::has_room_for`]) and the store can take a page.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
         requires
@@ -79,19 +80,22 @@ impl Record {
             self.read_from(old(store)),
             tidy(old(store), labels, self.node_of(), heads),
             self.room() >= 1,
-            lacks(heads, key),
+            lacks(heads, of.0),
+            old(scratch).ready(),
         ensures
-            r matches Some(b) && b.head_of().spec_key() == key && b.head_of().blank()
+            final(scratch).ready(),
+            r matches Some(b) && b.head_of().spec_key() == of.0 && b.head_of().blank()
                 && made(final(store), old(store), labels, self.node_of(), heads, b)
-                && b.spacious(width_for(labels, b.head_of()), more as int),
+                && b.spacious(width_for(labels, b.head_of()), of.1 as int),
     ))]
     pub(crate) fn make<M: Memory>(
         mut self,
         store: &mut Store<M>,
+        scratch: &mut Scratch,
         labels: &Labels,
-        key: Key,
-        more: u8,
+        of: (Key, u8),
     ) -> Option<Bucket> {
+        let (key, more) = of;
         let fresh = Head::empty(key);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -167,7 +171,7 @@ impl Record {
                 }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(heads));
-                self.push(store, labels, fresh, more)
+                self.push(store, scratch, labels, fresh, more)
             }
         }
     }
@@ -725,13 +729,16 @@ impl Record {
             room_of(old(self).bytes@) >= 1,
             blank(fresh),
             lacks(heads, fresh.spec_key()),
+            old(scratch).ready(),
         ensures
+            final(scratch).ready(),
             r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, b)
                 && b.spacious(width_for(labels, fresh), more as int),
     ))]
     fn push<M: Memory>(
         &mut self,
         store: &mut Store<M>,
+        scratch: &mut Scratch,
         labels: &Labels,
         fresh: Head,
         more: u8,
@@ -752,7 +759,7 @@ impl Record {
         let packed = self.packed()?;
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
-        self.packed_push(store, labels, packed, fresh, more)
+        self.packed_push(store, scratch, labels, packed, (fresh, more))
     }
 }
 

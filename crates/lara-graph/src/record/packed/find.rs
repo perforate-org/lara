@@ -284,45 +284,36 @@ pub(super) fn find_short<M: Memory>(store: &Store<M>, list: &List, key: Key) -> 
     Some(Bucket::new(place, head))
 }
 
-/// A function of a list that reads the list's first bytes, its sizes and hints, at once, into
-/// the shortest of three buffers that holds them and a head: `$inner`, with the buffer's length.
-macro_rules! by_front {
-    ($(#[$attr:meta])* fn $name:ident($store:ident, $list:ident, $arg:ident: $ty:ty) -> $out:ty, $heads:ident => $inner:ident) => {
-        $(#[$attr])*
-        pub(super) fn $name<M: Memory>($store: &Store<M>, $list: &List, $arg: $ty) -> $out {
-            let count = usize::from($list.count);
-            if reach(count) <= PEEK {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost($heads));
-                $inner::<PEEK, M>($store, $list, $arg)
-            } else if reach(count) <= 2 * PEEK {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost($heads));
-                $inner::<{ 2 * PEEK }, M>($store, $list, $arg)
-            } else {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost($heads));
-                $inner::<FRONT, M>($store, $list, $arg)
-            }
-        }
-    };
-}
-
-by_front! {
-    /// The entry of the head of `key` in the list, with the head, if there is one.
-    #[cfg_attr(verus_keep_ghost, verus_verify)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
-        requires
-            store.wf(),
-            list.right(store),
-            list.holds(store, heads),
-        ensures
-            r matches Some((e, h)) ==> list.base + e.offset <= u64::MAX && exists|j: int| 0 <= j < list.count
-                && (Place::Packed { at: (list.base + e.offset) as u64, size: e.size, index: e.index }) == #[trigger] list.place_at(store, j)
-                && h == heads[j] && heads[j].spec_key() == key,
-            r is None ==> forall|i: int| 0 <= i < list.count ==> #[trigger] heads[i].spec_key() != key,
-    ))]
-    fn find(store, list, key: Key) -> Option<(Entry, Head)>, heads => find_in
+/// The entry of the head of `key` in the list, with the head, if there is one: the list's
+/// first bytes, its sizes and hints, are read at once into the shortest of three buffers that
+/// holds them and a head.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+    requires
+        store.wf(),
+        list.right(store),
+        list.holds(store, heads),
+    ensures
+        r matches Some((e, h)) ==> list.base + e.offset <= u64::MAX && exists|j: int| 0 <= j < list.count
+            && (Place::Packed { at: (list.base + e.offset) as u64, size: e.size, index: e.index }) == #[trigger] list.place_at(store, j)
+            && h == heads[j] && heads[j].spec_key() == key,
+        r is None ==> forall|i: int| 0 <= i < list.count ==> #[trigger] heads[i].spec_key() != key,
+))]
+pub(super) fn find<M: Memory>(store: &Store<M>, list: &List, key: Key) -> Option<(Entry, Head)> {
+    let count = usize::from(list.count);
+    if reach(count) <= PEEK {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads));
+        find_in::<PEEK, M>(store, list, key)
+    } else if reach(count) <= 2 * PEEK {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads));
+        find_in::<{ 2 * PEEK }, M>(store, list, key)
+    } else {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads));
+        find_in::<FRONT, M>(store, list, key)
+    }
 }
 
 /// [`find`], with the list's first `N` bytes, which hold its sizes and hints, read at once.
@@ -340,7 +331,7 @@ by_front! {
             && h == heads[j] && heads[j].spec_key() == key,
         r is None ==> forall|i: int| 0 <= i < list.count ==> #[trigger] heads[i].spec_key() != key,
 ))]
-pub(super) fn find_in<const N: usize, M: Memory>(
+fn find_in<const N: usize, M: Memory>(
     store: &Store<M>,
     list: &List,
     key: Key,
@@ -592,42 +583,46 @@ fn check_marked<const N: usize, M: Memory>(
     None
 }
 
-by_front! {
-    /// Where a head of rank `want`, which the list lacks, goes among its entries.
-    #[cfg_attr(verus_keep_ghost, verus_verify)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
-        requires
-            store.wf(),
-            list.right(store),
-            list.holds(store, heads),
-        ensures
-            r matches Some(e) ==> sought(store, *list, heads, e, want as int),
-            r is None ==> exists|i: int| 0 <= i < list.count && #[trigger] rank_of(heads[i].spec_key()) == want,
-    ))]
-    fn seek(store, list, want: u32) -> Option<Entry>, heads => seek_in
+/// Where a key's head is among a list's, or where it goes.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(super) enum Sought {
+    /// The entry of the key's head.
+    At(Entry),
+    /// The entry the key's head goes before.
+    Before(Entry),
 }
 
-/// [`seek`], by halving, with the list's first `N` bytes, which hold its sizes, read at once.
+/// Where the head of rank `want` is among the list's entries, or goes when the list lacks it, by
+/// halving: `whole` holds the list's bytes in use.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
     requires
         store.wf(),
         list.right(store),
         list.holds(store, heads),
-        prefix_of(list.count as int) + FULL <= N,
-        32 + FULL <= N,
+        front_read(store, *list, whole@, list.used as int),
     ensures
-        r matches Some(e) ==> sought(store, *list, heads, e, want as int),
-        r is None ==> exists|i: int| 0 <= i < list.count && #[trigger] rank_of(heads[i].spec_key()) == want,
+        r is Some,
+        r matches Some(Sought::Before(e)) ==> sought(store, *list, heads, e, want as int),
+        r matches Some(Sought::At(e)) ==> {
+            &&& e.index < list.count
+            &&& e.offset == list.offset(store, e.index as int)
+            &&& e.size == list.ext(store)[e.index as int]
+            &&& rank_of(heads[e.index as int].spec_key()) == want
+        },
 ))]
-pub(super) fn seek_in<const N: usize, M: Memory>(
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(unused_variables, reason = "the store is for the proofs")
+)]
+pub(super) fn seek<M: Memory>(
     store: &Store<M>,
     list: &List,
+    whole: &[u8],
     want: u32,
-) -> Option<Entry> {
+) -> Option<Sought> {
     let count = usize::from(list.count);
-    let mut buf = [0; N];
-    let len = peek_to(store, list, &mut buf, usize::MAX)?;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost ext = list.ext(store);
@@ -643,7 +638,7 @@ pub(super) fn seek_in<const N: usize, M: Memory>(
             store.wf(),
             list.right(store),
             list.holds(store, heads),
-            front_read(store, *list, buf@, len as int),
+            front_read(store, *list, whole@, list.used as int),
             count == list.count,
             ext == list.ext(store),
             ext.len() == size_of(list.class.id()),
@@ -661,12 +656,13 @@ pub(super) fn seek_in<const N: usize, M: Memory>(
             lemma_offsets_sum(ext, count as int, low as int, mid as int);
             lemma_offsets(ext, count as int, mid as int, count as int);
             lemma_offset_front(ext, count as int, mid as int);
-            assert(buf@.subrange(low as int, mid as int) =~= ext.subrange(low as int, mid as int));
+            lemma_offsets(ext, count as int, mid as int + 1, count as int);
+            assert(whole@.subrange(low as int, mid as int) =~= ext.subrange(low as int, mid as int));
         }
-        let sizes = buf.get(low..mid)?;
+        let sizes = whole.get(low..mid)?;
         let at = low_at + total(sizes);
-        let size = *buf.get(mid)?;
-        let head = head_bytes(store, list, (at, size), (&buf, len));
+        let size = *whole.get(mid)?;
+        let head = whole.get(at..at + FULL)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             let j = mid as int;
@@ -679,13 +675,17 @@ pub(super) fn seek_in<const N: usize, M: Memory>(
             heads[j].lemma_prefix(slot, written, head@);
             heads[j].lemma_names(slot, head@, heads[j].spec_key());
         }
-        let rank = rank_in(&head);
+        let rank = rank_in(head);
         if rank == want {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(rank_of(heads[mid as int].spec_key()) == want);
             }
-            return None;
+            return Some(Sought::At(Entry {
+                index: u8::try_from(mid).ok()?,
+                offset: at,
+                size,
+            }));
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -707,14 +707,11 @@ pub(super) fn seek_in<const N: usize, M: Memory>(
             high = mid;
         }
     }
-    let Ok(index) = u8::try_from(low) else {
-        return None;
-    };
-    Some(Entry {
-        index,
+    Some(Sought::Before(Entry {
+        index: u8::try_from(low).ok()?,
         offset: low_at,
         size: 0,
-    })
+    }))
 }
 
 /// The list's `i`-th entry and its head, if there is one.

@@ -67,7 +67,7 @@ pub(crate) use unmake::clear;
 #[cfg(verus_keep_ghost)]
 pub(crate) use unmake::wiped;
 #[cfg(verus_keep_ghost)]
-pub(crate) use unmake::{_VERUS_VERIFIED_clear, lemma_sole, unmade, unmade_as};
+pub(crate) use unmake::{_VERUS_VERIFIED_clear, dropped, lemma_sole, unmade, unmade_as};
 mod tree;
 mod two;
 use tree::TREE;

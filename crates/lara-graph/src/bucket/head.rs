@@ -1786,6 +1786,33 @@ pub(crate) fn peek_count(bytes: &[u8]) -> u32 {
     count
 }
 
+/// Whether the head whose bytes begin `bytes` is a bucket's that holds no edges, and nothing out
+/// of its head, read as [`peek_count`] does.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        bytes@.len() >= NAME,
+    ensures
+        r ==> forall|head: Head, slot: Slot| head.fits(slot) && #[trigger] head.written(slot, bytes@)
+            ==> head.count_spec() == 0,
+))]
+pub(crate) fn peek_bare(bytes: &[u8]) -> bool {
+    let Some(&flags) = bytes.get(2) else {
+        return false;
+    };
+    let bare = (flags >> 2) & 3 == INLINE && flags >> 4 == 0;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|head: Head, slot: Slot| bare && head.fits(slot) && #[trigger] head.written(slot, bytes@)
+            implies head.count_spec() == 0 by {
+            head.lemma_flags(slot);
+            head.lemma_count_tier();
+        }
+    }
+    bare
+}
+
 /// How many edges the head whose bytes begin `bytes`, of `size`, holds within, if it is inline:
 /// their targets follow its name, a word each.
 #[inline]

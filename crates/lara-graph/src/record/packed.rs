@@ -8,7 +8,7 @@
 #[cfg(verus_keep_ghost)]
 use super::RECORD;
 #[cfg(verus_keep_ghost)]
-use super::unmake::{unmade, unmade_as};
+use super::unmake::{dropped, unmade, unmade_as};
 #[cfg(verus_keep_ghost)]
 use super::{
     FRONT as RECORD_FRONT, blank, contents, front_of, held, hint_of, hints_of, lacks,
@@ -19,7 +19,7 @@ use super::{
 use super::{LIST, MOST};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::NAME;
-use crate::bucket::{Bucket, FULL, Head, Place, Slot, key_in, peek_count};
+use crate::bucket::{Bucket, FULL, Head, Place, Scratch, Slot, key_in, peek_bare, peek_count};
 use crate::edge::Key;
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
@@ -39,7 +39,6 @@ mod find;
 
 pub(super) use check::checked as checked_list;
 mod lay;
-mod moving;
 mod named;
 mod quick;
 mod splice;
@@ -47,15 +46,12 @@ mod walk;
 
 #[cfg(verus_keep_ghost)]
 use find::*;
-use find::{find, find_short, nth, place_of, seek, short_hit, short_nth};
+use find::{Sought, find, find_short, nth, place_of, seek, short_hit, short_nth};
 pub(super) use lay::*;
-use moving::move_parts;
-#[cfg(verus_keep_ghost)]
-use moving::*;
 pub(crate) use quick::*;
 #[cfg(verus_keep_ghost)]
 use splice::*;
-use splice::{Change, splice};
+use splice::{Change, read_whole, splice, swap};
 
 /// Bytes of the largest packed list: a page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -315,9 +311,11 @@ impl List {
             assert(bytes_of(after.owned(), (self.base + o) as nat, self.ext(before)[i] as nat)
                 =~= bytes_of(before.owned(), (self.base + o) as nat, self.ext(before)[i] as nat));
         }
-        assert forall|j: int| 0 <= j < self.count implies #[trigger] self.hint_of(after, j) == self.hint_of(before, j) by {}
         let ext = self.ext(after);
         let n = self.count as int;
+        assert forall|j: int| 0 <= j < n implies #[trigger] self.hint_of(after, j) == hint_of(heads[j].spec_key()) by {
+            assert(self.hint_of(after, j) == self.hint_of(before, j));
+        }
         assert forall|i: int| 0 <= i < n implies {
             &&& #[trigger] heads[i].fits(Slot::Fit(ext[i]))
             &&& heads[i].written(Slot::Fit(ext[i]), bytes_of(after.owned(), (self.base + offset_in(ext, n, i)) as nat, ext[i] as nat))
@@ -1029,15 +1027,6 @@ proof fn lemma_offset_least(ext: Seq<u8>, count: int, j: int)
     }
 }
 
-/// Each class's extents are no smaller than the class's below.
-proof fn lemma_size_rises(c: int)
-    requires
-        0 <= c < SLAB_CLASSES,
-    ensures
-        size_of(c) <= size_of(c + 1),
-{
-}
-
 /// [`spliced_ext`] holds of the bytes of a list in use alone.
 proof fn lemma_spliced_same(now: Seq<u8>, to: Seq<u8>, was: Seq<u8>, count: int, kind: int, e: int, put: int)
     requires
@@ -1075,38 +1064,6 @@ proof fn lemma_spliced_same(now: Seq<u8>, to: Seq<u8>, was: Seq<u8>, count: int,
     }
     assert forall|x: int| 0 <= x < used - off - gone implies #[trigger] now[off - p + q + put + x] == was[off + gone + x] by {
         assert(to[off - p + q + put + x] == was[off + gone + x]);
-    }
-}
-
-/// `after` is `before` with only the bytes it owns changed: the same well-formed store, records
-/// and room.
-pub(super) open spec fn only_bytes<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
-    &&& after.wf()
-    &&& after.id() == before.id()
-    &&& after.spare() == before.spare()
-    &&& after.nodes() == before.nodes()
-    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
-    &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
-}
-
-/// The bytes `after` a copy of `len` bytes from `from` to `to` in the bytes `before`.
-pub(super) open spec fn copied(after: Map<nat, u8>, before: Map<nat, u8>, from: int, to: int, len: int) -> bool {
-    &&& after.dom() == before.dom()
-    &&& forall|a: nat| #[trigger] after.contains_key(a)
-        ==> after[a] == if to <= a < to + len { before[(from + a - to) as nat] } else { before[a] }
-}
-
-/// The bytes `after` [`move_parts`] moved the parts `before` and `rest`, each an offset in the
-/// extent at `from`, an offset in the one at `to` and a length, in the bytes `was`.
-pub(super) open spec fn parts_moved(after: Map<nat, u8>, was: Map<nat, u8>, from: int, to: int, before: (u64, u64, u64), rest: (u64, u64, u64)) -> bool {
-    let ((bs, bd, bl), (rs, rd, rl)) = (before, rest);
-    &&& after.dom() == was.dom()
-    &&& forall|a: nat| #[trigger] after.contains_key(a) ==> after[a] == if to + bd <= a < to + bd + bl {
-        was[(from + bs + a - to - bd) as nat]
-    } else if to + rd <= a < to + rd + rl {
-        was[(from + rs + a - to - rd) as nat]
-    } else {
-        was[a]
     }
 }
 
@@ -1536,10 +1493,6 @@ const PEEK: usize = 88;
 #[expect(clippy::as_conversions, reason = "a byte widens")]
 const FRONT: usize = 2 * MOST as usize + FULL + 1;
 
-/// Sizes a splice of a list longer than [`SPAN`](splice::SPAN) moves at once: more than the longest list has.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-const WIDE: usize = 176;
-
 /// The bytes before the heads of a list of `count`: their sizes, and the hints the record lacks.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1844,7 +1797,7 @@ const SMALLEST: usize = 16;
 #[expect(clippy::as_conversions, reason = "a byte widens")]
 const KEPT: usize = 2 * MOST as usize - HINTS + FULL;
 
-/// Bytes copied at once when entries move.
+/// Bytes a walk reads at once.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const PART: usize = 256;
 

@@ -1031,7 +1031,13 @@ impl<M: Memory> Graph<M> {
                 }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(h0[n]), Ghost(j));
-                let wide = record.widen(&mut self.store, &self.labels, &bucket, size);
+                let wide = record.widen(
+                    &mut self.store,
+                    &mut self.scratch,
+                    &self.labels,
+                    &bucket,
+                    size,
+                );
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let later = choose|later: Seq<Head>| {
