@@ -1,10 +1,11 @@
 //! What the commands print, and the comparison of two outputs.
 
-use std::error::Error;
 use std::fmt::Debug;
 use std::fs;
 
 use lara_graph_cost::Op;
+
+use crate::module::Failure;
 
 /// One line for each band of degrees, each four times as wide as the one before; `costs[d]` is
 /// what the operation took between the degrees `d` and `d + 1`.
@@ -26,7 +27,7 @@ pub(crate) fn bands(op: Op, order: impl Debug, costs: &[u64]) {
 }
 
 /// Prints the lines of two outputs of one command whose first count differs, by how much.
-pub(crate) fn compare(before: &str, after: &str) -> Result<(), Box<dyn Error>> {
+pub(crate) fn compare(before: &str, after: &str) -> Result<(), Failure> {
     let (before, after) = (fs::read_to_string(before)?, fs::read_to_string(after)?);
     for (was, now) in before.lines().zip(after.lines()) {
         let (Some((name, was)), Some((other, now))) = (first_count(was), first_count(now)) else {

@@ -3,15 +3,18 @@
 //!
 //! - `degrees <module.wasm>`: every operation at chosen degrees, edges added in random order;
 //! - `worst <module.wasm>`: the mean and the worst insertion and removal in each band of degrees;
+//! - `search <module.wasm> <sequences> <seed>`: the sequences of steps that make each step dearest,
+//!   of as many as it is told to try;
 //! - `compare <before> <after>`: the lines of two outputs that differ, and by how much.
 
 mod module;
+mod rng;
+mod search;
 mod table;
 
-use std::error::Error;
-
 use lara_graph_cost::Op;
-use module::{Cost, Module};
+use module::{Cost, Failure, Module};
+use rng::Rng;
 
 /// The degrees `degrees` stops at, none above [`PEERS`]: around each change of a bucket's form, and far from them.
 const DEGREES: [usize; 24] = [
@@ -35,7 +38,7 @@ struct Family {
 
 impl Family {
     /// What `op` takes on the edge to `peer`, which is there before and after.
-    fn measure(&self, module: &mut Module, op: Op, peer: u32) -> Result<Cost, Box<dyn Error>> {
+    fn measure(&self, module: &mut Module, op: Op, peer: u32) -> Result<Cost, Failure> {
         if op == self.add {
             module.run(self.remove, peer)?;
         }
@@ -47,7 +50,7 @@ impl Family {
     }
 
     /// Prints what each operation takes on the average edge of the hub, whose peers are `peers`.
-    fn print_at(&self, module: &mut Module, peers: &[u32]) -> Result<(), Box<dyn Error>> {
+    fn print_at(&self, module: &mut Module, peers: &[u32]) -> Result<(), Failure> {
         let degree = peers.len();
         for &op in [self.remove, self.add].iter().chain(self.others) {
             let mut total = Cost::default();
@@ -89,14 +92,9 @@ impl Order {
             Self::Ascending => {}
             Self::Descending => peers.reverse(),
             Self::Random => {
-                // Xorshift from a fixed seed: every run shuffles alike.
-                let mut state = 88_172_645_463_325_252_u64;
+                let mut rng = Rng::new(88_172_645_463_325_252);
                 for i in (1..peers.len()).rev() {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    let j = (state >> 16) % (i as u64 + 1);
-                    peers.swap(i, usize::try_from(j).unwrap_or(i));
+                    peers.swap(i, rng.below(i + 1));
                 }
             }
         }
@@ -104,18 +102,23 @@ impl Order {
     }
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<(), Failure> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["degrees", wasm] => degrees(wasm),
         ["worst", wasm] => worst(wasm),
+        ["search", wasm, count, seed] => search::search(wasm, count.parse()?, seed.parse()?),
         ["compare", before, after] => table::compare(before, after),
-        _ => Err("usage: degrees <wasm> | worst <wasm> | compare <before> <after>".into()),
+        _ => Err(
+            "usage: degrees <wasm> | worst <wasm> | search <wasm> <sequences> <seed> | \
+              compare <before> <after>"
+                .into(),
+        ),
     }
 }
 
 /// Every operation at each of [`DEGREES`].
-fn degrees(wasm: &str) -> Result<(), Box<dyn Error>> {
+fn degrees(wasm: &str) -> Result<(), Failure> {
     let peers = Order::Random.peers(PEERS);
     println!("operation\tdegree\t{}", Cost::COLUMNS);
     for family in &FAMILIES {
@@ -133,7 +136,7 @@ fn degrees(wasm: &str) -> Result<(), Box<dyn Error>> {
 }
 
 /// Adds [`PEERS`] edges one at a time and removes them again, last first, in each order.
-fn worst(wasm: &str) -> Result<(), Box<dyn Error>> {
+fn worst(wasm: &str) -> Result<(), Failure> {
     println!("operation\torder\tdegrees\tmean\tworst\tworst at");
     for family in &FAMILIES {
         for order in [Order::Ascending, Order::Descending, Order::Random] {

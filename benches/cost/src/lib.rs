@@ -1,11 +1,17 @@
 //! The graph as a Wasm module: node 0 and its peers, and one export per question the binary asks.
-//! Its memory counts the reads and writes the graph makes.
+//! Its memory counts the reads and writes the graph makes. [`field`] has the graph `search` walks.
 
-use std::cell::{Cell, RefCell};
+mod field;
+mod memory;
+
+use std::cell::RefCell;
 
 use lara_graph::low_level::LowLevel;
-use lara_graph::memory::{GrowFailed, Memory, Prefetch};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
+
+pub use field::{LABELS, NODES, Step, Width};
+pub use memory::Count;
+use memory::Counted;
 
 const PLAIN: EdgeLabel<()> = EdgeLabel::new(0);
 const VALUED: EdgeLabel<u64> = EdgeLabel::new(1);
@@ -54,102 +60,8 @@ impl Op {
     }
 }
 
-/// What the memory counts; the index is what `count` takes.
-#[derive(Clone, Copy, Debug)]
-pub enum Count {
-    Reads,
-    BytesRead,
-    Writes,
-    BytesWritten,
-}
-
-impl Count {
-    pub const ALL: [Self; 4] = [
-        Self::Reads,
-        Self::BytesRead,
-        Self::Writes,
-        Self::BytesWritten,
-    ];
-
-    #[must_use]
-    pub fn code(self) -> u32 {
-        self as u32
-    }
-}
-
 thread_local! {
-    static COUNTS: [Cell<u64>; 4] = const { [const { Cell::new(0) }; 4] };
     static BENCH: RefCell<Option<Bench>> = const { RefCell::new(None) };
-}
-
-fn tally(calls: Count, bytes: Count, len: usize) {
-    COUNTS.with(|counts| {
-        let calls = &counts[calls as usize];
-        calls.set(calls.get() + 1);
-        let bytes = &counts[bytes as usize];
-        bytes.set(bytes.get() + len as u64);
-    });
-}
-
-/// The memory's size once full: enough for the largest graph the binary asks for.
-const ROOM: usize = 64 << 20;
-
-/// The bytes of a Wasm page.
-const PAGE: usize = 1 << 16;
-
-/// A memory that copies on every read and has nothing to prefetch, as a canister's stable memory.
-/// All its bytes are there from the start, so that growing it costs the operations nothing.
-struct Counted {
-    bytes: Vec<u8>,
-    pages: u64,
-}
-
-impl Counted {
-    fn new() -> Self {
-        Self {
-            bytes: vec![0; ROOM],
-            pages: 0,
-        }
-    }
-}
-
-fn index(offset: u64) -> usize {
-    usize::try_from(offset).expect("an offset within the memory")
-}
-
-impl Memory for Counted {
-    fn size(&self) -> u64 {
-        self.pages
-    }
-
-    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
-        let old = self.pages;
-        if old + pages > (ROOM / PAGE) as u64 {
-            return Err(GrowFailed::new(old, pages));
-        }
-        self.pages += pages;
-        Ok(old)
-    }
-
-    fn read(&self, offset: u64, buf: &mut [u8]) {
-        tally(Count::Reads, Count::BytesRead, buf.len());
-        let at = index(offset);
-        buf.copy_from_slice(&self.bytes[at..at + buf.len()]);
-    }
-
-    fn write(&mut self, offset: u64, buf: &[u8]) {
-        tally(Count::Writes, Count::BytesWritten, buf.len());
-        let at = index(offset);
-        self.bytes[at..at + buf.len()].copy_from_slice(buf);
-    }
-
-    fn slice(&self, _offset: u64, _len: usize) -> Option<&[u8]> {
-        None
-    }
-
-    fn prefetch(&self, _offset: u64) -> Prefetch {
-        Prefetch::Ignored
-    }
 }
 
 struct Bench {
@@ -206,7 +118,7 @@ impl Bench {
     }
 }
 
-/// Starts over with a graph of `nodes` nodes and no edges.
+/// Starts with `nodes` nodes and no edges, once in an instance.
 #[unsafe(no_mangle)]
 pub extern "C" fn start(nodes: u32) {
     BENCH.with(|bench| *bench.borrow_mut() = Some(Bench::new(nodes)));
@@ -226,10 +138,4 @@ pub extern "C" fn run(op: u32, peer: u32) -> u32 {
             .expect("`start` comes first")
             .run(Op::from_code(op), peer)
     })
-}
-
-/// What the memory has counted so far.
-#[unsafe(no_mangle)]
-pub extern "C" fn count(of: u32) -> u64 {
-    COUNTS.with(|counts| counts[of as usize].get())
 }
