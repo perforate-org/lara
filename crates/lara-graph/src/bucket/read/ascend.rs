@@ -875,11 +875,18 @@ fn visit_array<M: Memory, B, S: Until<B>>(
     let run = (rest, ids);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(run.0 == rest && run.1 == ids);
+        assert(run.0.0 == rest.0 && run.0.1 == rest.1 && run.1 == ids);
     }
-    read_run(store, run, left, Values::Read(width), buffer);
+    let read = Values::Read(width);
+    read_run(store, run, left, read, buffer);
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert forall|k: int| 0 <= k < left implies {
+            &&& #[trigger] target_at(buffer@, k, ids) == nth_of(store, rest.0 as int, k, ids)
+            &&& value_read(buffer@, k, read, bytes_of(store.owned(), (rest.1 + w * k) as nat, w as nat))
+        } by {
+            assert(target_at(buffer@, k, run.1) == nth_of(store, run.0.0 as int, k, run.1));
+        }
         lemma_run_read(store, buffer@, rest, rest.1, left as int, w, Values::Read(width), ids);
         assert(VALUES + width * left <= BUFFER);
         lemma_whole_chunk(buffer@, part, Values::Read(width), ids);

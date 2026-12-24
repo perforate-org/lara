@@ -184,7 +184,7 @@ impl Cursor {
             final(self).uppers == old(self).uppers,
             final(self).directory == old(self).directory,
     ))]
-    pub(super) fn load<M: Memory>(&mut self, store: &Store<M>, buffer: &mut Vec<u8>) {
+    pub(super) fn load<M: Memory>(&mut self, store: &Store<M>, buffer: &mut [u8]) {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(hub_held(store, self.bucket.head_of(), width.size() as int));
@@ -196,7 +196,7 @@ impl Cursor {
         self.leaves = leaves;
         self.leaf = 0;
         let len = index(leaves) * 12;
-        if let Some(table) = buffer.as_mut_slice().get_mut(..len) {
+        if let Some(table) = buffer.get_mut(..len) {
             store.read(self.directory + DIRECTORY_HEADER, table);
         }
     }
@@ -671,13 +671,12 @@ impl Cursor {
         proof_decl! {
             let ghost table = buffer@.subrange(0, ENTRY * self.leaves);
         }
-        read_run(
-            store,
-            ((entry.leaf, values_at), entry.ids),
-            n,
-            values,
-            buffer,
-        );
+        let run = ((entry.leaf, values_at), entry.ids);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(run.0.0 == entry.leaf && run.0.1 == values_at && run.1 == entry.ids);
+        }
+        read_run(store, run, n, values, buffer);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(buffer@.subrange(0, ENTRY * self.leaves) =~= table) by {

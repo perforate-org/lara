@@ -217,7 +217,7 @@ impl Neighbors {
         proof! {
             use_type_invariant(self);
         }
-        let (short, long) = self.bytes.as_slice().split_at(self.short);
+        let (short, long) = self.bytes.split_at(self.short);
         let r = Iter { short, long };
         #[cfg(verus_keep_ghost)]
         proof! {

@@ -698,8 +698,8 @@ pub(crate) proof fn lemma_head_bytes<M: Memory>(store: &Store<M>, node: int, b: 
         final(buffer)@ == old(buffer)@.subrange(0, TARGETS as int) + final(r.0)@ + final(r.1)@,
 ))]
 #[inline]
-fn chunk_areas(buffer: &mut Vec<u8>) -> (&mut [u8], &mut [u8]) {
-    let (_, rest) = buffer.as_mut_slice().split_at_mut(TARGETS);
+fn chunk_areas(buffer: &mut [u8]) -> (&mut [u8], &mut [u8]) {
+    let (_, rest) = buffer.split_at_mut(TARGETS);
     rest.split_at_mut(VALUES - TARGETS)
 }
 
@@ -728,7 +728,7 @@ fn read_run<M: Memory>(
     run: ((u64, u64), Ids),
     count: usize,
     values: Values,
-    buffer: &mut Vec<u8>,
+    buffer: &mut [u8],
 ) {
     let (arrays, ids) = run;
     #[cfg(verus_keep_ghost)]
@@ -1461,7 +1461,7 @@ fn append_sorted(
     proof_decl! {
         assert(out@.subrange(0, base as int) =~= old(out)@);
     }
-    let (_head, dst) = out.as_mut_slice().split_at_mut(base);
+    let (_head, dst) = out.split_at_mut(base);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost first = _head@;
@@ -1829,7 +1829,7 @@ fn append_words(out: &mut Vec<NodeId>, words: Targets<'_>) {
         let ghost kept = out@.subrange(0, base as int);
         assert(kept =~= old(out)@);
     }
-    let (_head, dst) = out.as_mut_slice().split_at_mut(base);
+    let (_head, dst) = out.split_at_mut(base);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost first = _head@;
