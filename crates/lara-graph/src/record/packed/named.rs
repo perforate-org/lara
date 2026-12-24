@@ -5,8 +5,8 @@ use super::super::Record;
 use super::*;
 use super::{
     Bucket, Change, Entry, HINTS, Head, Key, LIST, Labels, List, Memory, Need, Peek, Place, Probe,
-    ShortHeads, Slot, Store, Walk, find, find_short, le, nth, peek_short, place_of, prefix,
-    probe_short, seek, short_nth, splice,
+    SHORT, ShortHeads, Slot, Store, Walk, find, find_short, le, nth, peek_short, peek_to, place_of,
+    prefix, probe_short, seek, short_nth, splice,
 };
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -20,22 +20,39 @@ broadcast use crate::bucket::lemma_fitted;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Record {
-    /// The heads of the short packed list the record names, if it names one: read one by one,
-    /// each from its bytes alone.
-    #[inline]
+    /// The heads of the short packed list the record names, if it names one: its bytes read at
+    /// once, given one by one.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.read_from(store),
+            self.lists_owned(store),
         ensures
-            r matches Some(h) ==> h.from(self.front()),
+            r matches Some(h) ==> h.from(store, self.front()),
             r matches Some(h) ==> super::super::is_packed(self.front()),
     ))]
-    pub(crate) fn short_heads(&self) -> Option<ShortHeads> {
+    #[inline]
+    pub(crate) fn short_heads<M: Memory>(&self, store: &Store<M>) -> Option<ShortHeads> {
         let list = self.packed()?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_read(store);
+            self.lemma_list_right(store, list);
+        }
         let count = usize::from(list.count);
         if count > HINTS {
             return None;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_offsets_most(list.ext(store), list.count as int, 0, list.count as int);
+        }
+        let mut bytes = [0; SHORT];
+        let read = peek_to(store, &list, &mut bytes, usize::from(list.used));
+        read?;
         Some(ShortHeads {
             list,
+            bytes,
             index: 0,
             offset: prefix(count),
         })
@@ -318,30 +335,35 @@ impl Record {
         found
     }
 
-    /// The key of the record's head `i`, if it is in a packed list whose bytes `walk` keeps:
-    /// read from those bytes, with no head decoded; none otherwise.
+    /// The key and edge count of the record's packed list's `i`-th head, from the bytes `walk`,
+    /// started, keeps, with no head decoded.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             store.wf(),
             self.read_from(store),
             self.lists_owned(store),
+            super::super::is_packed(self.bytes@),
             i < self.count(),
-            old(walk).unstarted() || old(walk).on(store, self.front()),
+            old(walk).on(store, self.bytes@),
+            !old(walk).unstarted(),
         ensures
-            final(walk).unstarted() || final(walk).on(store, self.front()),
-            r matches Some(k) ==> forall|b: Bucket| b.place_of() == places(store, self.node_of())[i as int]
-                && #[trigger] held(store, self.node_of(), b) ==> b.head_of().spec_key() == k,
+            final(walk).on(store, self.bytes@),
+            r matches Some(found) ==> forall|b: Bucket| b.place_of() == places(store, self.node_of())[i as int]
+                && #[trigger] held(store, self.node_of(), b)
+                ==> found == (b.head_of().spec_key(), b.head_of().count_spec()),
+            r is None ==> forall|b: Bucket| b.place_of() == places(store, self.node_of())[i as int]
+                ==> !#[trigger] held(store, self.node_of(), b),
     ))]
-    #[inline]
-    pub(crate) fn key_on<M: Memory>(
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(clippy::unused_self, reason = "the record is for the proofs")
+    )]
+    pub(in crate::record) fn packed_peek<M: Memory>(
         &self,
         store: &Store<M>,
         i: u32,
         walk: &mut Walk,
-    ) -> Option<Key> {
-        if !walk.is_started() || !self.is_packed() {
-            return None;
-        }
+    ) -> Option<(Key, u32)> {
         #[cfg(verus_keep_ghost)]
         let named = self.packed();
         #[cfg(verus_keep_ghost)]
@@ -352,29 +374,16 @@ impl Record {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(self.bytes@), Ghost(l));
-        let key = walk.key_at(store, usize::try_from(i).ok()?);
+        let found = walk.peek(store, usize::try_from(i).ok()?);
         #[cfg(verus_keep_ghost)]
         proof! {
-            if let Some(k) = key {
-                let ext = l.ext(store);
-                lemma_offsets(ext, l.count as int, i as int, l.count as int);
-                super::super::lemma_entry_owned(store, self.bytes@, i as int);
-                assert forall|b: Bucket| b.place_of() == places(store, self.node_of())[i as int]
-                    && #[trigger] held(store, self.node_of(), b) implies b.head_of().spec_key() == k by {
-                    assert(l.held_at(store, i as int, b.head_of()));
-                }
-            }
+            let ext = l.ext(store);
+            lemma_offsets(ext, l.count as int, i as int, l.count as int);
+            super::super::lemma_entry_owned(store, self.bytes@, i as int);
+            assert forall|b: Bucket| b.place_of() == places(store, self.node_of())[i as int]
+                && #[trigger] held(store, self.node_of(), b) implies l.held_at(store, i as int, b.head_of()) by {}
         }
-        key
-    }
-
-    /// Whether the record names a packed list.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r == super::super::is_packed(self.bytes@),
-    ))]
-    pub(in crate::record) fn is_packed(&self) -> bool {
-        self.shape() == LIST && self.bytes[2] != super::super::tree::TREE
+        found
     }
 
     /// The bucket of the record's packed list's `i`-th head.

@@ -500,3 +500,82 @@ fn a_small_hub_moves_its_directory_out_and_back() {
         assert_eq!(g.degree_inner(hub, label(2), Direction::Outgoing), 0);
     }
 }
+
+/// Deletes one node after another of `kinds` labels, returning the memory's size, in pages, after
+/// the first and after the last.
+fn deleted_of_labels(kinds: u16) -> (u64, u64) {
+    const ROUNDS: u32 = 200;
+    let mut g = watched();
+    let base = g.add_nodes_inner(ROUNDS + 1).unwrap().id();
+    let far = node(base + ROUNDS);
+    let mut first = 0;
+    for r in 0..ROUNDS {
+        let doomed = node(base + r);
+        for id in 1..=kinds {
+            g.add_edge_inner(doomed, label(id), far).unwrap();
+        }
+        g.begin_delete(doomed).unwrap();
+        while g.delete_step(doomed, 16).unwrap() != Progress::Done {}
+        if r == 0 {
+            first = g.memory().size();
+        }
+    }
+    (first, g.memory().size())
+}
+
+#[test]
+fn deleted_nodes_give_their_lists_of_heads_back() {
+    for kinds in [3, 20, 56, 300] {
+        let (first, last) = deleted_of_labels(kinds);
+        assert_eq!(first, last, "{kinds}");
+    }
+}
+
+/// Fills a hub with parallel edges and removes them at once with `remove`, for one node after
+/// another, returning the memory's size, in pages, after the first round and after the last.
+fn parallel_rounds(
+    add: impl Fn(&mut Graph, NodeId),
+    remove: impl Fn(&mut Graph, NodeId) -> u32,
+) -> (u64, u64) {
+    const ROUNDS: u32 = 24;
+    const FAN: u32 = 3_000;
+    let mut g = watched();
+    let base = g.add_nodes_inner(ROUNDS + 1).unwrap().id();
+    let mut first = 0;
+    for r in 0..ROUNDS {
+        for _ in 0..FAN {
+            add(&mut g, node(base + r));
+        }
+        assert_eq!(remove(&mut g, node(base + r)), FAN);
+        let listed = g.edge_degrees::<Label>(node(base + r));
+        assert!(listed.is_empty());
+        if r == 0 {
+            first = g.memory().size();
+        }
+    }
+    (first, g.memory().size())
+}
+
+#[test]
+fn hubs_of_parallel_edges_removed_at_once_give_their_pages() {
+    let next = |u: NodeId| node(u.id() + 1);
+    let directed = parallel_rounds(
+        |g, u| g.add_edge_inner(u, label(1), next(u)).unwrap(),
+        |g, u| g.remove_edges_between_inner(u, label(1), next(u)),
+    );
+    let undirected = parallel_rounds(
+        |g, u| g.add_undirected_edge_inner(u, label(1), next(u)).unwrap(),
+        |g, u| g.remove_undirected_edges_between_inner(u, label(1), next(u)),
+    );
+    let looped = parallel_rounds(
+        |g, u| g.add_edge_inner(u, label(1), u).unwrap(),
+        |g, u| g.remove_edges_between_inner(u, label(1), u),
+    );
+    let looped_beside = parallel_rounds(
+        |g, u| g.add_undirected_edge_inner(u, label(1), u).unwrap(),
+        |g, u| g.remove_undirected_edges_between_inner(u, label(1), u),
+    );
+    for (first, last) in [directed, undirected, looped, looped_beside] {
+        assert_eq!(first, last);
+    }
+}

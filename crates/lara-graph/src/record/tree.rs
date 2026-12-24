@@ -7,6 +7,7 @@
 mod check;
 #[cfg(verus_keep_ghost)]
 mod grow;
+mod walk;
 
 pub(super) use check::checked as checked_tree;
 #[cfg(verus_keep_ghost)]
@@ -61,6 +62,7 @@ pub(crate) use node::{
 };
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+pub(in crate::record) use walk::Walk;
 
 /// The class byte of a record whose heads are in a tree.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -441,6 +443,30 @@ fn locate<M: Memory>(store: &Store<M>, dir: u64, leaves: u16, rank: u32) -> (Ent
 ))]
 pub(super) fn first_leaf<M: Memory>(store: &Store<M>, dir: u64) -> u64 {
     leaf(store, dir, 0).base
+}
+
+/// Where the tree's last head is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        dir_ok(store, dir as int, leaves as int),
+        0 < start(dir_bytes(store.owned(), dir as int), leaves as int),
+    ensures
+        r matches Some(at) && tree_places(dir_bytes(store.owned(), dir as int), leaves as int)
+            [start(dir_bytes(store.owned(), dir as int), leaves as int) - 1] == (Place::Listed { at }),
+))]
+pub(super) fn last<M: Memory>(store: &Store<M>, dir: u64, leaves: u16) -> Option<u64> {
+    let k = leaves.checked_sub(1)?;
+    let found = leaf(store, dir, k);
+    let j = found.count.checked_sub(1)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let d = dir_bytes(store.owned(), dir as int);
+        lemma_tree_entry(d, leaves as int, k as int, j as int);
+        lemma_leaf_base(d, k as int);
+    }
+    Some(found.base + u64::from(j) * STRIDE)
 }
 
 /// Where the tree's head `i` is, counting across its leaves: none when its leaves hold fewer,

@@ -280,3 +280,45 @@ fn self_loops_among_undirected_edges_deleted_in_steps() {
         assert_eq!(g.degree_inner(ts[0], label(1), Direction::Undirected), 1);
     }
 }
+
+/// Nodes of a few labels up to more than a list holds, some with several edges and some at both
+/// ends of the node, deleted a few edges at a time: each step takes just its budget, and the
+/// rest are listed as they were.
+#[test]
+fn nodes_of_many_labels_deleted_in_steps() {
+    let mut rng = Rng(35);
+    for kinds in [1_u16, 3, 9, 57, 200, 900] {
+        let mut g = Graph::new();
+        let s = g.add_node().unwrap();
+        let t = g.add_node().unwrap();
+        g.add_edge_inner(t, label(1), t).unwrap();
+        let mut left = 0_u32;
+        for id in 1..=kinds {
+            for _ in 0..=id % 3 {
+                match id % 4 {
+                    0 => g.add_edge_inner(t, label(id), s).unwrap(),
+                    1 => g.add_undirected_edge_inner(s, label(id), t).unwrap(),
+                    _ => g.add_edge_inner(s, label(id), t).unwrap(),
+                }
+                left += 1;
+            }
+        }
+        g.begin_delete(s).unwrap();
+        let most = u64::from(kinds) / 5 + 2;
+        loop {
+            let budget = u32::try_from(rng.below(most)).unwrap();
+            let done = g.delete_step(s, budget).unwrap() == Progress::Done;
+            left = left.saturating_sub(budget);
+            let listed = g.edge_degrees::<Label>(s);
+            assert!(listed.iter().all(|&(.., n)| n > 0));
+            assert_eq!(listed.iter().map(|&(.., n)| n).sum::<u32>(), left);
+            assert_eq!(g.edge_count_inner(), u64::from(left) + 1);
+            assert_eq!(g.walked_count(), u64::from(left) + 1);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(left, 0);
+        assert_eq!(g.degree_inner(t, label(1), Direction::Outgoing), 1);
+    }
+}

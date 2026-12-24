@@ -4,6 +4,8 @@
 use super::Graph;
 #[cfg(verus_keep_ghost)]
 use super::model::*;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::_VERUS_VERIFIED_peek_inline;
 use crate::bucket::Bucket;
 use crate::bucket::read;
 use crate::bucket::read::ascend;
@@ -18,8 +20,6 @@ use crate::bucket::read::descend::falling_within;
 use crate::bucket::read::lend::Adjacent;
 use crate::bucket::read::lend::edges::Edges;
 use crate::bucket::read::sink::{Sink, Stops, Until};
-#[cfg(verus_keep_ghost)]
-use crate::bucket::{_VERUS_VERIFIED_peek_count, _VERUS_VERIFIED_peek_inline};
 use crate::bucket::{FULL, Place, Slot, peek_count, peek_inline};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{numbers, ordered, targets};
@@ -1110,10 +1110,7 @@ impl<M: Memory> Graph<M> {
                     b.lemma_ok(&self.store, n, width);
                     b.lemma_count(&self.store, n, width);
                 }
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(b.head_of()), Ghost(Slot::Fit(size)));
-                let count = peek_count(&bytes);
-                return count;
+                return peek_count(&bytes);
             }
             #[cfg_attr(
                 not(verus_keep_ghost),

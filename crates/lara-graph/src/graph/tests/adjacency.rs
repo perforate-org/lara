@@ -402,3 +402,43 @@ fn a_range_read_lands_in_any_directory_of_a_hub_with_roots() {
     let tail = g.neighbors_in_range(hub, liked, Direction::Outgoing, node(2 * EDGES - 5)..);
     assert_eq!(tail, all[all.len() - 3..]);
 }
+
+/// Every length of a node's list of labels up to a tree of several leaves is listed whole, each
+/// label with its count, as labels come and as they go.
+#[test]
+fn labels_are_listed_at_every_length() {
+    const KINDS: u16 = 420;
+    let mut g = Graph::new();
+    let [s, t] = [g.add_node().unwrap(), g.add_node().unwrap()];
+    let fan = |id: u16| {
+        if id.is_multiple_of(7) {
+            40
+        } else {
+            u32::from(id % 3) + 1
+        }
+    };
+    let mut want = BTreeMap::new();
+    let listed = |g: &Graph, want: &BTreeMap<u16, u32>| {
+        let out = g.edge_degrees::<Label>(s);
+        assert!(out.iter().all(|&(_, d, _)| d == Direction::Outgoing));
+        let mut got: Vec<(Label, u32)> = out.iter().map(|&(l, _, n)| (l, n)).collect();
+        got.sort_unstable();
+        let mut all: Vec<(Label, u32)> = want.iter().map(|(&id, &n)| (label(id), n)).collect();
+        all.sort_unstable();
+        assert_eq!(got, all);
+    };
+    // 211 is prime to 420: every label once, out of order.
+    let order = || (0..KINDS).map(|k| u16::try_from(u32::from(k) * 211 % 420 + 1).unwrap());
+    for id in order() {
+        for _ in 0..fan(id) {
+            g.add_edge_inner(s, label(id), t).unwrap();
+        }
+        want.insert(id, fan(id));
+        listed(&g, &want);
+    }
+    for id in order() {
+        assert_eq!(g.remove_edges_between_inner(s, label(id), t), fan(id));
+        want.remove(&id);
+        listed(&g, &want);
+    }
+}

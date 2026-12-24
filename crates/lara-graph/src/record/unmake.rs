@@ -57,6 +57,21 @@ pub(crate) open spec fn unmade<M: Memory>(after: &Store<M>, before: &Store<M>, l
     &&& exists|later: Seq<Head>| #[trigger] unmade_as(after, before, labels, node, heads, (p, later))
 }
 
+/// The store `after` node `node` gave its list up for an empty record: only the node's record and
+/// list changed.
+pub(crate) open spec fn wiped<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int) -> bool {
+    &&& after.wf()
+    &&& after.id() == before.id()
+    &&& after.nodes() == before.nodes()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& forall|i: int| 0 <= i < before.nodes() && i != node ==> #[trigger] after.record_bytes(i) == before.record_bytes(i)
+    &&& after.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
+        == before.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
+    &&& kept_apart(after.owned(), before.owned(), before.record_bytes(node))
+    &&& fresh_list(after.owned(), after.record_bytes(node), before.owned(), before.record_bytes(node))
+    &&& tidy(after, labels, node, Seq::<Head>::empty())
+}
+
 /// A bucket held at a tidy node's place `i` is head `i`'s.
 pub(crate) proof fn lemma_held_head<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, b: Bucket)
     requires
@@ -246,6 +261,73 @@ pub(crate) fn clear<M: Memory>(store: &mut Store<M>, labels: &Labels, at: u64) {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Record {
+    /// Empties the record of the packed list it names, whatever its heads hold, gives the list's
+    /// extent back, and returns whether it did: not when it names none.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            old(store).wf(),
+            self.read_from(old(store)),
+            tidy(old(store), labels, self.node_of(), heads),
+        ensures
+            r ==> wiped(final(store), old(store), labels, self.node_of()),
+            !r ==> *final(store) == *old(store),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the labels are for the proofs")
+    )]
+    #[inline]
+    pub(crate) fn wipe<M: Memory>(&self, store: &mut Store<M>, labels: &Labels) -> bool {
+        if self.shape() != LIST {
+            return false;
+        }
+        let Some(list) = self.packed() else {
+            return false;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = *store;
+            let ghost node = self.node@;
+            let ghost rb = s0.record_bytes(node);
+            self.lemma_read(store);
+            self.lemma_heads(store, labels, heads);
+            lemma_ranked(store, labels, node, heads);
+            self.lemma_packed(store, heads, list);
+            assert(list_ok(store, rb));
+            lemma_front_bytes(self.bytes@);
+            assert(self.bytes@[2] == rb[2]);
+            assert(list.base as int == list_base(rb));
+        }
+        let mut bytes = [0; RECORD];
+        bytes[0] = EMPTY;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node as u64));
+        store.write_record(self.at, 0, &bytes);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost after = store.record_bytes(node);
+            assert(after.subrange(0, RECORD as int) =~= bytes@);
+            assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
+            assert(shape_of(after) == EMPTY) by {
+                assert(after[0] == bytes@[0]);
+                assert(EMPTY & 3 == EMPTY) by (bit_vector);
+            }
+            assert(store.owns(list.base as int, size_of(list.class.id()) as int));
+        }
+        store.give(list.class, list.base);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(places(store, node) =~= Seq::<Place>::empty());
+            assert(kept_apart(store.owned(), s0.owned(), rb)) by {
+                assert forall|a: nat| #[trigger] s0.owned().contains_key(a) && !in_list(s0.owned(), rb, a as int)
+                    implies store.owned().contains_key(a) && store.owned()[a] == s0.owned()[a] by {
+                    assert(!crate::store::range(list_base(rb) as nat, size_of(rb[2] as int)).contains(a));
+                }
+            }
+        }
+        true
+    }
+
     /// Drops the head of `key`, head `p` of the node's `heads`, when the record holds the node's
     /// heads itself, and returns whether it did: one head leaves the record empty, and of two the
     /// other moves to the full slot.

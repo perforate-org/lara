@@ -1742,46 +1742,45 @@ mod proofs {
     }
 }
 
-/// How many edges the head whose bytes begin `bytes` holds, read from its bytes alone.
+/// How many edges the head whose bytes begin `bytes` holds, read from its bytes alone, with no
+/// head in hand: any head written there holds as many.
 #[inline]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(head): Ghost<Head>, Ghost(slot): Ghost<Slot>
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        head.fits(slot),
-        head.written(slot, bytes@),
+        bytes@.len() >= NAME + 4,
     ensures
-        r == head.count_spec(),
+        forall|head: Head, slot: Slot| head.fits(slot) && #[trigger] head.written(slot, bytes@)
+            ==> r == head.count_spec(),
 ))]
-pub(crate) fn peek_count(bytes: &[u8; FULL]) -> u32 {
+pub(crate) fn peek_count(bytes: &[u8]) -> u32 {
+    let Some(&flags) = bytes.get(2) else {
+        return 0;
+    };
+    let code = (flags >> 2) & 3;
+    let count = if code == INLINE {
+        u32::from(flags >> 4)
+    } else if code == ARRAY {
+        u32::from(le::u16_at(bytes, NAME))
+    } else {
+        le::u32_at(bytes, NAME)
+    };
     #[cfg(verus_keep_ghost)]
     proof! {
-        head.lemma_flags(slot);
-        head.lemma_count_tier();
-    }
-    let flags = bytes[2];
-    let code = (flags >> 2) & 3;
-    if code == INLINE {
-        return u32::from(flags >> 4);
-    }
-    if code == ARRAY {
-        let count = le::u16_at(bytes, NAME);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            le::lemma_u16();
+        le::lemma_u16();
+        le::lemma_u32();
+        assert forall|head: Head, slot: Slot| head.fits(slot) && #[trigger] head.written(slot, bytes@)
+            implies count == head.count_spec() by {
+            head.lemma_flags(slot);
+            head.lemma_count_tier();
             if let Tier::Array { count: c, .. } = head.tier {
                 assert(window(bytes@, 3, 2) == bytes@.subrange(3, 5));
                 assert(u16_of(u16_bytes(c)) == c);
             }
-        }
-        return u32::from(count);
-    }
-    let count = le::u32_at(bytes, NAME);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        le::lemma_u32();
-        if let Tier::Hub { count: c, .. } = head.tier {
-            assert(window(bytes@, 3, 4) == bytes@.subrange(3, 7));
-            assert(u32_of(u32_bytes(c)) == c);
+            if let Tier::Hub { count: c, .. } = head.tier {
+                assert(window(bytes@, 3, 4) == bytes@.subrange(3, 7));
+                assert(u32_of(u32_bytes(c)) == c);
+            }
         }
     }
     count
@@ -1852,30 +1851,6 @@ pub(crate) fn peek_array(bytes: &[u8]) -> Option<(u64, u16)> {
         }
     }
     Some((unit * 16, count))
-}
-
-/// The key of the head whose bytes begin `bytes`, read from its bytes alone.
-#[inline]
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(head): Ghost<Head>, Ghost(slot): Ghost<Slot>
-    requires
-        head.fits(slot),
-        head.written(slot, bytes@),
-    ensures
-        r == Some(head.spec_key()),
-))]
-pub(crate) fn peek_key(bytes: &[u8; FULL]) -> Option<Key> {
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        head.lemma_flags(slot);
-    }
-    let direction = Direction::of_bit(bytes[2])?;
-    let key = Key::new(Label::new(le::u16_at(bytes, 0)), direction);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        head.lemma_names(slot, bytes@, key);
-    }
-    Some(key)
 }
 
 /// The key of the head whose bytes begin `bytes`, read from its bytes alone, with no head in

@@ -853,6 +853,8 @@ impl<M: Memory> Graph<M> {
             old(self).inv(),
         ensures
             final(self).inv(),
+            forall|i: int| #[trigger] final(self).store.spec_record_at(i) == old(self).store.spec_record_at(i),
+            forall|i: int| #[trigger] final(self).store.record_bytes(i) == old(self).store.record_bytes(i),
             final(self).labels == old(self).labels,
             final(self).heads == old(self).heads,
             final(self).spills == old(self).spills,
