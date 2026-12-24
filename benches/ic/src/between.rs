@@ -69,6 +69,17 @@ fn count_between(g: &Bench, u: NodeId, v: NodeId) -> usize {
     LowLevel::new(g).edges_between(u, v, LABEL, Direction::Outgoing, &mut values)
 }
 
+/// All 256 parallel edges between two nodes with no others: both buckets arrays.
+#[bench(raw)]
+fn edges_between_parallel_256() -> BenchResult {
+    let mut g = graph();
+    let (from, to) = (node(&mut g), node(&mut g));
+    for _ in 0..256 {
+        directed(&mut g, from, to);
+    }
+    bench_fn(|| black_box(count_between(&g, from, to)))
+}
+
 /// All 1024 parallel edges from a hub of 65536 (to 64 targets in turn) to one target.
 #[bench(raw)]
 fn edges_between_parallel_65536() -> BenchResult {

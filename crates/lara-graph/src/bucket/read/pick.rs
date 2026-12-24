@@ -21,7 +21,8 @@ use vstd::prelude::*;
 ///
 /// Through a hub it reads only the leaves that may hold edges to `sought.0`: it passes those
 /// whose edges all go below and stops at the first whose fence is above. Edges without values
-/// in leaves that hold edges to `sought.0` alone are counted from the hub's directory.
+/// in leaves that hold edges to `sought.0` alone are counted from the hub's directory, and those
+/// in an array from where their run starts and ends.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>
     requires
@@ -51,10 +52,16 @@ pub(crate) fn values_to<M: Memory>(
         lemma_picked_wide(bucket_edges(store, *bucket, model), target, width as int);
     }
     let hub = matches!(bucket.head.tier, Tier::Hub { .. });
-    if width == 0 && hub {
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node), Ghost(model));
-        let count = count::count_to(bucket, store, buffer, target);
+    if width == 0 && !matches!(bucket.head.tier, Tier::Inline { .. }) {
+        let count = if hub {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(model));
+            count::count_to(bucket, store, buffer, target)
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(model));
+            count::count_array(bucket, store, target)
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_flat_empty(picked(bucket_edges(store, *bucket, model), target));

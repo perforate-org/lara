@@ -1,17 +1,22 @@
-//! Counting a hub's edges to one node when they carry no values: each leaf's sorted part is
-//! searched for the node's run instead of read, and only its tail is read.
+//! Counting a bucket's edges to one node when they carry no values: an array, and the sorted part
+//! of each of a hub's leaves, is searched for the node's run instead of read, and only a leaf's
+//! tail is read.
 
 use super::picked as pick;
 #[cfg(verus_keep_ghost)]
 use super::picked::{lemma_picked_add, lemma_picked_len, lemma_picked_none, picked};
 #[cfg(verus_keep_ghost)]
+use super::spot::lemma_array_spot;
+#[cfg(verus_keep_ghost)]
 use super::*;
 use super::{Chunk, Cursor, Values, read_run};
 use crate::bucket::hub::Entry;
 #[cfg(verus_keep_ghost)]
+use crate::bucket::run::lemma_sorted_run;
+#[cfg(verus_keep_ghost)]
 use crate::bucket::search::run_ascending;
 use crate::bucket::search::{nth, search};
-use crate::bucket::{Bucket, index};
+use crate::bucket::{Bucket, Tier, index};
 use crate::store::Store;
 use crate::store::ids::Ids;
 use crate::store::memory::Memory;
@@ -119,6 +124,75 @@ fn run_bounds<M: Memory>(store: &Store<M>, run: ((u64, Ids), u32), target: u32) 
     (low, high)
 }
 
+/// How many of the edges, without values, of the ascending run `run` go to `target`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(es): Ghost<Seq<(u32, Seq<u8>)>>
+    requires
+        store.wf(),
+        store.owns(run.0.0 as int, run.0.1.off(run.1 as int)),
+        run.0.0 + run.0.1.off(run.1 as int) <= u64::MAX,
+        run_ascending(store, run.0.0 as int, run.1 as int, run.0.1),
+        es.len() == run.1,
+        forall|k: int| 0 <= k < run.1 ==> (#[trigger] es[k]).0 == nth_of(store, run.0.0 as int, k, run.0.1),
+    ensures
+        r == picked(es, target).len(),
+        r <= run.1,
+))]
+fn count_run<M: Memory>(store: &Store<M>, run: ((u64, Ids), u32), target: u32) -> usize {
+    let (low, high) = run_bounds(store, run, target);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let ((at, z), n) = run;
+        assert forall|k: int| 0 <= k < es.len()
+            implies ((#[trigger] es[k]).0 == target <==> low <= k < high) by {
+            assert(es[k].0 == nth_of(store, at as int, k, z));
+            if k < low {
+                assert(nth_of(store, at as int, k, z) < target);
+            } else if k < high {
+                assert(nth_of(store, at as int, k, z) == target);
+            } else {
+                assert(nth_of(store, at as int, k, z) > target);
+            }
+        }
+        lemma_picked_range(es, target, low as int, high as int, n as int);
+        assert(es.take(n as int) =~= es);
+    }
+    index(high - low)
+}
+
+/// How many of the edges, without values, of an array go to `target`; none of a bucket of
+/// another tier.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>
+    requires
+        store.wf(),
+        bucket.ok(store, node, model),
+        model.size() == 0,
+        bucket.head_of().tier is Array,
+    ensures
+        r == picked(bucket.edges_in(store, model), target).len(),
+))]
+pub(super) fn count_array<M: Memory>(bucket: &Bucket, store: &Store<M>, target: u32) -> usize {
+    let Tier::Array { count, at, ids, .. } = bucket.head.tier else {
+        return 0;
+    };
+    let run = ((at, ids), u32::from(count));
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost es = bucket_edges(store, *bucket, model);
+        bucket.lemma_model(store, node, model);
+        let ghost head = bucket.head_of();
+        lemma_arrays(store, head, 0, count as int);
+        lemma_sorted_run(store, arrays_of(head, 0), count as int, 0, ids);
+        assert(es == run_edges(store, arrays_of(head, 0), count as int, 0, ids));
+        lemma_array_spot(store, node, *bucket, model);
+        assert(run.0.0 == at && run.0.1 == ids && run.1 == count);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(es));
+    count_run(store, run, target)
+}
+
 /// How many of the edges, without values, of the leaf of `entry` go to `target`: its sorted
 /// part searched, its tail read into the buffer after the directory's entries.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -155,24 +229,9 @@ fn count_leaf<M: Memory>(
     proof! {
         assert(sorted.0.0 == entry.leaf && sorted.0.1 == z && sorted.1 == entry.sorted);
     }
-    let (low, high) = run_bounds(store, sorted, target);
     #[cfg(verus_keep_ghost)]
-    proof! {
-        let ghost head = es.take(s);
-        assert forall|k: int| 0 <= k < head.len()
-            implies ((#[trigger] head[k]).0 == target <==> low <= k < high) by {
-            assert(head[k].0 == nth_of(store, entry.leaf as int, k, z));
-            if k < low {
-                assert(nth_of(store, entry.leaf as int, k, z) < target);
-            } else if k < high {
-                assert(nth_of(store, entry.leaf as int, k, z) == target);
-            } else {
-                assert(nth_of(store, entry.leaf as int, k, z) > target);
-            }
-        }
-        lemma_picked_range(head, target, low as int, high as int, s);
-        assert(head.take(s) =~= head);
-    }
+    proof_with!(Ghost(es.take(s)));
+    let below = count_run(store, sorted, target);
     let tail = index(entry.tail);
     let at = entry.at(entry.sorted);
     #[cfg(verus_keep_ghost)]
@@ -228,7 +287,7 @@ fn count_leaf<M: Memory>(
         lemma_picked_len(part, target);
         lemma_picked_add(head, part, target);
     }
-    index(high - low) + found
+    below + found
 }
 
 /// How many of the edges, without values, of a hub go to `target`: the leaves whose edges
