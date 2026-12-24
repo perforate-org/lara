@@ -1,10 +1,9 @@
 //! Removing edges one after another from the end of a node's bucket: each end's bucket kept with
-//! the spot before the one removed, the next edge's likely place, so neither is looked up again.
+//! the spot before the one removed. In the node's own bucket that is where the next edge is; at
+//! the other end it is where one to the node is likely to be, tried before looking it up.
 
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
-#[cfg(verus_keep_ghost)]
-use crate::bucket::has_target;
 use crate::bucket::{Bucket, Removed, Spot, Want};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Label;
@@ -26,7 +25,7 @@ use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// Node `v`'s bucket of the key being removed and a spot to try first in it.
+/// Node `v`'s bucket of the key being removed and the spot of the next edge to remove in it.
 pub(in crate::graph) type Near = Option<(Bucket, Spot)>;
 
 /// The bucket at the other end of the last edge removed, of that node, and a spot to try first.
@@ -49,6 +48,15 @@ pub(in crate::graph) open spec fn near_in<M: Memory>(store: &Store<M>, labels: &
 /// `at`, if any, is its node's bucket of `key` and a spot in it.
 pub(in crate::graph) open spec fn far_in<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, key: Key, at: Far) -> bool {
     at matches Some(p) ==> near_in(store, labels, heads, p.0.number() as int, key, Some((p.1, p.2)))
+}
+
+/// The targets of the edges of values `w` wide in the run of the spot at `at`, up to the one
+/// there: none without a spot.
+pub(in crate::graph) open spec fn near_run<M: Memory>(store: &Store<M>, at: Near, w: Width) -> Seq<u32> {
+    match at {
+        Some(p) => p.0.run_to(store, p.1, w),
+        None => Seq::empty(),
+    }
 }
 
 /// The key of the same label as `key`, the other way.
@@ -193,45 +201,12 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// Node `ends.0`'s bucket of key `ends.1` holds an edge to `ends.2`.
-    #[verifier::opaque]
-    pub(in crate::graph) open spec fn finds(&self, ends: (NodeId, Key, u32)) -> bool {
-        let (n, key) = (ends.0.number() as int, ends.1);
-        &&& has_key(self.heads@, n, key)
-        &&& has_target(bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key))
-            .edges_in(&self.store, self.labels.width_of(key.label_of())), ends.2)
-    }
-
     /// Node `t`'s bucket of `key` holds an edge, of values `w` wide, that `want` admits to `to`.
     #[verifier::opaque]
     pub(in crate::graph) open spec fn holds_edge(&self, t: int, key: Key, want: Want<'_>, to: u32, w: Width) -> bool {
         let b = bucket_at(&self.store, self.heads@, t, key_at(self.heads@, t, key));
         &&& has_key(self.heads@, t, key)
         &&& exists|k: int| 0 <= k < b.edges_in(&self.store, w).len() && want.admits(#[trigger] b.edges_in(&self.store, w)[k], to)
-    }
-
-    /// A bucket that `locate` found no edge to `ends.2` in holds none.
-    proof fn lemma_none_listed(&self, ends: (NodeId, Key, u32))
-        requires
-            has_key(self.heads@, ends.0.number() as int, ends.1) ==> {
-                let b = bucket_at(&self.store, self.heads@, ends.0.number() as int, key_at(self.heads@, ends.0.number() as int, ends.1));
-                let w = self.labels.width_of(ends.1.label_of());
-                forall|k: int| 0 <= k < b.edges_in(&self.store, w).len()
-                    ==> !Want::Target.admits(#[trigger] b.edges_in(&self.store, w)[k], ends.2)
-            },
-        ensures
-            !self.finds(ends),
-    {
-        reveal(Graph::finds);
-        let (n, key, t) = (ends.0.number() as int, ends.1, ends.2);
-        if has_key(self.heads@, n, key) {
-            let es = bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key))
-                .edges_in(&self.store, self.labels.width_of(key.label_of()));
-            if has_target(es, t) {
-                let k = choose|k: int| 0 <= k < es.len() && #[trigger] es[k].0 == t;
-                assert(Want::Target.admits(es[k], t));
-            }
-        }
     }
 
     /// An edge `e` of the far half at node `t` lies in its bucket of `key`, where `want` finds it.
@@ -330,38 +305,41 @@ fn flip_key(key: Key) -> Key {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
-    /// Removes an edge of key `ends.1` at `ends.0` with `ends.2` at the other end, if there is
-    /// one, trying the spots of `spots` first, returning whether there was one and the spots to
-    /// try for the next. The bucket at the other end may move to a smaller place unless a spot
-    /// in it is kept to try first.
+    /// Removes the edge of key `ends.1` at `ends.0` at the spot of `at.0`, whose other end is
+    /// `ends.2`, trying the spot of `at.1` first at that end, and returns the spots for the next:
+    /// at `ends.0` that of the edge before, if the run has one. The bucket at the other end may
+    /// move to a smaller place unless a spot in it is kept to try first.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
-            near_in(&old(self).store, &old(self).labels, old(self).heads@, ends.0.number() as int, ends.1, spots.0),
-            far_in(&old(self).store, &old(self).labels, old(self).heads@, flipped(ends.1), spots.1),
+            near_in(&old(self).store, &old(self).labels, old(self).heads@, ends.0.number() as int, ends.1, Some(at.0)),
+            at.0.0.edge_in(&old(self).store, at.0.1, old(self).labels.width_of(ends.1.label_of())).0 == ends.2.number(),
+            far_in(&old(self).store, &old(self).labels, old(self).heads@, flipped(ends.1), at.1),
         ensures
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
             final(self).columns == old(self).columns,
             final(self).inv(),
             final(self).drained(old(self), ends.0),
-            !r.0 ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
-            r.0 ==> final(self).held_halves() < old(self).held_halves(),
-            old(self).finds((ends.0, ends.1, ends.2.number())) ==> r.0,
+            final(self).held_halves() < old(self).held_halves(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
-            near_in(&final(self).store, &final(self).labels, final(self).heads@, ends.0.number() as int, ends.1, r.1.0),
-            far_in(&final(self).store, &final(self).labels, final(self).heads@, flipped(ends.1), r.1.1),
+            near_in(&final(self).store, &final(self).labels, final(self).heads@, ends.0.number() as int, ends.1, r.0),
+            near_run(&final(self).store, r.0, old(self).labels.width_of(ends.1.label_of()))
+                == near_run(&old(self).store, Some(at.0), old(self).labels.width_of(ends.1.label_of())).drop_last(),
+            final(self).labels == old(self).labels,
+            far_in(&final(self).store, &final(self).labels, final(self).heads@, flipped(ends.1), r.1),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verifier::rlimit(60))]
     pub(in crate::graph) fn unlink(
         &mut self,
         ends: (NodeId, Key, NodeId),
-        spots: (Near, Far),
-    ) -> (bool, (Near, Far)) {
+        at: ((Bucket, Spot), Far),
+    ) -> (Near, Far) {
         let (v, key, u) = ends;
+        let ((near, spot), tried) = at;
         let far_key = flip_key(key);
         let width = self.labels.width(key.label());
         let remove = Change::Remove(width);
@@ -373,17 +351,11 @@ impl<M: Memory> Graph<M> {
             Key::lemma_of(key.label_of(), flip(key.direction_of()));
             Key::lemma_of(key.label_of(), key.direction_of());
             NodeId::lemma_numbered(u, v);
+            near.lemma_run_to(&self.store, spot, w);
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(w));
-        let Some((near, spot)) = self.locate((v, key), spots.0, (u.id(), Want::Target)) else {
-            #[cfg(verus_keep_ghost)]
-            proof! { self.lemma_none_listed((v, key, u.number())); }
-            return (false, (None, spots.1));
-        };
         let mut room = [0; MAX_LEN];
         let Some(was) = room.get_mut(..width.len()) else {
-            return (false, (None, spots.1));
+            return (None, None);
         };
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -393,7 +365,7 @@ impl<M: Memory> Graph<M> {
         proof_with!(Ghost(n), Ghost(w));
         near.read(&self.store, spot, was);
         let was: &[u8] = was;
-        let kept = kept_for(spots.1, u);
+        let kept = kept_for(tried, u);
         let want = Want::carrying(was);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -417,7 +389,7 @@ impl<M: Memory> Graph<M> {
                 self.lemma_cut(old(self), &self.store, x, v, Direction::Undirected);
             }
             self.count_off(remove.gone(Direction::Undirected, (v, u)));
-            return (true, (ahead(near, spot), None));
+            return (ahead(near, spot), None);
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -435,7 +407,7 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(w));
         let Some((far, far_spot)) = self.locate((u, far_key), kept, (v.id(), want)) else {
-            return (true, (None, None));
+            return (ahead(near, spot), None);
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -460,7 +432,7 @@ impl<M: Memory> Graph<M> {
             proof_with!(Ghost((v, near_next)));
             self.settle_far((u, key), (far, far_spot));
         }
-        (true, (near_next, far_next))
+        (near_next, far_next)
     }
 
     /// Moves `bucket.0`, node `far.0`'s of the key the other way from `far.1`, to a smaller
@@ -485,7 +457,10 @@ impl<M: Memory> Graph<M> {
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
+            final(self).labels == old(self).labels,
             near_in(&final(self).store, &final(self).labels, final(self).heads@, near.0.number() as int, far.1, near.1),
+            near_run(&final(self).store, near.1, old(self).labels.width_of(far.1.label_of()))
+                == near_run(&old(self).store, near.1, old(self).labels.width_of(far.1.label_of())),
     ))]
     pub(in crate::graph) fn settle_far(&mut self, far: (NodeId, Key), bucket: (Bucket, Spot)) {
         let key = far.1;

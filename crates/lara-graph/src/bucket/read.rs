@@ -24,9 +24,10 @@ use super::hub::lemma_tail_named;
 #[cfg(verus_keep_ghost)]
 use super::hub::{
     count_of, directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_edges_of,
-    hub_fences, hub_held, hub_leaves, hub_ok, hub_targets, leaf_arrays, leaf_edges, leaf_ok,
-    lemma_directory, lemma_flat, lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays,
-    lemma_leaf_word, lemma_root, lemma_tables, lemma_upper, level_of, root_base, roots, tables,
+    hub_fences, hub_held, hub_leaves, hub_ok, hub_targets, leads_to, leaf_arrays, leaf_edges,
+    leaf_ok, lemma_directory, lemma_flat, lemma_flat_prefix, lemma_flat_push, lemma_leads_in,
+    lemma_leaf, lemma_leaf_arrays, lemma_leaf_word, lemma_root, lemma_tables, lemma_upper,
+    level_of, root_base, roots, tables,
 };
 use super::merge;
 #[cfg(verus_keep_ghost)]

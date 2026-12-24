@@ -3,7 +3,7 @@
 
 use super::unlink::{Far, Near};
 #[cfg(verus_keep_ghost)]
-use super::unlink::{far_in, flipped, near_in};
+use super::unlink::{far_in, flipped, near_in, near_run};
 use crate::bucket::{Bucket, Spot, read};
 use crate::edge::Key;
 use crate::edge::{Direction, Label, NodeId};
@@ -256,8 +256,9 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// [`Error::UnknownNode`] when `v` is not a node, [`Error::NotDeleting`] unless
-    /// [`Self::begin_delete`] started deleting it. [`Error::Corrupt`] when an edge the node lists
-    /// is not there, which only bytes the graph did not write (opened on trust) can bring about.
+    /// [`Self::begin_delete`] started deleting it. [`Error::Corrupt`] when a bucket that counts
+    /// edges lists none, which only bytes the graph did not write (opened on trust) can bring
+    /// about.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -305,7 +306,7 @@ impl<M: Memory> Graph<M> {
     ///
     /// # Errors
     ///
-    /// [`Error::Corrupt`] when an edge the node lists is not there, which only bytes the graph
+    /// [`Error::Corrupt`] when a bucket that counts edges lists none, which only bytes the graph
     /// did not write (opened on trust) can bring about.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
@@ -387,7 +388,7 @@ impl<M: Memory> Graph<M> {
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(width));
-            read::first::first_targets(&bucket, &self.store, &mut buffer, &mut others);
+            let last = read::first::first_targets(&bucket, &self.store, &mut buffer, &mut others);
             self.buffer.put(buffer);
             let key = bucket.key();
             #[cfg(verus_keep_ghost)]
@@ -399,24 +400,27 @@ impl<M: Memory> Graph<M> {
                 assert(key_at(self.heads@, n, key) == j);
                 assert(width == self.labels.width_of(key.label_of()));
                 assert(bucket == bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key)));
-                reveal(Graph::finds);
-                assert(self.finds((v, Key::of(key.label_of(), key.direction_of()), others@.last())));
+                assert(key == Key::of(key.label_of(), key.direction_of()));
+                if let Some(s) = last {
+                    bucket.lemma_run_to(&self.store, s, width);
+                    assert(others@ =~= near_run(&self.store, Some((bucket, s)), width));
+                }
             }
             // A bucket that counts edges yet lists no targets is damaged: nothing would be removed
             // and the step would ask again for ever.
-            let removed = if others.is_empty() {
-                None
-            } else {
-                self.remove_listed(v, (key.label(), key.direction()), &others, left)
-            };
-            let Some(still) = removed else {
+            let Some(spot) = last else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_keeps_columns(old(self));
                 }
                 return Err(Error::Corrupt);
             };
-            left = still;
+            left = self.remove_listed(
+                v,
+                (key.label(), key.direction()),
+                (&others, (bucket, spot)),
+                left,
+            );
             if !bucket.in_head() {
                 self.settle(v, key, 0);
             }
@@ -427,18 +431,19 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// Removes the edges of label `key.0` between `v` and each node of `others` in turn, in
-    /// direction `key.1` from `v`, while the budget `left` lasts, returning what is left of it:
-    /// none when the first edge listed is not there, which only bytes the graph did not write
-    /// (opened on trust) can bring about.
+    /// Removes the edges of label `key.0` between `v` and each node of `run.0`, in direction
+    /// `key.1` from `v`, while the budget `left` lasts, returning what is left of it. The nodes
+    /// are the other ends of a run of edges in `v`'s bucket, the last of them at the spot of
+    /// `run.1`: removed from the last on, each leaves those before it where they were, so none is
+    /// looked up or read again there.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
             v.number() < old(self).nodes(),
             old(self).state(v) == NodeState::Deleting,
-            others@.len() > 0,
+            near_in(&old(self).store, &old(self).labels, old(self).heads@, v.number() as int, Key::of(key.0, key.1), Some(run.1)),
+            near_run(&old(self).store, Some(run.1), old(self).labels.width_of(key.0)) == run.0@,
             left > 0,
-            old(self).finds((v, Key::of(key.0, key.1), others@.last())),
         ensures
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
@@ -449,22 +454,27 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).drained(old(self), v),
             final(self).state(v) == NodeState::Deleting,
-            r matches Some(r) && r < left && final(self).held_halves() + (left - r) <= old(self).held_halves(),
+            r < left,
+            final(self).held_halves() + (left - r) <= old(self).held_halves(),
     ))]
     fn remove_listed(
         &mut self,
         v: NodeId,
         key: (Label, Direction),
-        others: &Neighbors,
+        run: (&Neighbors, (Bucket, Spot)),
         left: u32,
-    ) -> Option<u32> {
+    ) -> u32 {
         let key = Key::new(key.0, key.1);
+        let others = run.0;
         let mut left = left;
         let mut k = 0;
-        let mut spots: (Near, Far) = (None, None);
+        let mut spots: (Near, Far) = (Some(run.1), None);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost left0 = left;
+            let ghost w = self.labels.width_of(key.label_of());
+            run.1.0.lemma_run_to(&self.store, run.1.1, w);
+            assert(others@.take(others@.len() as int) =~= others@);
             self.lemma_drained_refl(v);
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -488,7 +498,8 @@ impl<M: Memory> Graph<M> {
             self.postings == old(self).postings,
             self.columns == old(self).columns,
             self.held_halves() + (left0 - left) <= old(self).held_halves(),
-            k == 0 ==> spots.1 is None && self.finds((v, key, others@.last())),
+            w == self.labels.width_of(key.label_of()),
+            near_run(&self.store, spots.0, w) == others@.take(others@.len() - k),
         invariant_except_break
             left > 0,
         ensures
@@ -497,7 +508,11 @@ impl<M: Memory> Graph<M> {
         decreases others@.len() - k,
         ))]
         while k < others.len() {
-            let Some(other) = others.get(others.len() - 1 - k) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(near_run(&self.store, spots.0, w).len() == others@.len() - k);
+            }
+            let (Some(other), Some(near)) = (others.get(others.len() - 1 - k), spots.0) else {
                 break;
             };
             #[cfg(verus_keep_ghost)]
@@ -514,22 +529,18 @@ impl<M: Memory> Graph<M> {
                 self.settle_far((far, key), (bucket, spot));
                 spots.1 = None;
             }
-            let unlinked = self.unlink((v, key, other), spots);
-            if k == 0 && !unlinked.0 {
-                // A step that removed nothing would leave the same edge first for the next, on
-                // and on.
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(false);
-                }
-                return None;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                near.0.lemma_run_to(&self.store, near.1, w);
+                assert(others@.take(others@.len() - k).last() == other.number());
+                assert(others@.take(others@.len() - k).drop_last() =~= others@.take(others@.len() - (k + 1)));
             }
-            spots = unlinked.1;
+            spots = self.unlink((v, key, other), (near, spots.1));
             #[cfg(verus_keep_ghost)]
             proof! {
                 self.lemma_drained_then(&before, old(self), v);
             }
-            left = left_after(left, &unlinked);
+            left -= 1;
             k += 1;
             if left == 0 {
                 break;
@@ -544,7 +555,7 @@ impl<M: Memory> Graph<M> {
             proof_with!(Ghost((v, spots.0)));
             self.settle_far((far, key), (bucket, spot));
         }
-        Some(left)
+        left
     }
 
     /// Marks `v`, in state `from`, as in `state`; deleted only once no edge has it at an end.
@@ -759,19 +770,6 @@ impl<M: Memory> Graph<M> {
             NodeState::Live | NodeState::Deleted => Err(Error::NotDeleting),
         }
     }
-}
-
-/// What is `left` of a budget once an unlink ran: only an edge it removed spends the budget, so
-/// what the budget buys is what goes.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        left > 0,
-    ensures
-        r == if unlinked.0 { left - 1 } else { left as int },
-))]
-fn left_after(left: u32, unlinked: &(bool, (Near, Far))) -> u32 {
-    if unlinked.0 { left - 1 } else { left }
 }
 
 /// `budget`, or `fuel` should it be less.

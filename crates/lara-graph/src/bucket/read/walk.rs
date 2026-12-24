@@ -6,6 +6,21 @@ use super::*;
 verus! {
 
 impl Cursor {
+    /// The edges of the last chunk the cursor handed out, once it has.
+    pub(super) open spec fn latest<M: Memory>(self, store: &Store<M>, width: Width) -> Seq<(u32, Seq<u8>)> {
+        match self.bucket.head_of().tier {
+            Tier::Hub { .. } => leaf_edges(store, hub_leaves(store, self.top())[self.pos(store) - 1], width.size() as int),
+            _ => bucket_edges(store, self.bucket, width),
+        }
+    }
+
+    /// The cursor has handed out a chunk, the last of `len` edges.
+    pub(super) open spec fn passed<M: Memory>(self, store: &Store<M>, width: Width, len: int) -> bool {
+        &&& self.leaf >= 1
+        &&& self.bucket.head_of().tier is Hub ==> ENTRY * self.leaves <= TARGETS
+        &&& self.latest(store, width).len() == len
+    }
+
     /// The edges a hub's head counts.
     pub(super) open spec fn hub_count(self) -> int {
         match self.bucket.head_of().tier {
@@ -170,6 +185,41 @@ impl Cursor {
                 =~= buf.subrange(0, ENTRY * self.leaves).subrange(ENTRY * l, ENTRY * l + ENTRY));
         }
         assert(hub_leaves(store, self.top())[flat_at(ts, self.at(store)) + l] == entry_in(store, d, l));
+    }
+
+    /// The leaf a cursor through a hub handed out last is the hub's before its position, listed
+    /// in the cursor's directory, whose entries the buffer holds, just before the next.
+    pub(super) proof fn lemma_latest<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+        requires
+            self.wf(store, node, width, buf),
+            self.bucket.head_of().tier is Hub,
+            self.leaf >= 1,
+            ENTRY * self.leaves <= TARGETS,
+        ensures
+            0 < self.pos(store) <= hub_leaves(store, self.top()).len(),
+            0 <= ENTRY * (self.leaf - 1),
+            ENTRY * (self.leaf - 1) + ENTRY <= TARGETS,
+            entry_of(window(buf, ENTRY * (self.leaf - 1), ENTRY as int)) == hub_leaves(store, self.top())[self.pos(store) - 1],
+            entry_in(store, self.directory as int, self.leaf - 1) == hub_leaves(store, self.top())[self.pos(store) - 1],
+            leaf_ok(store, hub_leaves(store, self.top())[self.pos(store) - 1], width.size() as int),
+            leads_to(store, self.top(), self.directory, (self.leaf - 1) as u32),
+    {
+        self.lemma_hub(store, node, width, buf);
+        let (top, w) = (self.top(), width.size() as int);
+        let ts = tables(store, top);
+        let d = self.directory as int;
+        let l = self.leaf - 1;
+        lemma_directory(store, top, self.hub_count(), w, self.at(store));
+        lemma_flat(ts, self.at(store), l);
+        assert(directory_ok(store, d));
+        assert(ENTRY * l + ENTRY <= ENTRY * self.leaves);
+        assert(window(buf, ENTRY * l, ENTRY as int)
+            =~= bytes_of(store.owned(), entry_spec(d, l) as nat, ENTRY as nat)) by {
+            assert(window(buf, ENTRY * l, ENTRY as int)
+                =~= buf.subrange(0, ENTRY * self.leaves).subrange(ENTRY * l, ENTRY * l + ENTRY));
+        }
+        assert(hub_leaves(store, top)[flat_at(ts, self.at(store)) + l] == entry_in(store, d, l));
+        lemma_leads_in(store, top as u64, (self.hub_count(), w), (self.upper as int, self.root as int), self.directory, l as u32);
     }
 
     /// A cursor through a hub past its directory's last leaf but not the hub's has a next

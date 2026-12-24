@@ -384,6 +384,24 @@ pub(in crate::bucket) proof fn lemma_sorted_remove(edges: Seq<(u32, Seq<u8>)>, i
     }
 }
 
+impl Spot {
+    /// How many edges of its run come before the spot's.
+    pub(crate) open spec fn rank(self) -> int {
+        match self {
+            Spot::Index(i) => i as int,
+            Spot::Leaf { index, .. } => index as int,
+        }
+    }
+
+    /// The spot of edge `k` of the same run.
+    pub(crate) open spec fn nth(self, k: int) -> Spot {
+        match self {
+            Spot::Index(_) => Spot::Index(k as u32),
+            Spot::Leaf { directory, entry, leaf, .. } => Spot::Leaf { directory, entry, leaf, index: k as u32 },
+        }
+    }
+}
+
 impl Bucket {
     /// The bucket is right, at node `node` with values of `width` ([`bucket_ok`]).
     pub(crate) closed spec fn ok<M: Memory>(self, store: &Store<M>, node: int, width: Width) -> bool {
@@ -725,6 +743,44 @@ impl Bucket {
     /// The edge at `spot` ([`spot_of`]).
     pub(crate) closed spec fn edge_in<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width) -> (u32, Seq<u8>) {
         spot_of(store, self, spot, width)
+    }
+
+    /// The targets of the edges of the run of `spot` up to the one there, in order.
+    pub(crate) closed spec fn run_to<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width) -> Seq<u32> {
+        Seq::new((spot.rank() + 1) as nat, |k: int| spot_of(store, self, spot.nth(k), width).0)
+    }
+
+    /// What [`Self::run_to`] is.
+    pub(in crate::bucket) proof fn lemma_run_is<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width)
+        ensures
+            self.run_to(store, spot, width) == Seq::new((spot.rank() + 1) as nat, |k: int| spot_of(store, self, spot.nth(k), width).0),
+    {
+    }
+
+    /// The run up to a spot ends with the edge there.
+    pub(crate) proof fn lemma_run_to<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width)
+        ensures
+            self.run_to(store, spot, width).len() == spot.rank() + 1,
+            self.run_to(store, spot, width).last() == self.edge_in(store, spot, width).0,
+            spot.earlier_of() is None <==> spot.rank() == 0,
+    {
+        assert(spot.nth(spot.rank()) == spot);
+    }
+
+    /// Where every spot of the bucket keeps its edge, so does the run up to one.
+    pub(crate) proof fn lemma_run_kept<M: Memory>(self, after: &Store<M>, before: &Store<M>, spot: Spot, width: Width)
+        requires
+            self.spot_in(before, spot, width),
+            forall|s: Spot| #[trigger] self.spot_in(before, s, width) ==> self.edge_in(after, s, width) == self.edge_in(before, s, width),
+        ensures
+            self.run_to(after, spot, width) == self.run_to(before, spot, width),
+    {
+        assert forall|k: int| 0 <= k <= spot.rank() implies
+            #[trigger] self.run_to(after, spot, width)[k] == self.run_to(before, spot, width)[k] by {
+            assert(self.spot_in(before, spot.nth(k), width));
+            assert(self.edge_in(after, spot.nth(k), width) == self.edge_in(before, spot.nth(k), width));
+        }
+        assert(self.run_to(after, spot, width) =~= self.run_to(before, spot, width));
     }
 
     /// The head is written at its place in `store` ([`stored`]).
