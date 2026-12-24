@@ -54,6 +54,7 @@ pub(super) mod lone;
 mod lower;
 #[cfg(verus_keep_ghost)]
 mod model;
+mod refill;
 #[cfg(verus_keep_ghost)]
 mod regroup;
 mod rise;
@@ -1450,7 +1451,8 @@ fn append_tail<M: Memory>(
 
 /// Removes edge `at.2` of the leaf listed as entry `at.1` of the directory at `at.0` (whose
 /// entry is `entry`), then rewrites the entry: a tail edge, or the last sorted one before a tail,
-/// is replaced by the tail's last, any other sorted one closes the gap.
+/// is replaced by the tail's last, any other sorted one closes the gap, or an edge of the tail
+/// fills it ([`refill`]).
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(path): Ghost<Path>
     requires
@@ -1475,7 +1477,8 @@ fn append_tail<M: Memory>(
         hub_pages(final(store), top) == hub_pages(old(store), top),
         path_ok(final(store), top, path),
         *final(entry) == entry_in(final(store), at.0 as int, at.1 as int),
-        *final(entry) == removed_entry(*old(entry), at.2 as int),
+        final(entry).leaf == old(entry).leaf,
+        final(entry).sorted + final(entry).tail == old(entry).sorted + old(entry).tail - 1,
 ))]
 fn remove_in_leaf<M: Memory>(
     store: &mut Store<M>,
@@ -1503,9 +1506,12 @@ fn remove_in_leaf<M: Memory>(
         assert(store.owns(leaf as int, 4 * n));
         assert(w > 0 ==> store.owns(arrays.1 as int, w * n));
     }
+    if refill::refills(store, entry, index) {
+        refill::refill(store, scratch, entry, index, width);
+        entry.tail -= 1;
     // The last sorted edge before a tail takes the tail's last in its place, which joins the
     // tail, rather than the tail moving down.
-    if index < entry.sorted && !(index + 1 == entry.sorted && entry.tail > 0) {
+    } else if index < entry.sorted && !(index + 1 == entry.sorted && entry.tail > 0) {
         remove_at(
             store,
             scratch,
@@ -1513,6 +1519,10 @@ fn remove_in_leaf<M: Memory>(
             (entry.len(), index),
             width,
         );
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_closed(store, &before, e0, index as int, w);
+        }
         entry.sorted -= 1;
     } else {
         let last = entry.len() - 1;
@@ -1548,6 +1558,10 @@ fn remove_in_leaf<M: Memory>(
                 lemma_swap_last(store, &before, arrays, (n as int, index as int), w);
             }
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_closed(store, &before, e0, index as int, w);
+        }
         if index < entry.sorted {
             entry.sorted -= 1;
         } else {
@@ -1561,12 +1575,11 @@ fn remove_in_leaf<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_entry_in_fits(&before, directory as int, i as int);
-        assert(*entry == removed_entry(e0, index as int));
     }
     entry.write(store, directory, i);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_leaf_removed(store, &mid, &before, (top, count, w), (path, index as int));
+        lemma_leaf_removed(store, &mid, &before, (top, count, w), (path, index as int), *entry);
     }
 }
 
