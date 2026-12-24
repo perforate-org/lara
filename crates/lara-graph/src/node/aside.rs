@@ -529,20 +529,62 @@ pub(crate) fn put_bit<M: Memory>(store: &mut Store<M>, at: u64, x: u64, bit: Bit
     proof_with!(Tracked(&*span));
     store.read_aside(at + x / 8, &mut one);
     let [b] = one;
-    let made = [marked(b, x, bit)];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(b == span.bytes()[(x / 8) as int]);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(span));
+    put_bit_in(store, at, x, b, bit);
+}
+
+/// Makes bit `x` of the bitmap at `at` as `bit` says, whose byte is `b`, and returns that
+/// byte. A byte that stays as it is is not written.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&mut Span>
+    requires
+        old(store).wf(),
+        old(span).id() == old(store).id(),
+        old(span).start() == at,
+        at < 0x10_0000_0000_0000,
+        x / 8 < old(span).bytes().len(),
+        b == old(span).bytes()[(x / 8) as int],
+    ensures
+        r == final(span).bytes()[(x / 8) as int],
+        aside_written(final(store), old(store)),
+        final(span).id() == old(span).id(),
+        final(span).start() == at,
+        final(span).bytes().len() == old(span).bytes().len(),
+        forall|y: int| 0 <= y < 8 * old(span).bytes().len() ==> #[trigger] bit_in(final(span).bytes(), y)
+            == if y == x { bit is Set } else { bit_in(old(span).bytes(), y) },
+        final(span).bytes() == old(span).bytes().update((x / 8) as int, final(span).bytes()[(x / 8) as int]),
+))]
+pub(crate) fn put_bit_in<M: Memory>(store: &mut Store<M>, at: u64, x: u64, b: u8, bit: Bit) -> u8 {
+    let made = marked(b, x, bit);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost was = span.bytes();
-        assert(b == was[(x / 8) as int]);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_marked(was, x as int, bit);
+        assert(was.update((x / 8) as int, b) =~= was);
+    }
+    if made == b {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(was.update((x / 8) as int, made) =~= was);
+        }
+        return b;
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Tracked(&mut *span));
-    store.write_aside(at + x / 8, &made);
+    store.write_aside(at + x / 8, &[made]);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(written(was, (x / 8) as int, made@) =~= was.update((x / 8) as int, made@[0]));
-        lemma_marked(was, x as int, bit);
+        assert(span.bytes() =~= was.update((x / 8) as int, made));
     }
+    made
 }
 
 /// A page taken aside and zeroed.

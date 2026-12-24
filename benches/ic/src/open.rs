@@ -39,3 +39,12 @@ fn open_width_low_label_1024() -> BenchResult {
 fn open_width_high_label_1024() -> BenchResult {
     open_with_widths(&[EdgeLabel::new(2), EdgeLabel::new(60_000)])
 }
+
+/// 262,144 nodes: opening reads the list of their pages, which the graph keeps in the heap.
+#[bench(raw)]
+fn open_262144() -> BenchResult {
+    let mut g: Bench = graph();
+    nodes(&mut g, 262_144);
+    let memory = g.into_memory();
+    bench_fn(|| black_box(Graph::open(memory).unwrap_or_else(|e| panic!("open: {e}"))))
+}

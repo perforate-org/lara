@@ -83,6 +83,22 @@ fn column_overwrite_4096() -> BenchResult {
     })
 }
 
+/// 4096 values taken away one at a time, in a scattered order.
+#[bench(raw)]
+fn column_clear_4096() -> BenchResult {
+    let (mut g, ids) = filled(4096);
+    let order = scattered(&ids);
+    bench_fn(|| {
+        for &v in &order {
+            black_box(
+                LowLevelMut::new(&mut g)
+                    .clear_node_value(v, COLUMN)
+                    .unwrap_or_else(|e| panic!("clear: {e}")),
+            );
+        }
+    })
+}
+
 /// 4096 values read one at a time, in a scattered order.
 #[bench(raw)]
 fn column_read_4096() -> BenchResult {

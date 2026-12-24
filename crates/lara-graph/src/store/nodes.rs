@@ -24,9 +24,11 @@ use super::header::{Header, PAGE, field};
 #[cfg(verus_keep_ghost)]
 use super::pages::{MAX_PAGES, PAGE_LEN};
 use super::pages::{PageId, Pages};
+use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::store::le::{lemma_u32, u32_bytes, u32_of};
+use crate::store::le::{lemma_u32, u32_bytes, u32_of, window};
 use crate::store::memory::Memory;
+use alloc::vec;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -1846,7 +1848,8 @@ impl Nodes {
         roots
     }
 
-    /// The first `count` pages that the pages `parents` list, `fanout` to a page.
+    /// The first `count` pages that the pages `parents` list, `fanout` to a page, each of them read
+    /// at once.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(spans): Tracked<&Map<int, Span>>, Ghost(header): Ghost<Header>, Ghost(list): Ghost<Seq<PageId>>
         requires
             bytes.serves(header.id()),
@@ -1871,9 +1874,12 @@ impl Nodes {
         fanout: u64,
         count: u64,
     ) -> Vec<PageId> {
-        let mut out: Vec<PageId> = Vec::new();
+        let mut out: Vec<PageId> = Vec::with_capacity(count as usize);
+        let most = if count < fanout { count } else { fanout };
+        let mut room = vec![0; (4 * most) as usize];
+        let mut t: u64 = 0;
         let mut j: u64 = 0;
-        // Bound: nodes: the table or node pages, fewer than the pages made, as `open` checks.
+        // Bound: nodes: the pages of the parents, fewer than the pages made, as `open` checks.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 bytes.serves(header.id()),
@@ -1882,33 +1888,67 @@ impl Nodes {
                 fanout == FANOUT || fanout == ROOT_FANOUT,
                 count == list.len(),
                 count <= parents@.len() * fanout,
+                most <= fanout && most <= count && (most == count || most == fanout),
+                room@.len() == 4 * most,
                 j <= count,
+                j == t * fanout || j == count,
                 out@.len() == j,
                 forall|i: int| 0 <= i < j ==> #[trigger] out@[i].id() == list[i].id(),
             decreases count - j,
         ))]
         while j < count {
-            let t = j / fanout;
-            let k = j % fanout;
+            let left = if count - j < most { count - j } else { most };
             #[cfg(verus_keep_ghost)]
             proof! {
-                vstd::arithmetic::div_mod::lemma_fundamental_div_mod(j as int, fanout as int);
-                assert(t < parents@.len() && t * fanout + k == j) by (nonlinear_arith)
-                    requires j == fanout * t + k, 0 <= k, j < count, count <= parents@.len() * fanout, fanout > 0;
+                assert(t < parents@.len()) by (nonlinear_arith)
+                    requires j == t * fanout, j < count, count <= parents@.len() * fanout, fanout > 0;
                 assert(spans.contains_key(t as int));
             }
             let parent = parents[t as usize];
+            let (page, _) = room.split_at_mut((4 * left) as usize);
             #[cfg(verus_keep_ghost)]
             proof_with!(Tracked(spans.tracked_borrow(t as int)));
-            let page = bytes.read_u32(parent.offset() + 4 * k);
+            bytes.read(parent.offset(), page);
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost span = spans[t as int];
+                let ghost start = j;
+                assert(page@ == span.at(parent.id() * PAGE, 4 * left as int));
+            }
+            let mut k: u64 = 0;
+            // Bound: constant: the entries of one page.
+            #[cfg_attr(verus_keep_ghost, verus_spec(
+                invariant
+                    k <= left <= fanout,
+                    fanout == FANOUT || fanout == ROOT_FANOUT,
+                    page@.len() == 4 * left,
+                    page@ == span.bytes().subrange(0, 4 * left),
+                    span.bytes().len() == PAGE,
+                    span == spans[t as int],
+                    lists(*spans, fanout as int, list),
+                    start == t * fanout,
+                    start + left <= count,
+                    count == list.len(),
+                    out@.len() == start + k,
+                    forall|i: int| 0 <= i < start + k ==> #[trigger] out@[i].id() == list[i].id(),
+                decreases left - k,
+            ))]
+            while k < left {
+                let id = le::u32_at(page, (4 * k) as usize);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(window(page@, 4 * k as int, 4) =~= span.bytes().subrange(4 * k as int, 4 * k + 4));
+                    assert(entry(span, k as int) == list[t * fanout + k].id());
+                }
+                out.push(PageId::new(id));
+                k += 1;
+            }
             #[cfg(verus_keep_ghost)]
             proof! {
-                let span = spans[t as int];
-                assert(span.at(parent.id() * PAGE + 4 * k, 4) == span.bytes().subrange(4 * k, 4 * k + 4));
-                assert(entry(span, k as int) == list[t * fanout + k].id());
+                assert(t * fanout + fanout == (t + 1) * fanout) by (nonlinear_arith);
             }
-            out.push(PageId::new(page));
-            j += 1;
+            j += left;
+            t += 1;
         }
         out
     }
