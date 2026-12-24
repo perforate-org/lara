@@ -305,7 +305,7 @@ fn bulk_scattered(bits: u32, per: u32) -> BenchResult {
     let ids = nodes(&mut g, 1 << bits);
     let mut rng = Rng(7);
     let edges: Vec<Edge<'_>> = (0..per << bits)
-        .map(|_| Edge::new(ids[rng.below(ids.len())], ids[rng.below(ids.len())], LABEL))
+        .map(|_| Edge::new(rng.pick(&ids), rng.pick(&ids), LABEL))
         .collect();
     bench_fn(|| {
         LowLevelMut::new(&mut g)
