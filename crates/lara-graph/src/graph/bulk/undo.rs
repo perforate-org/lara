@@ -216,10 +216,7 @@ impl<M: Memory> Graph<M> {
             };
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(key), Ghost((n, key, spot)));
-            let bucket = self.apply(bucket, spot, Change::Remove(width));
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(key), Ghost((n, key, spot)));
-            let left = self.settle_removed(bucket, (Change::Remove(width), spot));
+            let left = self.change_end(bucket, spot, Change::Remove(width));
             if left.is_empty() {
                 self.drop_bare(NodeId::new(h.node), h.key);
             }

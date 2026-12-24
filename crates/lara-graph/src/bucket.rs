@@ -1108,6 +1108,32 @@ impl Bucket {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
+    /// The offset of the node's record, when the bucket is the only one in it and holds one
+    /// edge, in its head: without that edge the record is empty.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(at) ==> self.place_of() == (Place::Record { from: 1, slot: Slot::Full, at })
+                && self.head_of().count_spec() == 1 && self.head_of().is_inline(),
+    ))]
+    #[inline]
+    pub(crate) fn sole(&self) -> Option<u64> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.head.lemma_count_tier();
+        }
+        match (self.place, self.head.tier) {
+            (
+                Place::Record {
+                    from: 1,
+                    slot: Slot::Full,
+                    at,
+                },
+                Tier::Inline { count: 1, .. },
+            ) => Some(at),
+            _ => None,
+        }
+    }
+
     /// How many edges the bucket holds.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures

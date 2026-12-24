@@ -32,6 +32,8 @@ use vstd::prelude::*;
 pub(in crate::graph) enum Left {
     /// No edges: the bucket leaves the record ([`Graph::drop_empty`]).
     Empty,
+    /// No edges, and the bucket left the record with the last of them.
+    Gone,
     /// Edges, and an inline head with room for two more or more: the head takes the room a list
     /// laid anew gives it ([`Graph::refit`]).
     Roomy,
@@ -67,7 +69,7 @@ impl Left {
         }
     }
 
-    /// Whether the removal left no edges.
+    /// Whether the removal left a bucket of no edges in the record.
     #[inline]
     pub(in crate::graph) const fn is_empty(self) -> bool {
         matches!(self, Self::Empty)
@@ -135,7 +137,7 @@ impl<M: Memory> Graph<M> {
         match left {
             Left::Empty => self.drop_empty(node, key),
             Left::Roomy => self.refit(node, key),
-            Left::Held => {}
+            Left::Gone | Left::Held => {}
         }
     }
 

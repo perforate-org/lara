@@ -4,7 +4,7 @@
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{Entry, Path, TAIL_BYTES, leaves_most, values_of};
-use crate::bucket::search::{search, word};
+use crate::bucket::search::search_before;
 use crate::bucket::{Spot, Want, index, run};
 use crate::store::memory::Memory;
 use crate::store::{Store, le};
@@ -179,8 +179,8 @@ fn find_in_leaf<M: Memory>(
         return found;
     }
     // The last edge to the target in the sorted part: removing it moves the fewest after it.
-    let i = search(store, entry.leaf, entry.sorted, target);
-    if i > 0 && word(store, entry.leaf + u64::from(i - 1) * 4) == target {
+    let (i, before) = search_before(store, entry.leaf, entry.sorted, target);
+    if i > 0 && before == target {
         return Some(i - 1);
     }
     #[cfg(verus_keep_ghost)]

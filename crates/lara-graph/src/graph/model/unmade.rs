@@ -13,18 +13,20 @@ pub(in crate::graph) open spec fn skip_at(at: (int, int), drop: (int, int)) -> i
     if at.0 == drop.0 && at.1 >= drop.1 { at.1 + 1 } else { at.1 }
 }
 
-/// A store where node `n` dropped its bucket `p`, which held no edges, its heads now `later`,
-/// holds the graph without that bucket, every other carried as it was, and the same edges.
+/// A store where node `n` dropped its bucket `p`, its heads now `later`, holds the graph without
+/// that bucket and the edges it held, every other carried as it was.
 pub(in crate::graph) proof fn lemma_unmade<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, p: int, later: Seq<Head>)
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
         unmade(after, before, labels, n, heads[n], p),
         unmade_as(after, before, labels, n, heads[n], (p, later)),
-        bucket_at(before, heads, n, p).edges_in(before, width_at(labels, heads, n, p)) == Seq::<(u32, Seq<u8>)>::empty(),
     ensures
         sound(after, labels, heads.update(n, later)),
-        forall|d: Direction| #[trigger] half(after, labels, heads.update(n, later), d) == half(before, labels, heads, d),
+        forall|d: Direction| half(before, labels, heads, d)
+            == #[trigger] half(after, labels, heads.update(n, later), d).add(half_at(before, labels, heads, d, n, p)),
+        bucket_at(before, heads, n, p).edges_in(before, width_at(labels, heads, n, p)) == Seq::<(u32, Seq<u8>)>::empty()
+            ==> forall|d: Direction| #[trigger] half(after, labels, heads.update(n, later), d) == half(before, labels, heads, d),
         marks_kept(after, before),
         labeled(labels, heads) ==> labeled(labels, heads.update(n, later)),
         forall|m: int| 0 <= m < heads.len() && m != n ==> #[trigger] places(after, m) == places(before, m)
@@ -113,9 +115,19 @@ pub(in crate::graph) proof fn lemma_unmade<M: Memory>(after: &Store<M>, before: 
         }
     }
     relisted::lemma_lists_apart(after, before, labels, heads, n);
-    // The edges are as they were.
-    assert forall|d: Direction| #[trigger] half(after, labels, hs, d) == half(before, labels, heads, d) by {
+    // The edges are those the buckets left hold.
+    assert forall|d: Direction| half(before, labels, heads, d)
+        == #[trigger] half(after, labels, hs, d).add(half_at(before, labels, heads, d, n, p)) by {
         lemma_unmade_halves(after, before, labels, heads, n, (p, later), d);
+    }
+    if bucket_at(before, heads, n, p).edges_in(before, width_at(labels, heads, n, p)) == Seq::<(u32, Seq<u8>)>::empty() {
+        assert forall|d: Direction| #[trigger] half(after, labels, hs, d) == half(before, labels, heads, d) by {
+            broadcast use vstd::multiset::group_multiset_axioms;
+            assert(edges_from(n, heads[n][p].spec_key(), Seq::<(u32, Seq<u8>)>::empty()) == Multiset::<Edge>::empty());
+            assert(half_at(before, labels, heads, d, n, p) == Multiset::<Edge>::empty());
+            assert(half(before, labels, heads, d) == half(after, labels, hs, d).add(half_at(before, labels, heads, d, n, p)));
+            assert(half(after, labels, hs, d).add(Multiset::empty()) =~= half(after, labels, hs, d));
+        }
     }
     if labeled(labels, heads) {
         assert forall|m: int, i: int| is_at(hs, m, i) implies #[trigger] labels.used(hs[m][i].spec_key().label_of()) by {
@@ -125,18 +137,17 @@ pub(in crate::graph) proof fn lemma_unmade<M: Memory>(after: &Store<M>, before: 
     }
 }
 
-/// The halves are as they were once a node dropped a bucket that held no edges, every other
-/// carried.
+/// The halves are as they were but for those of the bucket a node dropped, every other carried.
 proof fn lemma_unmade_halves<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, drop: (int, Seq<Head>), d: Direction)
     requires
         0 <= n < heads.len(),
         drop.1.len() + 1 == heads[n].len(),
         0 <= drop.0 < heads[n].len(),
-        bucket_at(before, heads, n, drop.0).edges_in(before, width_at(labels, heads, n, drop.0)) == Seq::<(u32, Seq<u8>)>::empty(),
         forall|m: int, i: int| is_at(heads.update(n, drop.1), m, i)
             ==> #[trigger] carried(after, before, labels, heads.update(n, drop.1), heads, m, skip_at((m, i), (n, drop.0)), i),
     ensures
-        half(after, labels, heads.update(n, drop.1), d) == half(before, labels, heads, d),
+        half(before, labels, heads, d)
+            == half(after, labels, heads.update(n, drop.1), d).add(half_at(before, labels, heads, d, n, drop.0)),
 {
     broadcast use vstd::multiset::group_multiset_axioms;
     let (p, later) = drop;
@@ -156,11 +167,36 @@ proof fn lemma_unmade_halves<M: Memory>(after: &Store<M>, before: &Store<M>, lab
     }
     assert forall|m: int| 0 <= m < heads.len() implies #[trigger] lens2(m) == lens(m) + if m == n { 1int } else { 0 } by {}
     lemma_rows_grow(f, g, (lens, lens2), heads.len() as int, (n, p));
-    let key = heads[n][p].spec_key();
-    assert(edges_from(n, key, Seq::<(u32, Seq<u8>)>::empty()) == Multiset::<Edge>::empty());
-    assert(g(n, p) == Multiset::<Edge>::empty());
-    assert(half(before, labels, heads, d) == half(after, labels, hs, d).add(Multiset::empty()));
-    assert(half(after, labels, hs, d).add(Multiset::empty()) =~= half(after, labels, hs, d));
+}
+
+/// A node that dropped its only bucket keeps every spot in another node's ([`kept_spot`]).
+pub(in crate::graph) proof fn lemma_unmade_spot<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, keep: (int, Key, Spot))
+    requires
+        sound(before, labels, heads),
+        0 <= n < heads.len(),
+        heads[n].len() == 1,
+        unmade(after, before, labels, n, heads[n], 0),
+        sound(after, labels, heads.update(n, Seq::empty())),
+    ensures
+        kept_spot(after, before, labels, (heads.update(n, Seq::empty()), heads), (n, heads[n][0].spec_key()), keep),
+{
+    let hs = heads.update(n, Seq::empty());
+    let (m, k) = (keep.0, keep.1);
+    if has_key(heads, m, k) && !(m == n && k == heads[n][0].spec_key()) {
+        let j = key_at(heads, m, k);
+        assert(is_at(heads, m, j) && heads[m][j].spec_key() == k);
+        assert(m != n);
+        assert(hs[m] == heads[m]);
+        assert(is_at(hs, m, j));
+        lemma_key_at(after, labels, hs, m, j);
+        assert(node_ok(before, labels, heads, m));
+        assert(entry_ok(before, labels, m, heads[m], j));
+        assert(width_at(labels, heads, m, j) == labels.width_of(k.label_of()));
+        assert(after.spec_record_at(m) == before.spec_record_at(m));
+        assert(after.record_bytes(m) == before.record_bytes(m));
+        lemma_made_other(after, before, labels, heads, n, (m, j));
+        assert(bucket_at(after, hs, m, j) == bucket_at(after, heads, m, j));
+    }
 }
 
 } // verus!

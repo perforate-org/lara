@@ -15,7 +15,7 @@ use super::merge::key;
 use super::merge::{key_of, lemma_key};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
-use super::search::{search, word};
+use super::search::{search, search_before, word};
 use super::{Scratch, index, same, shift};
 #[cfg(verus_keep_ghost)]
 use super::{pairs, records_kept, sorted};
@@ -1463,8 +1463,8 @@ pub(super) fn find<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32
         return if k < count { Some(k) } else { None };
     }
     // The last edge to the target: removing it moves the fewest after it.
-    let i = search(store, at, count, target);
-    if i > 0 && word(store, at + u64::from(i - 1) * 4) == target {
+    let (i, before) = search_before(store, at, count, target);
+    if i > 0 && before == target {
         Some(i - 1)
     } else {
         #[cfg(verus_keep_ghost)]

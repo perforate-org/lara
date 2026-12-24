@@ -250,6 +250,22 @@ pub(super) open spec fn edges_from(n: int, key: Key, es: Seq<(u32, Seq<u8>)>) ->
     }
 }
 
+/// A bucket of one edge gives that edge alone.
+pub(super) proof fn lemma_one_edge(n: int, key: Key, es: Seq<(u32, Seq<u8>)>, e: (u32, Seq<u8>))
+    requires
+        es.len() == 1,
+        es.contains(e),
+    ensures
+        es =~= seq![e],
+        edges_from(n, key, es) == Multiset::<Edge>::empty().insert(edge_of(n, key, e)),
+{
+    let k = choose|k: int| 0 <= k < es.len() && es[k] == e;
+    assert(k == 0);
+    assert(es =~= seq![e]);
+    assert(es.drop_last() =~= Seq::<(u32, Seq<u8>)>::empty());
+    reveal_with_fuel(edges_from, 2);
+}
+
 /// How often the edges from `es` hold `x`: as often as `es` holds what a bucket holds of it,
 /// if it is of the bucket's node and key.
 pub(super) proof fn lemma_edges_from(n: int, key: Key, es: Seq<(u32, Seq<u8>)>, x: Edge)
@@ -2022,6 +2038,23 @@ pub(super) proof fn lemma_put_then_kept<M: Memory>(
     }
 }
 
+/// Two steps that each leave the records of the nodes other than `n` as they were do so together.
+pub(super) proof fn lemma_same_then<M: Memory>(stores: (&Store<M>, &Store<M>, &Store<M>), nodes: nat, n: int)
+    requires
+        forall|m: int| 0 <= m < nodes && m != n ==> #[trigger] places(stores.1, m) == places(stores.0, m)
+            && stores.1.record_bytes(m) == stores.0.record_bytes(m),
+        forall|m: int| 0 <= m < nodes && m != n ==> #[trigger] places(stores.2, m) == places(stores.1, m)
+            && stores.2.record_bytes(m) == stores.1.record_bytes(m),
+    ensures
+        forall|m: int| 0 <= m < nodes && m != n ==> #[trigger] places(stores.2, m) == places(stores.0, m)
+            && stores.2.record_bytes(m) == stores.0.record_bytes(m),
+{
+    assert forall|m: int| 0 <= m < nodes && m != n implies #[trigger] places(stores.2, m) == places(stores.0, m)
+        && stores.2.record_bytes(m) == stores.0.record_bytes(m) by {
+        assert(places(stores.1, m) == places(stores.0, m));
+    }
+}
+
 /// Two steps that each [`stays`], the second adding no bucket, [`stays`].
 pub(super) proof fn lemma_stays_then<M: Memory>(
     stores: (&Store<M>, &Store<M>, &Store<M>),
@@ -2886,6 +2919,7 @@ proof fn lemma_made_other<M: Memory>(after: &Store<M>, before: &Store<M>, labels
     ensures
         bucket_at(after, heads, at.0, at.1) == bucket_at(before, heads, at.0, at.1),
         carried(after, before, labels, heads, heads, at.0, at.1, at.1),
+        spots_kept(after, before, bucket_at(before, heads, at.0, at.1), width_at(labels, heads, at.0, at.1)),
 {
     let (m, j) = (at.0, at.1);
     let bm = bucket_at(before, heads, m, j);

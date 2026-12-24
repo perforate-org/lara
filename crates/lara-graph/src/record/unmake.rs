@@ -5,12 +5,14 @@ mod tree;
 
 use super::make::put_head;
 use super::tree::TREE;
+#[cfg(verus_keep_ghost)]
+use super::tree::{lemma_start, lemma_tree_at};
 use super::{EMPTY, LIST, ONE, RECORD, Record, TWO, extent};
 #[cfg(verus_keep_ghost)]
 use super::{
-    NODE_RECORD, bytes_at, contents, entry_ok, fresh_list, held, in_list, is_packed, is_tree,
-    kept_apart, lemma_front_bytes, lemma_rank_unique, lemma_ranked, lemma_tidy, list_base, list_ok,
-    ordered, places, rank_of, relisted, room_of, shape_of, tidy, width_for,
+    NODE_RECORD, bytes_at, contents, dir_of, entry_ok, fresh_list, held, in_list, is_packed,
+    is_tree, kept_apart, leaves_of, lemma_front_bytes, lemma_rank_unique, lemma_ranked, lemma_tidy,
+    list_base, list_ok, ordered, places, rank_of, relisted, room_of, shape_of, tidy, width_for,
 };
 #[cfg(verus_keep_ghost)]
 use crate::bucket::FULL;
@@ -168,7 +170,79 @@ pub(crate) proof fn lemma_paired<M: Memory>(after: &Store<M>, mid: &Store<M>, be
     assert(room_of(after.record_bytes(node)) == room_of(rb));
 }
 
+/// A node whose head `p` has a full slot in its record has no other.
+pub(crate) proof fn lemma_sole<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, p: int, at: u64)
+    requires
+        tidy(store, labels, node, heads),
+        0 <= p < heads.len(),
+        places(store, node)[p] == (Place::Record { from: 1, slot: Slot::Full, at }),
+        0 <= node < store.nodes(),
+        store.wf(),
+    ensures
+        heads.len() == 1,
+        store.record_bytes(node).len() == NODE_RECORD,
+        p == 0,
+        at == store.spec_record_at(node),
+{
+    let bytes = store.record_bytes(node);
+    if is_tree(bytes) {
+        let d = dir_of(store.owned(), bytes);
+        lemma_start(d, 0, leaves_of(bytes));
+        let kj = lemma_tree_at(d, leaves_of(bytes), p);
+    }
+    store.lemma_record_len(node);
+}
+
 } // verus!
+
+/// Empties the record at `at`, node `node`'s, of its one head, whatever that holds.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(heads): Ghost<Seq<Head>>
+    requires
+        old(store).wf(),
+        0 <= node < old(store).nodes(),
+        node <= u32::MAX,
+        at == old(store).spec_record_at(node),
+        old(store).record_bytes(node).len() == NODE_RECORD,
+        tidy(old(store), labels, node, heads),
+        heads.len() == 1,
+    ensures
+        unmade(final(store), old(store), labels, node, heads, 0),
+        final(store).owned() == old(store).owned(),
+        shape_of(final(store).record_bytes(node)) != LIST,
+))]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(unused_variables, reason = "the labels are for the proofs")
+)]
+pub(crate) fn clear<M: Memory>(store: &mut Store<M>, labels: &Labels, at: u64) {
+    let mut bytes = [0; RECORD];
+    bytes[0] = EMPTY;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(node as u64));
+    store.write_record(at, 0, &bytes);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let rb = before.record_bytes(node);
+        let after = store.record_bytes(node);
+        assert(after.subrange(0, RECORD as int) =~= bytes@);
+        assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
+        assert(shape_of(after) == EMPTY) by {
+            assert(after[0] == bytes@[0]);
+            assert(EMPTY & 3 == EMPTY) by (bit_vector);
+        }
+        let later = Seq::<Head>::empty();
+        assert(places(store, node) =~= Seq::<Place>::empty());
+        assert(tidy(store, labels, node, later));
+        assert(contents(store, labels, node, later) =~= contents(&before, labels, node, heads).remove(0));
+        assert(kept_apart(store.owned(), before.owned(), rb));
+        assert(unmade_as(store, &before, labels, node, heads, (0, later)));
+    }
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Record {
@@ -492,7 +566,7 @@ impl Record {
         true
     }
 
-    /// Empties the record of its one head.
+    /// Empties the record of its one head ([`clear`]).
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(heads): Ghost<Seq<Head>>
         requires
             old(store).wf(),
@@ -504,38 +578,10 @@ impl Record {
             final(store).owned() == old(store).owned(),
             shape_of(final(store).record_bytes(self.node_of())) != LIST,
     ))]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(unused_variables, reason = "the labels are for the proofs")
-    )]
     fn empty<M: Memory>(&self, store: &mut Store<M>, labels: &Labels) {
-        let mut bytes = [0; RECORD];
-        bytes[0] = EMPTY;
         #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost before = *store;
-            let ghost node = self.node@;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node as u64));
-        store.write_record(self.at, 0, &bytes);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let rb = before.record_bytes(node);
-            let after = store.record_bytes(node);
-            assert(after.subrange(0, RECORD as int) =~= bytes@);
-            assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
-            assert(shape_of(after) == EMPTY) by {
-                assert(after[0] == bytes@[0]);
-                assert(EMPTY & 3 == EMPTY) by (bit_vector);
-            }
-            let later = Seq::<Head>::empty();
-            assert(places(store, node) =~= Seq::<Place>::empty());
-            assert(tidy(store, labels, node, later));
-            assert(contents(store, labels, node, later) =~= contents(&before, labels, node, heads).remove(0));
-            assert(kept_apart(store.owned(), before.owned(), rb));
-            assert(unmade_as(store, &before, labels, node, heads, (0, later)));
-        }
+        proof_with!(Ghost(self.node@), Ghost(heads));
+        clear(store, labels, self.at);
     }
 
     /// Writes the record with `moved`, the head of two that stays, in the full slot.

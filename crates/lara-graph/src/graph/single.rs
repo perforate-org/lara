@@ -5,14 +5,11 @@
 use super::model::counted::{lemma_half_count, lemma_key_count};
 #[cfg(verus_keep_ghost)]
 use super::model::*;
-use super::remove::Left;
-#[cfg(verus_keep_ghost)]
-use super::remove::lemma_kept_all;
 use super::{Change, Graph, Parallel};
 use crate::bucket::read::pick;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::picked::{lemma_picked_count, picked};
-use crate::bucket::{Bucket, Removed, Spot, Want};
+use crate::bucket::{Bucket, Spot, Want};
 use crate::edge::{Direction, Key, Label, MAX_LEN, NodeId};
 use crate::error::Error;
 #[cfg(verus_keep_ghost)]
@@ -1562,10 +1559,7 @@ impl<M: Memory> Graph<M> {
         if matches!(d, Direction::Undirected) && source.id() == target.id() {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
-            let out = self.apply(out, spot, change);
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
-            let left = self.settle_removed(out, (change, spot));
+            let left = self.change_end(out, spot, change);
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(edge_opt(s, kout, change.after_of(e)) == change.after(x));
@@ -1594,10 +1588,7 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, twin)));
-        let out = self.apply(out, spot, change);
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, twin)));
-        let out_left = self.settle_removed(out, (change, spot));
+        let out_left = self.change_end(out, spot, change);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s1 = self.store;
@@ -1607,10 +1598,7 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(kin), Ghost((s, kout, spot)));
-        let into = self.apply(into, twin, change);
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(t), Ghost(kin), Ghost((s, kout, spot)));
-        let into_left = self.settle_removed(into, (change, twin));
+        let into_left = self.change_end(into, twin, change);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|m: int| 0 <= m < old(self).store.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&old(self).store, m) && tail_of(&self.store, m) == tail_of(&old(self).store, m) by {
@@ -1621,55 +1609,6 @@ impl<M: Memory> Graph<M> {
         self.count_off(change.gone(d, (source, target)));
         self.drop_ends(ends, d, (out_left, into_left));
         true
-    }
-
-    /// Moves `bucket`, node `node`'s of `key`, to a smaller place if `edit.0` removed the edge at
-    /// `edit.1` and left it far from full ([`Self::settle_at`]), returning how many edges it has.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>, Ghost(keep): Ghost<(int, Key, Spot)>
-        requires
-            sound(&old(self).store, &old(self).labels, old(self).heads@),
-            old(self).scratch.ready(),
-            labeled(&old(self).labels, old(self).heads@),
-            has_key(old(self).heads@, node, key),
-            bucket == bucket_at(&old(self).store, old(self).heads@, node, key_at(old(self).heads@, node, key)),
-            edit.0.fits(old(self).labels.width_of(key.label_of())),
-            edit.0 is Remove ==> bucket.lists(&old(self).store, edit.1),
-        ensures
-            final(self).tally == old(self).tally,
-            final(self).spills == old(self).spills,
-            final(self).postings == old(self).postings,
-            final(self).columns == old(self).columns,
-            sound(&final(self).store, &final(self).labels, final(self).heads@),
-            final(self).scratch.ready(),
-            final(self).labels == old(self).labels,
-            final(self).store.id() == old(self).store.id(),
-            labeled(&final(self).labels, final(self).heads@),
-            forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
-                == half(&old(self).store, &old(self).labels, old(self).heads@, d),
-            marks_kept(&final(self).store, &old(self).store),
-            final(self).store.nodes() == old(self).store.nodes(),
-            has_key(final(self).heads@, node, key),
-            kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
-    ))]
-    #[inline]
-    pub(super) fn settle_removed(&mut self, bucket: Bucket, edit: (Change<'_>, Spot)) -> Left {
-        if let Change::Remove(width) = edit.0 {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                old(self).labels.lemma_narrow(key.label_of());
-            }
-            let left = Left::of(&bucket, width);
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(node), Ghost(key), Ghost(keep));
-            self.settle_at(bucket, (width, Removed::At(edit.1)));
-            left
-        } else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_kept_all(&self.store, &self.labels, self.heads@, (node, key), keep);
-            }
-            Left::kept(&bucket)
-        }
     }
 
     /// The bucket of `label` in `d` at `ends.0`, the spot of an edge to `ends.2` that `want`

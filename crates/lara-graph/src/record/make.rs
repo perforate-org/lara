@@ -12,8 +12,8 @@ use super::{
     FRONT, MARK, base_of, blank, bytes_at, contents, dir_of, entry_at, entry_ok, fresh_list,
     in_list, is_tree, kept_apart, lacks, leaves_of, lemma_entries_moved, lemma_offsets,
     lemma_rank_unique, lemma_ranked, lemma_splits, lemma_tidy, len_of, list_base, list_ok, listed,
-    made, made_as, moves, offset_in, ordered, places, rank_of, redone, room_of, shape_of, splits,
-    tidy, total_of, width_for,
+    moves, offset_in, ordered, places, rank_of, redone, room_of, shape_of, splits, tidy, total_of,
+    width_for,
 };
 use crate::bucket::{Bucket, FULL, Head, Place, Slot};
 #[cfg(verus_keep_ghost)]
@@ -1204,6 +1204,33 @@ fn lay_moved(
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// The store `after` node `node`, with `heads`, made the bucket `b`: only the node's record and
+/// list changed, and its heads hold what they held, then `b`'s, which is empty.
+pub(crate) open spec fn made<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket) -> bool {
+    &&& after.wf()
+    &&& after.id() == before.id()
+    &&& after.nodes() == before.nodes()
+    &&& after.spare() + 3 >= before.spare()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& forall|i: int| 0 <= i < before.nodes() && i != node ==> #[trigger] after.record_bytes(i) == before.record_bytes(i)
+    &&& room_of(after.record_bytes(node)) + 1 >= room_of(before.record_bytes(node))
+    &&& after.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
+        == before.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
+    &&& kept_apart(after.owned(), before.owned(), before.record_bytes(node))
+    &&& fresh_list(after.owned(), after.record_bytes(node), before.owned(), before.record_bytes(node))
+    &&& exists|at: (Seq<Head>, int)| #[trigger] made_as(after, before, labels, node, heads, b, at)
+}
+
+/// Node `node`'s heads, now `at.0`, hold what `heads` held, with `b`'s at `at.1`.
+pub(crate) open spec fn made_as<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket, at: (Seq<Head>, int)) -> bool {
+    &&& 0 <= at.1 <= heads.len()
+    &&& tidy(after, labels, node, at.0)
+    &&& contents(after, labels, node, at.0) == contents(before, labels, node, heads)
+        .insert(at.1, b.head_of().held(b.place_of().slot_of(), width_for(labels, b.head_of())))
+    &&& at.0[at.1] == b.head_of()
+    &&& places(after, node)[at.1] == b.place_of()
+}
 
 
 broadcast use {crate::bucket::lemma_blank_held, crate::bucket::lemma_fitted};
