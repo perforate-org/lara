@@ -1604,15 +1604,54 @@ impl Columns {
             return false;
         };
         #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(column), Ghost(n));
+        self.clear_at(store, &slot)
+    }
+
+    /// Takes away the value that sits at `slot`; whether there was one. A body whose last value
+    /// goes is given back.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(column): Ghost<u16>, Ghost(n): Ghost<u64>
+        requires
+            old(store).wf(),
+            old(self).wf(old(store)),
+            n < 0x1_0000_0000,
+            old(self).at(slot, column, n),
+            old(self).width_of(column as int) != 0,
+        ensures
+            aside_kept(final(store), old(store)),
+            final(store).spare() >= old(store).spare(),
+            final(self).wf(final(store)),
+            final(self).kept_but(old(self), column as int, n as int / 256),
+            r == old(self).value(column as int, n as int) is Some,
+            forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(column as int, m)
+                == if m == n { None } else { old(self).value(column as int, m) },
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::indexing_slicing,
+        reason = "Verus proves the byte within the bitmap"
+    )]
+    pub(crate) fn clear_at<M: Memory>(&mut self, store: &mut Store<M>, slot: &Slot) -> bool {
+        let t = slot.block / ENTRIES;
+        #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n));
-        let e = self.entry_of(store, &slot);
+        let index = self.index(store, slot, t / TABLES);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(slot.column));
+        let table = self.table(store, index, t);
+        if table == 0 {
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(slot.column), Ghost(t as int));
+        let e = self.read_entry(store, table, slot.block % ENTRIES);
         if e == 0 {
             return false;
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
-            let ghost c0 = column as int;
+            let ghost c0 = slot.column as int;
             let ghost b = slot.block as int;
             let ghost key = body_key(c0, b);
             let ghost w = slot.width as int;
@@ -1620,11 +1659,12 @@ impl Columns {
             assert(before.body_ok(store.id(), c0, b));
         }
         let at = e - e % 16;
-        let mut one = [0; 1];
+        let mut bitmap = [0; 32];
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.bodies.borrow().tracked_borrow(key)));
-        store.read_aside(at + slot.offset / 8, &mut one);
-        let [byte] = one;
+        store.read_aside(at, &mut bitmap);
+        let place = (slot.offset / 8) as usize;
+        let byte = bitmap[place];
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(byte == before.body(c0, b)[x / 8]);
@@ -1632,13 +1672,6 @@ impl Columns {
         if (byte >> (slot.offset % 8)) & 1 != 1 {
             return false;
         }
-        let t = slot.block / ENTRIES;
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(n));
-        let index = self.index(store, &slot, t / TABLES);
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(slot.column));
-        let table = self.table(store, index, t);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let tracked mut body = self.bodies.borrow_mut().tracked_remove(key);
@@ -1646,11 +1679,13 @@ impl Columns {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut body));
-        aside::put_bit(store, at, slot.offset, Bit::Clear);
+        let left = aside::put_bit_in(store, at, slot.offset, byte, Bit::Clear);
+        bitmap[place] = left;
         #[cfg(verus_keep_ghost)]
         proof! {
             let now = body.bytes();
             let vkey = values_key(c0, b);
+            assert(bitmap@ =~= now.subrange(0, 32));
             lemma_keys_apart(c0, b, c0, b);
             assert forall|i: int| 32 <= i < now.len() implies #[trigger] now[i] == was[i] by {}
             lemma_bounded_kept(was, now, before.vals(c0, b), w);
@@ -1658,10 +1693,6 @@ impl Columns {
             assert(self.bodies@ =~= before.bodies@.insert(key, body).insert(vkey, before.bodies@[vkey]));
             self.lemma_body_changed(&before, store.id(), c0, b, body, vkey, before.bodies@[vkey]);
         }
-        let mut bitmap = [0; 32];
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.bodies.borrow().tracked_borrow(key)));
-        store.read_aside(at, &mut bitmap);
         if le::u64_at(&bitmap, 0) == 0
             && le::u64_at(&bitmap, 8) == 0
             && le::u64_at(&bitmap, 16) == 0
@@ -1673,7 +1704,7 @@ impl Columns {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n));
-            self.give_back(store, &slot, table, e);
+            self.give_back(store, slot, table, e);
         }
         true
     }

@@ -82,12 +82,103 @@ impl<M: Memory> Graph<M> {
     ) {
         out.clear();
         ends.clear();
+        match self.store.prefetch(0) {
+            Prefetch::Hinted => self.each_staged(nodes, label, direction, out, ends),
+            Prefetch::Ignored => self.each_in_turn(nodes, label, direction, out, ends),
+        }
+    }
+
+    /// [`Self::neighbors_each`] on a memory that hints nothing, into empty lists: a node at a
+    /// time.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+            old(out)@.len() == 0,
+            old(ends)@.len() == 0,
+        ensures
+            final(out)@ == self.adjacent_each(nodes@, label, direction),
+            final(ends)@.len() == nodes@.len(),
+            forall|i: int| 0 <= i < nodes@.len() ==> #[trigger] final(ends)@[i]
+                == self.adjacent_each(nodes@.take(i + 1), label, direction).len(),
+    ))]
+    fn each_in_turn(
+        &self,
+        nodes: &[NodeId],
+        label: Label,
+        direction: Direction,
+        out: &mut Neighbors,
+        ends: &mut Vec<usize>,
+    ) {
+        let key = Key::new(label, direction);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(nodes@.take(0) =~= Seq::<NodeId>::empty());
+            assert(out@ =~= Seq::<u32>::empty());
+        }
+        let mut i = 0;
+        // Bound: slice: the nodes asked about.
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.inv(),
+            i <= nodes@.len(),
+            key == Key::of(label, direction),
+            out@ == self.adjacent_each(nodes@.take(i as int), label, direction),
+            ends@.len() == i,
+            forall|j: int| 0 <= j < i ==> #[trigger] ends@[j]
+                == self.adjacent_each(nodes@.take(j + 1), label, direction).len(),
+        ensures
+            i == nodes@.len(),
+        decreases nodes@.len() - i,
+        ))]
+        while i < nodes.len() {
+            let Some(&node) = nodes.get(i) else {
+                break;
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_each_step(nodes@, label, direction, i as int);
+            }
+            let look = self.look(node, key, Need::Targets);
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(label), Ghost(direction));
+            self.append_looked(look, out);
+            ends.push(out.len());
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(nodes@.take(nodes@.len() as int) =~= nodes@);
+        }
+    }
+
+    /// [`Self::neighbors_each`] on a memory that prefetches, into empty lists: a stage of the
+    /// nodes at a time.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+            old(out)@.len() == 0,
+            old(ends)@.len() == 0,
+        ensures
+            final(out)@ == self.adjacent_each(nodes@, label, direction),
+            final(ends)@.len() == nodes@.len(),
+            forall|i: int| 0 <= i < nodes@.len() ==> #[trigger] final(ends)@[i]
+                == self.adjacent_each(nodes@.take(i + 1), label, direction).len(),
+    ))]
+    fn each_staged(
+        &self,
+        nodes: &[NodeId],
+        label: Label,
+        direction: Direction,
+        out: &mut Neighbors,
+        ends: &mut Vec<usize>,
+    ) {
         let key = Key::new(label, direction);
         let mut looks = [Look::Found(None); STAGE];
         let mut i = 0;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(nodes@.take(0) =~= Seq::<NodeId>::empty());
+            assert(out@ =~= Seq::<u32>::empty());
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -176,7 +267,7 @@ impl<M: Memory> Graph<M> {
         looks: &mut [Look; STAGE],
     ) {
         let (i, end) = range;
-        let hint = self.hint_records(nodes, range);
+        self.hint_records(nodes, range);
         let mut j = i;
         // Bound: slice: a stage of the nodes asked about.
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -194,23 +285,19 @@ impl<M: Memory> Graph<M> {
                 break;
             };
             let look = self.look(node, key, Need::Targets);
-            if matches!(hint, Prefetch::Hinted) {
-                self.hint_look(look);
-            }
+            self.hint_look(look);
             looks[j - i] = look;
             j += 1;
         }
     }
 
-    /// Hints the records of `nodes` from `range.0` up to `range.1`, and says whether the memory
-    /// hinted.
+    /// Hints the records of `nodes` from `range.0` up to `range.1`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             self.inv(),
     ))]
-    fn hint_records(&self, nodes: &[NodeId], range: (usize, usize)) -> Prefetch {
+    fn hint_records(&self, nodes: &[NodeId], range: (usize, usize)) {
         let (mut j, end) = range;
-        let mut hint = Prefetch::Ignored;
         // Bound: slice: a stage of the nodes asked about.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -221,12 +308,11 @@ impl<M: Memory> Graph<M> {
             if let Some(&node) = nodes.get(j) {
                 let id = u64::from(node.id());
                 if id < self.store.node_count() {
-                    hint = self.store.prefetch(self.store.record_at(id));
+                    let _hint = self.store.prefetch(self.store.record_at(id));
                 }
             }
             j += 1;
         }
-        hint
     }
 
     /// Hints where the edges a look found lie outside their head.

@@ -668,15 +668,17 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.lemma_columns_held();
         }
-        if self.columns.width(&self.store, column.id()) == 0 {
+        let Some(slot) = self.columns.slot(&self.store, column.id(), n) else {
             return Err(Error::UndeclaredColumn);
-        }
+        };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
             self.lemma_columns_held();
         }
-        let had = self.columns.clear(&mut self.store, column.id(), n);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(column.number() as u16), Ghost(n));
+        let had = self.columns.clear_at(&mut self.store, &slot);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_columns_moved(&before);

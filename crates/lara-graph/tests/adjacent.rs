@@ -10,7 +10,7 @@
 use core::ops::ControlFlow;
 use lara_graph::low_level::LowLevel;
 use lara_graph::memory::{CowMemory, GrowFailed, HeapMemory, Memory};
-use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, Property};
+use lara_graph::{Direction, EdgeLabel, Graph, Neighbors, NodeId, NodeLabel, Property};
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 const WEIGHS: EdgeLabel<u64> = EdgeLabel::new(1);
@@ -72,6 +72,26 @@ fn check<M: Memory>(graph: &Graph<M>, v: NodeId) {
     }
 }
 
+/// Checks the neighbors of several nodes read at once, more than one stage of them and some that
+/// the graph does not have, against those of each read alone.
+fn check_each<M: Memory>(graph: &Graph<M>) {
+    let nodes: Vec<NodeId> = (0..40)
+        .map(NodeId::new)
+        .chain([NodeId::new(u32::MAX - 1), NodeId::new(0)])
+        .collect();
+    for direction in [Direction::Outgoing, Direction::Incoming] {
+        let (mut out, mut ends) = (Neighbors::new(), vec![7]);
+        LowLevel::new(graph).neighbors_each(&nodes, FOLLOWS, direction, &mut out, &mut ends);
+        let (mut alone, mut lengths) = (Vec::new(), Vec::new());
+        for &v in &nodes {
+            alone.extend(graph.iter_neighbors(v, FOLLOWS, direction));
+            lengths.push(alone.len());
+        }
+        assert_eq!(out.iter().collect::<Vec<_>>(), alone);
+        assert_eq!(ends, lengths);
+    }
+}
+
 /// Grows node 0's edges to `most` in steps, checking it and a target at every size the bucket
 /// changes shape near, with targets out of order so that a hub's recent edges follow.
 fn grow<M: Memory>(mut graph: Graph<M>, most: u32) {
@@ -90,6 +110,7 @@ fn grow<M: Memory>(mut graph: Graph<M>, most: u32) {
         }
         check(&graph, hub);
         check(&graph, NodeId::new(1));
+        check_each(&graph);
     }
     assert_eq!(
         graph
