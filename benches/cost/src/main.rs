@@ -45,6 +45,19 @@ impl Family {
         }
         Ok(cost)
     }
+
+    /// Prints what each operation takes on the average edge of the hub, whose peers are `peers`.
+    fn print_at(&self, module: &mut Module, peers: &[u32]) -> Result<(), Box<dyn Error>> {
+        let degree = peers.len();
+        for &op in [self.remove, self.add].iter().chain(self.others) {
+            let mut total = Cost::default();
+            for i in 0..SAMPLES {
+                total += self.measure(module, op, peers[i * degree / SAMPLES])?;
+            }
+            println!("{op:?}\t{degree}\t{}", total / SAMPLES as u64);
+        }
+        Ok(())
+    }
 }
 
 const FAMILIES: [Family; 2] = [
@@ -113,14 +126,7 @@ fn degrees(wasm: &str) -> Result<(), Box<dyn Error>> {
                 module.run(family.add, peer)?;
             }
             added = degree;
-            let picks = (0..SAMPLES).map(|i| peers[i * degree / SAMPLES]);
-            for &op in [family.remove, family.add].iter().chain(family.others) {
-                let mut total = Cost::default();
-                for peer in picks.clone() {
-                    total += family.measure(&mut module, op, peer)?;
-                }
-                println!("{op:?}\t{degree}\t{}", total / SAMPLES as u64);
-            }
+            family.print_at(&mut module, &peers[..degree])?;
         }
     }
     Ok(())
