@@ -587,11 +587,9 @@ impl<'a> Targets<'a> {
                 let mut word = [0; 2];
                 let copy: &mut [u8] = &mut word;
                 copy.copy_from_slice(first);
-                let target = u32::from(word[0]) | u32::from(word[1]) << 8;
+                let target = le::short_from(word);
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    let (a, b) = (word@[0], word@[1]);
-                    assert(((a as u16) | (b as u16) << 8) as u32 == (a as u32) | (b as u32) << 8) by (bit_vector);
                     assert(first@ =~= self.bytes@.subrange(0, 2));
                 }
                 Some((target, Self::new(rest, Ids::Short)))

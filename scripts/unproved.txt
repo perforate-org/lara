@@ -122,6 +122,7 @@ crates/lara-graph/src/store/memory/file.rs: module: never read by Verus
 crates/lara-graph/src/store/memory/mapped.rs: module: never read by Verus
 crates/lara-graph/src/store/memory/snapshot.rs: module: never read by Verus
 crates/lara-graph/src/store/spell/ids.rs: unmarked: fn fold
+crates/lara-graph/src/store/spell/le.rs: external_body: fn words
 crates/lara-graph/src/store/spell/numbers.rs: unmarked: fn of_sortable
 crates/lara-graph/src/store/spell/numbers.rs: unmarked: fn of_spelled
 crates/lara-graph/src/store/spell/numbers.rs: unmarked: fn sortable

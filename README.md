@@ -298,6 +298,8 @@ unseen):
   stand-in of the same signature, never run, so that a crate that copies graphs compiles under
   Verus too), the `save`, `load`, `open_file`
   and `flush` wrappers, and the iterators' `size_hint`, which returns a count proved exact.
+- What the standard library's `as_chunks` returns, which `store::le::words` states, since Verus's
+  library does not. Kani checks the statement for slices of up to 13 bytes.
 - Code with no `verus_verify` that Verus compiles but does not check (listed as `unmarked`):
   `Debug`, `Display`, `Error` and `Hash` impls, which hand fields to the formatter or hasher; the
   crate's `Value` impls, which Verus cannot check while they set the trait's `KIND` constant and

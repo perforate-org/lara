@@ -700,6 +700,30 @@ impl Stop {
 ))]
 #[inline]
 fn scan(words: (&[u8], Ids), count: u32, target: u32, stop: Stop) -> u32 {
+    // The width is chosen once, out of the loop: each arm is compiled for its own.
+    match words.1 {
+        Ids::Short => scan_each((words.0, Ids::Short), count, target, stop),
+        Ids::Long => scan_each((words.0, Ids::Long), count, target, stop),
+    }
+}
+
+/// [`scan`], compiled anew where the width is known.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        count <= SCAN,
+        count <= words.1.all(words.0@).len(),
+    ensures
+        r <= count,
+        forall|j: int| 0 <= j < r ==> !stop.spec_at(#[trigger] words.1.all(words.0@)[j], target),
+        r < count ==> stop.spec_at(words.1.all(words.0@)[r as int], target),
+))]
+#[expect(
+    clippy::inline_always,
+    reason = "compiled for the width each caller names"
+)]
+#[inline(always)]
+fn scan_each(words: (&[u8], Ids), count: u32, target: u32, stop: Stop) -> u32 {
     let (bytes, ids) = words;
     let n = if count < SCAN { count } else { SCAN };
     let mut k = 0;

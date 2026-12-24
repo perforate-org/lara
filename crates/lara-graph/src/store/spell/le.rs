@@ -175,6 +175,41 @@ pub(crate) const fn u32_from(bytes: [u8; 4]) -> u32 {
     (bytes[0] as u32) | (bytes[1] as u32) << 8 | (bytes[2] as u32) << 16 | (bytes[3] as u32) << 24
 }
 
+/// `bytes` as the arrays of `N` they hold, less what is left over. Taken on trust, as vstd says
+/// nothing of `as_chunks`; Kani checks it (`words_are_the_bytes_cut`).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        N > 0,
+    ensures
+        r@.len() == bytes@.len() / (N as nat),
+        forall|k: int| 0 <= k < r@.len() ==> (#[trigger] r@[k])@ == bytes@.subrange(k * N, k * N + N),
+))]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+#[inline]
+pub(crate) const fn words<const N: usize>(bytes: &[u8]) -> &[[u8; N]] {
+    bytes.as_chunks().0
+}
+
+/// The number below 2^16 that `bytes` spell.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == u16_of(bytes@) as u32,
+))]
+#[expect(
+    clippy::as_conversions,
+    reason = "`u32::from` is not const; widening casts"
+)]
+pub(crate) const fn short_from(bytes: [u8; 2]) -> u32 {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let (a, b) = (bytes@[0], bytes@[1]);
+        assert(((a as u16) | (b as u16) << 8) as u32 == (a as u32) | (b as u32) << 8) by (bit_vector);
+    }
+    (bytes[0] as u32) | (bytes[1] as u32) << 8
+}
+
 /// The bytes that spell `x`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -812,6 +847,31 @@ mod tests {
         for x in [0, 1, 0xff, 0x100, 0x0123_4567_89ab_cdef, u64::MAX] {
             assert_eq!(u64_to(x), x.to_le_bytes());
             assert_eq!(u64_from(x.to_le_bytes()), x);
+        }
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::words;
+
+    /// [`words`] does what Verus takes on trust, for both widths of targets and every slice of up
+    /// to 13 bytes.
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn words_are_the_bytes_cut() {
+        cut::<2>();
+        cut::<4>();
+    }
+
+    fn cut<const N: usize>() {
+        let bytes: [u8; 13] = kani::any();
+        let len: usize = kani::any_where(|n| *n <= bytes.len());
+        let slice = &bytes[..len];
+        let cut = words::<N>(slice);
+        assert_eq!(cut.len(), len / N);
+        for (k, word) in cut.iter().enumerate() {
+            assert_eq!(word.as_slice(), &slice[k * N..k * N + N]);
         }
     }
 }

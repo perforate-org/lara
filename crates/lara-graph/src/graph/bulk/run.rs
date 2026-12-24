@@ -621,10 +621,13 @@ impl Source<'_> {
                     requires k < n;
             }
             ids.put(targets.as_mut_slice(), k, h.other);
-            let Some(value) = self.value(h, width) else {
-                return;
-            };
-            le::put(values.as_mut_slice(), width * k, value);
+            // Asked for no bytes, the copy would still be a call for each edge.
+            if width > 0 {
+                let Some(value) = self.value(h, width) else {
+                    return;
+                };
+                le::put(values.as_mut_slice(), width * k, value);
+            }
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|j: int| 0 <= j <= k implies #[trigger] ids.all(targets@)[j] == sorted@[run.0 + j].other

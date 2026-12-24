@@ -140,12 +140,12 @@ fn window<M: Memory>(store: &Store<M>, at: u64, n: u32, ids: Ids) -> [u8; WINDOW
 fn window_word(bytes: &[u8; WINDOW_BYTES], k: u32, ids: Ids) -> u32 {
     if matches!(ids, Ids::Short) {
         let at = index(k) * 2;
+        let word = [bytes[at], bytes[at + 1]];
         #[cfg(verus_keep_ghost)]
         proof! {
-            let (a, b) = (bytes@[at as int], bytes@[at + 1]);
-            assert(((a as u16) | (b as u16) << 8) as u32 == (a as u32) | (b as u32) << 8) by (bit_vector);
+            assert(word@ =~= bytes@.subrange(2 * k, 2 * k + 2));
         }
-        return u32::from(bytes[at]) | u32::from(bytes[at + 1]) << 8;
+        return le::short_from(word);
     }
     let at = index(k) * 4;
     let word = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
@@ -240,6 +240,44 @@ pub(super) fn search_before<M: Memory>(
     count: u32,
     target: u32,
 ) -> (u32, u32) {
+    // The width is chosen once, out of the loop: each arm is compiled for its own.
+    match run.1 {
+        Ids::Short => halve(store, (run.0, Ids::Short), count, target),
+        Ids::Long => halve(store, (run.0, Ids::Long), count, target),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// `r` is what [`search_before`] finds: how many of the run's targets are not above `target`, and
+/// the last of them.
+spec fn parted<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32, r: (u32, u32)) -> bool {
+    &&& r.0 <= count
+    &&& r.0 > 0 ==> r.1 == nth_of(store, run.0 as int, r.0 - 1, run.1)
+    &&& forall|k: int| 0 <= k < r.0 ==> #[trigger] nth_of(store, run.0 as int, k as int, run.1) <= target
+    &&& r.0 < count ==> nth_of(store, run.0 as int, r.0 as int, run.1) > target
+}
+
+} // verus!
+
+/// [`search_before`], compiled anew where the width is known.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(run.0 as int, run.1.off(count as int)),
+        run.0 + run.1.off(count as int) <= u64::MAX,
+        run_ascending(store, run.0 as int, count as int, run.1),
+    ensures
+        parted(store, run, count, target, r),
+))]
+#[expect(
+    clippy::inline_always,
+    reason = "compiled for the width each caller names"
+)]
+#[inline(always)]
+fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) -> (u32, u32) {
     let (at, ids) = run;
     let (mut low, mut high) = (0, count);
     let mut before = 0;
@@ -431,6 +469,7 @@ pub(in crate::bucket) fn ascends<M: Memory>(
         final(room)@.len() == old(room)@.len(),
         ids.1.all(final(room)@) == run_of(store, at as int, ids.1.all(old(room)@).len() as int, ids.0),
 ))]
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[inline]
 pub(super) fn read_as<M: Memory>(store: &Store<M>, at: u64, ids: (Ids, Ids), room: &mut [u8]) {
     let _len = room.len();
