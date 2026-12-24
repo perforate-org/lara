@@ -8,7 +8,7 @@ use super::find::{find, read_tail, tail_position};
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{Entry, Path, TAIL_BYTES, entry_at};
-use crate::bucket::search::{search, word};
+use crate::bucket::search::search_before;
 use crate::bucket::{Bucket, Tier, Want, index};
 use crate::store::Store;
 use crate::store::le;
@@ -320,8 +320,8 @@ impl Seek {
                 assert(word_of(store, leaf + 4 * (low0 + a)) <= word_of(store, leaf + 4 * (low0 + b)));
             }
         }
-        let i = search(store, from, entry.sorted - self.low, x);
-        let met = i > 0 && word(store, from + u64::from(i - 1) * 4) == x;
+        let (i, before) = search_before(store, from, entry.sorted - self.low, x);
+        let met = i > 0 && before == x;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|k: int| 0 <= k < low0 + i implies #[trigger] word_of(store, leaf + 4 * k) <= x by {

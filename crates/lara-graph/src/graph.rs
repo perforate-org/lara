@@ -1731,6 +1731,9 @@ impl<M: Memory> Graph<M> {
         other: NodeId,
         value: &[u8],
     ) {
+        if found.is_none() && self.start_half(&at, key, other, value) {
+            return;
+        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost n = at.1.node_of();
@@ -1822,7 +1825,7 @@ impl<M: Memory> Graph<M> {
                 implies #[trigger] half(&self.store, &self.labels, self.heads@, o) == half(&s0, &self.labels, h0, o) by {
                 assert(half(&s1, &self.labels, h1, o) == half(&s0, &self.labels, h0, o));
             }
-            assert(forall|m: int| 0 <= m < h0.len() && m != n ==> #[trigger] places(&self.store, m) == places(&s0, m) && self.store.record_bytes(m) == s0.record_bytes(m));
+            lemma_same_then((&s0, &s1, &self.store), h0.len(), n);
             Self::lemma_put_half(self, old(self), n, key, (other.number(), value@));
         }
         #[cfg(verus_keep_ghost)]

@@ -150,7 +150,34 @@ pub(super) fn word<M: Memory>(store: &Store<M>, at: u64) -> u32 {
 ))]
 #[inline]
 pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
+    search_before(store, at, count, target).0
+}
+
+/// The first index of the ascending run of `count` targets at `at` whose target is above
+/// `target`, and the target before it, if it is not the first: the search read that one on its
+/// way, so a caller after an edge to `target` need not read it again.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(at as int, 4 * count),
+        at + 4 * count <= u64::MAX,
+        run_ascending(store, at as int, count as int),
+    ensures
+        r.0 <= count,
+        r.0 > 0 ==> r.1 == word_of(store, at + 4 * (r.0 - 1)),
+        forall|k: int| 0 <= k < r.0 ==> #[trigger] word_of(store, at + 4 * k) <= target,
+        r.0 < count ==> word_of(store, at + 4 * r.0) > target,
+))]
+#[inline]
+pub(super) fn search_before<M: Memory>(
+    store: &Store<M>,
+    at: u64,
+    count: u32,
+    target: u32,
+) -> (u32, u32) {
     let (mut low, mut high) = (0, count);
+    let mut before = 0;
     // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -161,6 +188,7 @@ pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u
             run_ascending(store, at as int, count as int),
             forall|k: int| 0 <= k < low ==> #[trigger] word_of(store, at + 4 * k) <= target,
             high < count ==> word_of(store, at + 4 * high) > target,
+            low > 0 ==> before == word_of(store, at + 4 * (low - 1)),
         decreases high - low,
     ))]
     while high - low > WINDOW {
@@ -169,7 +197,9 @@ pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u
         // whichever half it is.
         let _left = store.prefetch(at + u64::from(low + (mid - low) / 2) * 4);
         let _right = store.prefetch(at + u64::from(mid + (high - mid) / 2) * 4);
-        if word(store, at + u64::from(mid) * 4) <= target {
+        let here = word(store, at + u64::from(mid) * 4);
+        if here <= target {
+            before = here;
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|k: int| 0 <= k <= mid implies #[trigger] word_of(store, at + 4 * k) <= target by {
@@ -202,6 +232,7 @@ pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u
             forall|j: int| 0 <= j < n ==> #[trigger] word_at(bytes@, j) == word_of(store, from + 4 * j),
             forall|j: int| 0 <= j < low + k ==> #[trigger] word_of(store, at + 4 * j) <= target,
             high < count ==> word_of(store, at + 4 * high) > target,
+            low + k > 0 ==> before == word_of(store, at + 4 * (low + k - 1)),
         decreases n - k,
     ))]
     while k < n {
@@ -212,11 +243,12 @@ pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u
             assert(from + 4 * k == at + 4 * (low + k));
         }
         if here > target {
-            return low + k;
+            return (low + k, before);
         }
+        before = here;
         k += 1;
     }
-    high
+    (high, before)
 }
 
 /// Where `target` goes among the `count` targets of a tail at `at`: after every one not above it

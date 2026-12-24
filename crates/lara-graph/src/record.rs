@@ -47,7 +47,7 @@ mod extent;
 pub(crate) use extent::rank;
 mod make;
 #[cfg(verus_keep_ghost)]
-pub(crate) use make::laid_blank;
+pub(crate) use make::{laid_blank, made, made_as};
 mod packed;
 #[cfg(verus_keep_ghost)]
 mod places;
@@ -61,8 +61,9 @@ pub(crate) use packed::{peek_found, probe_found};
 #[cfg(verus_keep_ghost)]
 pub(crate) use places::*;
 mod unmake;
+pub(crate) use unmake::clear;
 #[cfg(verus_keep_ghost)]
-pub(crate) use unmake::{unmade, unmade_as};
+pub(crate) use unmake::{_VERUS_VERIFIED_clear, lemma_sole, unmade, unmade_as};
 mod tree;
 mod two;
 use tree::TREE;
@@ -769,33 +770,6 @@ pub(crate) open spec fn relisted<M: Memory>(after: &Store<M>, before: &Store<M>,
     &&& later.len() == heads.len()
     &&& tidy(after, labels, node, later)
     &&& contents(after, labels, node, later) == contents(before, labels, node, heads)
-}
-
-/// The store `after` node `node`, with `heads`, made the bucket `b`: only the node's record and
-/// list changed, and its heads hold what they held, then `b`'s, which is empty.
-pub(crate) open spec fn made<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket) -> bool {
-    &&& after.wf()
-    &&& after.id() == before.id()
-    &&& after.nodes() == before.nodes()
-    &&& after.spare() + 3 >= before.spare()
-    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
-    &&& forall|i: int| 0 <= i < before.nodes() && i != node ==> #[trigger] after.record_bytes(i) == before.record_bytes(i)
-    &&& room_of(after.record_bytes(node)) + 1 >= room_of(before.record_bytes(node))
-    &&& after.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
-        == before.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
-    &&& kept_apart(after.owned(), before.owned(), before.record_bytes(node))
-    &&& fresh_list(after.owned(), after.record_bytes(node), before.owned(), before.record_bytes(node))
-    &&& exists|at: (Seq<Head>, int)| #[trigger] made_as(after, before, labels, node, heads, b, at)
-}
-
-/// Node `node`'s heads, now `at.0`, hold what `heads` held, with `b`'s at `at.1`.
-pub(crate) open spec fn made_as<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket, at: (Seq<Head>, int)) -> bool {
-    &&& 0 <= at.1 <= heads.len()
-    &&& tidy(after, labels, node, at.0)
-    &&& contents(after, labels, node, at.0) == contents(before, labels, node, heads)
-        .insert(at.1, b.head_of().held(b.place_of().slot_of(), width_for(labels, b.head_of())))
-    &&& at.0[at.1] == b.head_of()
-    &&& places(after, node)[at.1] == b.place_of()
 }
 
 /// Keys of one rank are one key.

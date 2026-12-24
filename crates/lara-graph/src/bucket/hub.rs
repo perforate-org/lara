@@ -446,7 +446,12 @@ impl Path {
             assert(directory as int == directory_of(store, top as int, r));
             assert forall|a: nat| directory <= a < directory + 4 implies #[trigger] store.owned().dom().contains(a) by {}
         }
-        let leaves = header(store, directory).0;
+        // A lone directory is the top, whose header is read already.
+        let leaves = if level == 0 {
+            count_top
+        } else {
+            header(store, directory).0
+        };
         let leaf = entry_for(store, directory, leaves, target);
         let path = Self {
             upper,

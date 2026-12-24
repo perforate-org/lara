@@ -3,6 +3,7 @@
 
 mod between;
 mod delete;
+mod end;
 mod shrink;
 mod unlink;
 
