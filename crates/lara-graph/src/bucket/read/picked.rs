@@ -6,16 +6,16 @@ use super::Values;
 #[cfg(verus_keep_ghost)]
 use super::ascend::kept;
 #[cfg(verus_keep_ghost)]
-use super::{BUFFER, holds_part, target_at, value_at, value_read};
-use super::{Cursor, TARGETS, VALUES};
+use super::{BUFFER, chunk_targets, holds_part, target_at, value_at, value_read};
+use super::{Chunk, Cursor, VALUES};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::model::{bucket_edges, lemma_values_wide};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
+#[cfg(verus_keep_ghost)]
+use crate::store::PAGE;
 use crate::store::Store;
 use crate::store::le;
-#[cfg(verus_keep_ghost)]
-use crate::store::le::window;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -303,17 +303,18 @@ pub(super) fn seek<M: Memory>(
     Some(0)
 }
 
-/// Appends the value of each of the chunk's `sizes.0` edges in the read buffer to `target`,
+/// Appends the value of each of the chunk's edges in the read buffer to `target`,
 /// of `sizes.1` bytes, to `out`, after those `done` picked, and returns how many there are.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(o): Ghost<Seq<u8>>, Ghost(done): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>
     requires
         bytes@.len() == BUFFER,
-        sizes.0 <= 1024,
-        VALUES + sizes.1 * sizes.0 <= BUFFER,
+        sizes.0.len <= 2048,
+        sizes.0.ids.off(sizes.0.len as int) <= PAGE,
+        VALUES + sizes.1 * sizes.0.len <= BUFFER,
         sizes.1 <= 32,
-        part.len() == sizes.0,
-        holds_part(bytes@, part, Values::Read(sizes.1)),
+        part.len() == sizes.0.len,
+        holds_part(bytes@, part, Values::Read(sizes.1), sizes.0.ids),
         old(out)@ == o + picked(done, target).flatten(),
     ensures
         final(out)@ == o + picked(done + part, target).flatten(),
@@ -321,19 +322,24 @@ pub(super) fn seek<M: Memory>(
 ))]
 pub(super) fn pick_chunk(
     bytes: &[u8],
-    sizes: (usize, usize),
+    sizes: (Chunk, usize),
     target: u32,
     out: &mut Vec<u8>,
 ) -> usize {
-    let (n, width) = sizes;
+    let (chunk, width) = sizes;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
+        let ghost (n, ids) = (chunk.len, chunk.ids);
         assert(width * n >= 0 && width * 0 == 0) by (nonlinear_arith)
             requires width >= 0, n >= 0;
         assert(done + part.take(0) =~= done);
     }
-    let mut targets = le::slice(bytes, TARGETS, n * 4);
-    let mut values = le::slice(bytes, VALUES, width * n);
+    let mut targets = chunk.targets(bytes);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(targets@ =~= targets@.skip(0));
+    }
+    let mut values = le::slice(bytes, VALUES, width * chunk.len);
     let mut found: usize = 0;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -342,10 +348,10 @@ pub(super) fn pick_chunk(
     // Bound: slice: the part lies in `words`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
-        0 <= i <= n <= 1024 && VALUES + width * n <= BUFFER && width <= 32 && bytes@.len() == BUFFER,
+        0 <= i <= n <= 2048 && VALUES + width * n <= BUFFER && width <= 32 && bytes@.len() == BUFFER,
         part.len() == n,
-        holds_part(bytes@, part, Values::Read(width)),
-        targets@ == bytes@.subrange(TARGETS + 4 * i, TARGETS + 4 * n),
+        holds_part(bytes@, part, Values::Read(width), ids),
+        targets@ == chunk_targets(bytes@, n as int, ids).skip(i),
         values@ == bytes@.subrange(VALUES + width * i, VALUES + width * n),
         out@ == o + picked(done + part.take(i), target).flatten(),
         found + picked(done, target).len() == picked(done + part.take(i), target).len() && found <= i,
@@ -355,33 +361,30 @@ pub(super) fn pick_chunk(
         found + picked(done, target).len() == picked(done + part.take(i), target).len(),
     decreases n - i,
     ))]
+    #[expect(clippy::while_let_loop, reason = "Verus has no while let")]
     loop {
-        if targets.len() < 4 {
+        let Some((t, rest)) = targets.split_first() else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 if i < n {
-                    assert(targets@.len() == 4 * (n - i));
+                    assert(targets@.len() == n - i);
                     assert(false);
                 }
             }
             break;
-        }
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(width * i + width <= width * n) by (nonlinear_arith)
                 requires i < n, width >= 0;
             assert(width * (i + 1) == width * i + width) by (nonlinear_arith);
         }
-        let (word, rest) = targets.split_at(4);
         let (value, others) = le::split(values, width);
-        let t = le::u32_at(word, 0);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost seen = done + part.take(i);
             let ghost now = done + part.take(i + 1);
-            assert(word@ =~= bytes@.subrange(TARGETS + 4 * i, TARGETS + 4 * i + 4));
-            assert(window(word@, 0, 4) =~= word@);
-            assert(target_at(bytes@, i) == t);
+            assert(target_at(bytes@, i, ids) == t);
             assert(value_read(bytes@, i, Values::Read(width), part[i].1));
             assert(value@ =~= value_at(bytes@, i, width as int));
             assert(part[i] == (t, value@));
@@ -412,7 +415,7 @@ pub(super) fn pick_chunk(
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(rest@ =~= bytes@.subrange(TARGETS + 4 * (i + 1), TARGETS + 4 * n));
+            assert(rest@ =~= chunk_targets(bytes@, n as int, ids).skip(i + 1));
             assert(others@ =~= bytes@.subrange(VALUES + width * (i + 1), VALUES + width * n));
             i = i + 1;
         }

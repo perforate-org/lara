@@ -14,14 +14,13 @@ use crate::bucket::hub::Entry;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::hub::leaf_cap_of;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::merge::{key_of, lemma_key_of};
-#[cfg(verus_keep_ghost)]
 use crate::bucket::model::lemma_values_wide;
 use crate::bucket::read::room::Buffer;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::run::arrays_wf;
 use crate::bucket::{Bucket, Slot, Tier, array, hub, index};
 use crate::store::Store;
+use crate::store::ids::{Ids, Targets};
 use crate::store::le;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
@@ -51,6 +50,8 @@ struct Run {
     value: usize,
     /// How many are left.
     left: usize,
+    /// How wide each target is.
+    ids: Ids,
 }
 
 /// The value of an edge handed out: bytes the memory lent, or where the run being read holds it
@@ -64,11 +65,11 @@ pub(crate) enum Value<'g> {
     Own(Src, usize),
 }
 
-/// Edges the memory lent: their targets, four bytes each, and their values.
+/// Edges the memory lent: their targets and their values.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
 struct Lent<'g> {
-    targets: &'g [u8],
+    targets: Targets<'g>,
     values: &'g [u8],
 }
 
@@ -106,22 +107,20 @@ pub(crate) struct Edges<'g, M: Memory> {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// The `n` edges whose targets lie in `t` from `at`, four bytes each, and whose values lie in `v`
+/// The `n` edges whose targets lie in `t` from `at`, in `ids` each, and whose values lie in `v`
 /// from `value`, `w` bytes each.
-spec fn paired(t: Seq<u8>, v: Seq<u8>, at: int, value: int, n: int, w: int) -> Seq<(u32, Seq<u8>)> {
-    Seq::new(n as nat, |k: int| (u32_of(t.subrange(at + 4 * k, at + 4 * k + 4)), v.subrange(value + w * k, value + w * k + w)))
+spec fn paired(t: Seq<u8>, v: Seq<u8>, at: int, value: int, n: int, w: int, ids: Ids) -> Seq<(u32, Seq<u8>)> {
+    Seq::new(n as nat, |k: int| (ids.word(t.subrange(at + ids.off(k), at + ids.off(k) + ids.size())), v.subrange(value + w * k, value + w * k + w)))
 }
 
-/// The edges whose targets are the four-byte words of `t` and whose values are the `w` bytes
-/// each of `v`.
-spec fn lent_edges(t: Seq<u8>, v: Seq<u8>, w: int) -> Seq<(u32, Seq<u8>)> {
-    paired(t, v, 0, 0, t.len() as int / 4, w)
+/// The edges whose targets are `t` and whose values are the `w` bytes each of `v`.
+spec fn lent_edges(t: Seq<u32>, v: Seq<u8>, w: int) -> Seq<(u32, Seq<u8>)> {
+    Seq::new(t.len(), |k: int| (t[k], v.subrange(w * k, w * k + w)))
 }
 
 /// Targets `t` and values `v` of `w` bytes are whole edges.
-spec fn lent_ok(t: Seq<u8>, v: Seq<u8>, w: int) -> bool {
-    &&& t.len() % 4 == 0
-    &&& v.len() == w * (t.len() / 4)
+spec fn lent_ok(t: Seq<u32>, v: Seq<u8>, w: int) -> bool {
+    v.len() == w * t.len()
 }
 
 /// The bytes `src` names: the read buffer `buffer`, or the head or the inline bucket of `own`.
@@ -136,19 +135,19 @@ spec fn src_bytes(src: Src, buffer: Seq<u8>, own: ([u8; FULL], [u8; 20])) -> Seq
 /// The run's edges, with values of `w` bytes, lie within the bytes it names.
 spec fn run_ok(run: Run, w: int, buffer: Seq<u8>, own: ([u8; FULL], [u8; 20])) -> bool {
     let len = src_bytes(run.src, buffer, own).len();
-    &&& run.at + 4 * run.left <= len
+    &&& run.at + run.ids.off(run.left as int) <= len
     &&& run.value + w * run.left <= len
 }
 
 /// The run's edges not yet handed out, with values of `w` bytes.
 spec fn held_of(run: Run, w: int, buffer: Seq<u8>, own: ([u8; FULL], [u8; 20])) -> Seq<(u32, Seq<u8>)> {
     let bytes = src_bytes(run.src, buffer, own);
-    paired(bytes, bytes, run.at as int, run.value as int, run.left as int, w)
+    paired(bytes, bytes, run.at as int, run.value as int, run.left as int, w, run.ids)
 }
 
 /// A run with nothing left.
 spec fn spent() -> Run {
-    Run { src: Src::Buffer, at: 0, value: 0, left: 0 }
+    Run { src: Src::Buffer, at: 0, value: 0, left: 0, ids: Ids::Long }
 }
 
 impl<'g, M: Memory> Edges<'g, M> {
@@ -199,52 +198,49 @@ impl<'g, M: Memory> Edges<'g, M> {
 }
 
 /// The first of `n` edges, and the rest.
-proof fn lemma_first(t: Seq<u8>, v: Seq<u8>, at: int, value: int, n: int, w: int)
+proof fn lemma_first(t: Seq<u8>, v: Seq<u8>, at: int, value: int, n: int, w: int, ids: Ids)
     requires
         1 <= n,
         0 <= w,
     ensures
-        paired(t, v, at, value, n, w) == seq![(u32_of(t.subrange(at, at + 4)), v.subrange(value, value + w))]
-            + paired(t, v, at + 4, value + w, n - 1, w),
+        paired(t, v, at, value, n, w, ids) == seq![(ids.word(t.subrange(at, at + ids.size())), v.subrange(value, value + w))]
+            + paired(t, v, at + ids.size(), value + w, n - 1, w, ids),
 {
-    let all = paired(t, v, at, value, n, w);
-    let rest = paired(t, v, at + 4, value + w, n - 1, w);
+    let all = paired(t, v, at, value, n, w, ids);
+    let rest = paired(t, v, at + ids.size(), value + w, n - 1, w, ids);
     assert forall|k: int| 0 <= k < n - 1 implies #[trigger] rest[k] == all[k + 1] by {
         assert(w * (k + 1) == w + w * k) by (nonlinear_arith);
     }
     assert(w * 0 == 0);
-    assert(all =~= seq![(u32_of(t.subrange(at, at + 4)), v.subrange(value, value + w))] + rest);
+    assert(all =~= seq![(ids.word(t.subrange(at, at + ids.size())), v.subrange(value, value + w))] + rest);
 }
 
-/// Lent edges split after the first: the lent bytes past it are whole edges too.
-proof fn lemma_lent_first(t: Seq<u8>, v: Seq<u8>, w: int)
+/// Lent edges split after the first: what is lent past it is whole edges too.
+proof fn lemma_lent_first(t: Seq<u32>, v: Seq<u8>, w: int)
     requires
         lent_ok(t, v, w),
-        4 <= t.len(),
+        1 <= t.len(),
         0 <= w,
     ensures
         w <= v.len(),
-        lent_ok(t.subrange(4, t.len() as int), v.subrange(w, v.len() as int), w),
-        lent_edges(t, v, w) == seq![(u32_of(t.subrange(0, 4)), v.subrange(0, w))]
-            + lent_edges(t.subrange(4, t.len() as int), v.subrange(w, v.len() as int), w),
+        lent_ok(t.skip(1), v.subrange(w, v.len() as int), w),
+        lent_edges(t, v, w) == seq![(t[0], v.subrange(0, w))] + lent_edges(t.skip(1), v.subrange(w, v.len() as int), w),
 {
-    let n = t.len() as int / 4;
-    let t2 = t.subrange(4, t.len() as int);
+    let n = t.len() as int;
     let v2 = v.subrange(w, v.len() as int);
     assert(w * n == w + w * (n - 1)) by (nonlinear_arith);
     assert(0 <= w * (n - 1)) by (nonlinear_arith)
         requires 0 <= w, 1 <= n;
-    assert(t2.len() / 4 == n - 1);
-    lemma_first(t, v, 0, 0, n, w);
-    let a = paired(t, v, 4, w, n - 1, w);
-    let b = lent_edges(t2, v2, w);
-    assert forall|k: int| 0 <= k < n - 1 implies #[trigger] a[k] == b[k] by {
+    let all = lent_edges(t, v, w);
+    let b = lent_edges(t.skip(1), v2, w);
+    assert forall|k: int| 0 <= k < n - 1 implies all[k + 1] == #[trigger] b[k] by {
         assert(w * k + w <= w * (n - 1) && 0 <= w * k) by (nonlinear_arith)
             requires 0 <= k < n - 1, 0 <= w;
-        assert(t.subrange(4 + 4 * k, 4 + 4 * k + 4) =~= t2.subrange(4 * k, 4 * k + 4));
+        assert(w * (k + 1) == w + w * k) by (nonlinear_arith);
         assert(v.subrange(w + w * k, w + w * k + w) =~= v2.subrange(w * k, w * k + w));
     }
-    assert(a =~= b);
+    assert(w * 0 == 0);
+    assert(all =~= seq![(t[0], v.subrange(0, w))] + b);
 }
 
 /// Nothing lent is no edges.
@@ -266,42 +262,42 @@ proof fn lemma_spent(w: int, buffer: Seq<u8>, own: ([u8; FULL], [u8; 20]))
 }
 
 /// The `n` edges a memory lent from `arrays` are the run's edges there.
-proof fn lemma_lent_run<M: Memory>(store: &Store<M>, arrays: (u64, u64), n: int, w: int, t: Seq<u8>, v: Seq<u8>)
+proof fn lemma_lent_run<M: Memory>(store: &Store<M>, arrays: (u64, u64), n: int, w: int, t: Seq<u8>, v: Seq<u8>, ids: Ids)
     requires
         0 <= n,
         0 <= w,
-        t == bytes_of(store.owned(), arrays.0 as nat, (4 * n) as nat),
+        t == bytes_of(store.owned(), arrays.0 as nat, ids.off(n) as nat),
         v.len() == w * n,
         w > 0 && n > 0 ==> v == bytes_of(store.owned(), arrays.1 as nat, (w * n) as nat),
     ensures
-        lent_ok(t, v, w),
-        lent_edges(t, v, w) == run_edges(store, arrays, n, w),
+        lent_ok(ids.all(t), v, w),
+        lent_edges(ids.all(t), v, w) == run_edges(store, arrays, n, w, ids),
 {
-    let a = lent_edges(t, v, w);
-    let b = run_edges(store, arrays, n, w);
-    assert(t.len() / 4 == n);
+    let a = lent_edges(ids.all(t), v, w);
+    let b = run_edges(store, arrays, n, w, ids);
+    lemma_lent(store, arrays.0 as int, n, t, ids);
     assert forall|k: int| 0 <= k < n implies #[trigger] a[k] == b[k] by {
         assert(w * k + w <= w * n && 0 <= w * k) by (nonlinear_arith)
             requires 0 <= k < n, 0 <= w;
-        assert(t.subrange(4 * k, 4 * k + 4) =~= bytes_of(store.owned(), (arrays.0 + 4 * k) as nat, 4));
+        assert(ids.all(t)[k] == run_of(store, arrays.0 as int, n, ids)[k]);
         assert(v.subrange(w * k, w * k + w) =~= bytes_of(store.owned(), (arrays.1 + w * k) as nat, w as nat));
     }
     assert(a =~= b);
 }
 
 /// The `n` edges a read put into the read buffer `buf` are those it holds.
-proof fn lemma_held_run(buf: Seq<u8>, edges: Seq<(u32, Seq<u8>)>, n: int, w: int)
+proof fn lemma_held_run(buf: Seq<u8>, edges: Seq<(u32, Seq<u8>)>, n: int, w: int, ids: Ids)
     requires
         0 <= w,
         edges.len() == n,
-        holds_part(buf, edges, Values::Read(w as usize)),
+        holds_part(buf, edges, Values::Read(w as usize), ids),
         w <= 32,
     ensures
-        paired(buf, buf, TARGETS as int, VALUES as int, n, w) == edges,
+        paired(buf, buf, TARGETS as int, VALUES as int, n, w, ids) == edges,
 {
-    let a = paired(buf, buf, TARGETS as int, VALUES as int, n, w);
+    let a = paired(buf, buf, TARGETS as int, VALUES as int, n, w, ids);
     assert forall|k: int| 0 <= k < n implies #[trigger] a[k] == edges[k] by {
-        assert(target_at(buf, k) == edges[k].0);
+        assert(target_at(buf, k, ids) == edges[k].0);
         assert(value_read(buf, k, Values::Read(w as usize), edges[k].1));
     }
     assert(a =~= edges);
@@ -309,14 +305,14 @@ proof fn lemma_held_run(buf: Seq<u8>, edges: Seq<(u32, Seq<u8>)>, n: int, w: int
 
 } // verus!
 
-/// The `n` edges at `arrays`, with values of `width` bytes: lent by the memory, or read into the
+/// The `n` edges at `run.0`, with values of `width` bytes: lent by the memory, or read into the
 /// buffer when it does not lend them.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        arrays_wf(store, arrays, n as int, width as int),
-        4 * n <= PAGE,
+        arrays_wf(store, run.0, n as int, width as int, run.1),
+        run.1.off(n as int) <= PAGE,
         width * n <= PAGE,
         width <= 32,
     ensures
@@ -324,7 +320,7 @@ proof fn lemma_held_run(buf: Seq<u8>, edges: Seq<(u32, Seq<u8>)>, n: int, w: int
         forall|own: ([u8; FULL], [u8; 20])| #[trigger] run_ok(r.2, width as int, final(lease).buffer@, own),
         forall|own: ([u8; FULL], [u8; 20])| lent_edges(r.0@, r.1@, width as int)
             + #[trigger] held_of(r.2, width as int, final(lease).buffer@, own)
-            == run_edges(store, arrays, n as int, width as int),
+            == run_edges(store, run.0, n as int, width as int, run.1),
         final(lease).room == old(lease).room,
         old(lease).buffer@.len() <= BUFFER ==> final(lease).buffer@.len() <= BUFFER,
         old(lease).buffer@.len() == BUFFER ==> {
@@ -334,19 +330,20 @@ proof fn lemma_held_run(buf: Seq<u8>, edges: Seq<(u32, Seq<u8>)>, n: int, w: int
 ))]
 fn read_edges<'g, M: Memory>(
     store: &'g Store<M>,
-    arrays: (u64, u64),
+    run: ((u64, u64), Ids),
     n: usize,
     width: usize,
     lease: &mut Lease<'g>,
-) -> (&'g [u8], &'g [u8], Run) {
-    let lent = spot::lent(store, arrays, n, width);
+) -> (Targets<'g>, &'g [u8], Run) {
+    let (arrays, ids) = run;
+    let lent = spot::lent(store, arrays, n, width, ids);
     if let Some((targets, values)) = lent {
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_lent_run(store, arrays, n as int, width as int, targets@, values@);
+            lemma_lent_run(store, arrays, n as int, width as int, targets.spelled(), values@, ids);
             assert forall|own: ([u8; FULL], [u8; 20])| lent_edges(targets@, values@, width as int)
                 + #[trigger] held_of(spent(), width as int, lease.buffer@, own)
-                == run_edges(store, arrays, n as int, width as int) by {
+                == run_edges(store, arrays, n as int, width as int, ids) by {
                 lemma_spent(width as int, lease.buffer@, own);
                 assert(lent_edges(targets@, values@, width as int) + held_of(spent(), width as int, lease.buffer@, own)
                     =~= lent_edges(targets@, values@, width as int));
@@ -363,6 +360,7 @@ fn read_edges<'g, M: Memory>(
                 at: 0,
                 value: 0,
                 left: 0,
+                ids: Ids::Long,
             },
         );
     }
@@ -374,26 +372,33 @@ fn read_edges<'g, M: Memory>(
             assert(store.owns(arrays.1 as int, 0));
         }
     }
-    read_run(store, arrays, n, Values::Read(width), &mut lease.buffer);
+    read_run(
+        store,
+        (arrays, ids),
+        n,
+        Values::Read(width),
+        &mut lease.buffer,
+    );
     let run = Run {
         src: Src::Buffer,
         at: TARGETS,
         value: VALUES,
         left: n,
+        ids,
     };
     #[cfg(verus_keep_ghost)]
     proof! {
         let w = width as int;
-        let edges = run_edges(store, arrays, n as int, w);
-        lemma_run_read(store, lease.buffer@, arrays, arrays.1, n as int, w, Values::Read(width));
-        lemma_held_run(lease.buffer@, edges, n as int, w);
+        let edges = run_edges(store, arrays, n as int, w, ids);
+        lemma_run_read(store, lease.buffer@, arrays, arrays.1, n as int, w, Values::Read(width), ids);
+        lemma_held_run(lease.buffer@, edges, n as int, w, ids);
         lemma_none(w);
         assert forall|own: ([u8; FULL], [u8; 20])| lent_edges(Seq::empty(), Seq::empty(), w)
             + #[trigger] held_of(run, w, lease.buffer@, own) == edges by {
             assert(lent_edges(Seq::empty(), Seq::empty(), w) + held_of(run, w, lease.buffer@, own) =~= edges);
         }
     }
-    (&[], &[], run)
+    (Targets::none(), &[], run)
 }
 
 /// The edges of the hub's leaf `entry`, with values of `width` bytes, as [`read_edges`] reads
@@ -423,24 +428,29 @@ fn read_leaf<'g, M: Memory>(
     entry: Entry,
     width: usize,
     lease: &mut Lease<'g>,
-) -> (usize, (&'g [u8], &'g [u8], Run)) {
+) -> (usize, (Targets<'g>, &'g [u8], Run)) {
     #[cfg(verus_keep_ghost)]
     proof! {
         let w = width as int;
         lemma_leaf_arrays(store, entry, w);
-        lemma_leaf(w, entry.sorted + entry.tail);
+        lemma_leaf(w, entry.sorted + entry.tail, entry.ids);
     }
     let n = index(entry.len());
-    let values = hub::value_at(entry.leaf, 0, width);
+    let values = hub::value_at(entry.run(), 0, width);
     #[cfg(verus_keep_ghost)]
     proof! {
         let w = width as int;
-        let cap = leaf_cap_of(w);
-        assert(values == leaf_arrays(entry.leaf, w).1);
+        let z = entry.ids.size();
+        let cap = leaf_cap_of(w, entry.ids);
+        entry.ids.lemma_off(cap);
+        assert(values == leaf_arrays(entry.leaf, w, entry.ids).1);
         assert(w * n <= PAGE) by (nonlinear_arith)
-            requires 4 * cap + w * n <= PAGE, 0 <= cap;
+            requires z * cap + w * n <= PAGE, 0 <= cap, 2 <= z;
     }
-    (n, read_edges(store, (entry.leaf, values), n, width, lease))
+    (
+        n,
+        read_edges(store, ((entry.leaf, values), entry.ids), n, width, lease),
+    )
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -459,7 +469,7 @@ impl<'g, M: Memory> Edges<'g, M> {
     ))]
     fn plain(
         at_width: (&'g Store<M>, usize),
-        part: (&'g [u8], &'g [u8], Run),
+        part: (Targets<'g>, &'g [u8], Run),
         lease: Lease<'g>,
         own: ([u8; FULL], [u8; 20]),
     ) -> Self {
@@ -516,7 +526,7 @@ impl<'g, M: Memory> Edges<'g, M> {
     ))]
     fn reading(
         at_width: (&'g Store<M>, usize),
-        part: (&'g [u8], &'g [u8], Run),
+        part: (Targets<'g>, &'g [u8], Run),
         at: (Cursor, Lease<'g>),
         own: ([u8; FULL], [u8; 20]),
     ) -> Self {
@@ -565,13 +575,14 @@ impl<'g, M: Memory> Edges<'g, M> {
         let r = Self::plain(
             (store, 0),
             (
-                &[],
+                Targets::none(),
                 &[],
                 Run {
                     src: Src::Buffer,
                     at: 0,
                     value: 0,
                     left: 0,
+                    ids: Ids::Long,
                 },
             ),
             lease,
@@ -585,14 +596,15 @@ impl<'g, M: Memory> Edges<'g, M> {
     }
 
     /// The edges of an inline bucket whose head, `bytes`, holds them in a slot of `shape.0`
-    /// bytes, `shape.1` of them, with values of `width` bytes.
+    /// bytes, `shape.1.0` of them with targets of `shape.1.1` each and values of `width` bytes.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Ghost(bucket): Ghost<Bucket>
         requires
             bucket.ok(at_room.0, node, model),
-            bucket.place_of().slot_of() == Slot::Fit(shape.0),
+            bucket.place_of().slot_of().size() == shape.0,
             bucket.head_of().written(Slot::Fit(shape.0), bytes@),
             bucket.head_of().is_inline(),
-            shape.1 == bucket.head_of().count_spec(),
+            shape.1.0 == bucket.head_of().count_spec(),
+            shape.1.1 == bucket.head_of().ids_spec(),
             width == model.size(),
         ensures
             r.left() == bucket.edges_in(at_room.0, model),
@@ -600,38 +612,45 @@ impl<'g, M: Memory> Edges<'g, M> {
     pub(crate) fn head(
         at_room: (&'g Store<M>, &'g Buffer),
         bytes: [u8; FULL],
-        shape: (u8, usize),
+        shape: (u8, (usize, Ids)),
         width: usize,
     ) -> Self {
         let (store, room) = at_room;
-        let (size, count) = shape;
+        let (size, (count, ids)) = shape;
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_head_bytes(store, node, bucket, model, bytes@, size);
         }
-        let values = 3 + Slot::Fit(size).cap_bytes(width);
+        let values = 3 + Slot::Fit(size).cap_bytes(ids, width);
         let run = Run {
             src: Src::Head,
             at: 3,
             value: values,
             left: count,
+            ids,
         };
         let lease = Lease::of(room);
         let few = [0; 20];
         #[cfg(verus_keep_ghost)]
         proof! {
             let (w, n) = (width as int, count as int);
+            ids.lemma_off(n);
             assert(n * w == w * n) by (nonlinear_arith);
             lemma_none(w);
             let e = bucket.edges_in(store, model);
             let held = held_of(run, w, lease.buffer@, (bytes, few));
             assert forall|k: int| 0 <= k < n implies #[trigger] held[k] == e[k] by {
-                assert(window(bytes@, 3 + 4 * k, 4) =~= bytes@.subrange(3 + 4 * k, 3 + 4 * k + 4));
+                assert(window(bytes@, 3 + ids.off(k), ids.size()) =~= bytes@.subrange(3 + ids.off(k), 3 + ids.off(k) + ids.size()));
             }
             assert(held =~= e);
             assert(Seq::<(u32, Seq<u8>)>::empty() + held =~= e);
         }
-        Self::plain((store, width), (&[], &[], run), lease, (bytes, few))
+        Self::plain(
+            (store, width),
+            (Targets::none(), &[], run),
+            lease,
+            (bytes, few),
+        )
     }
 
     /// The edges of `bucket`, an inline one, with values of `width` bytes.
@@ -652,7 +671,7 @@ impl<'g, M: Memory> Edges<'g, M> {
             bucket.lemma_ok(store, node, model);
             lemma_values_wide(store, node, bucket, model);
         }
-        let Tier::Inline { count, data } = bucket.head.tier else {
+        let Tier::Inline { count, ids, data } = bucket.head.tier else {
             return Self::none(store, room);
         };
         let n = usize::from(count);
@@ -660,12 +679,13 @@ impl<'g, M: Memory> Edges<'g, M> {
         proof! {
             crate::bucket::head::lemma_fitted(bucket.head, bucket.place_of().slot_of());
         }
-        let values = bucket.slot().cap_bytes(width);
+        let values = bucket.slot().cap_bytes(ids, width);
         let run = Run {
             src: Src::Few,
             at: 0,
             value: values,
             left: n,
+            ids,
         };
         let lease = Lease::of(room);
         #[cfg(verus_keep_ghost)]
@@ -673,29 +693,36 @@ impl<'g, M: Memory> Edges<'g, M> {
             let slot = bucket.place_of().slot_of();
             let w = width as int;
             bucket.head_of().lemma_inline(slot, model);
-            slot.lemma_room(n as int, w);
+            slot.lemma_room(n as int, w, ids);
+            let z = ids.size();
+            ids.lemma_off(n as int);
             bucket.lemma_inline_edges(store, model);
             let edges = bucket.edges_of(model);
             assert(n * w <= 20) by (nonlinear_arith)
-                requires n * (4 + w) <= 20, 0 <= w;
+                requires n * (z + w) <= 20, 0 <= w, 2 <= z, 0 <= n;
             assert(n * w == w * n) by (nonlinear_arith);
-            let words = data@.subrange(0, 4 * n);
+            let words = ids.all(data@.subrange(0, ids.off(n as int)));
+            ids.lemma_part(data@, 0, n as int);
             let vals = data@.subrange(values as int, values + n * w);
             let held = held_of(run, w, lease.buffer@, ([0; FULL], data));
             assert(edges.len() == n);
             assert forall|k: int| 0 <= k < n implies #[trigger] held[k] == edges[k] by {
-                lemma_key_of(words, k);
-                assert(edges[k] == (key_of(words, k), vals.subrange(w * k, w * k + w)));
+                assert(edges[k] == (words[k], vals.subrange(w * k, w * k + w)));
+                assert(words[k] == ids.all(data@)[k]);
                 assert(w * k + w <= n * w && 0 <= w * k) by (nonlinear_arith)
                     requires 0 <= k < n, 0 <= w;
-                assert(words.subrange(4 * k, 4 * k + 4) =~= data@.subrange(4 * k, 4 * k + 4));
                 assert(vals.subrange(w * k, w * k + w) =~= data@.subrange(values + w * k, values + w * k + w));
             }
             assert(held =~= edges);
             lemma_none(w);
             assert(Seq::<(u32, Seq<u8>)>::empty() + held =~= edges);
         }
-        Self::plain((store, width), (&[], &[], run), lease, ([0; FULL], data))
+        Self::plain(
+            (store, width),
+            (Targets::none(), &[], run),
+            lease,
+            ([0; FULL], data),
+        )
     }
 
     /// The edges of `bucket`, with values of `width` bytes.
@@ -725,23 +752,29 @@ impl<'g, M: Memory> Edges<'g, M> {
                 proof_with!(Ghost(node), Ghost(model));
                 Self::few(at_room, bucket, width)
             }
-            Tier::Array { count, class, at } => {
+            Tier::Array {
+                count,
+                class,
+                at,
+                ids,
+            } => {
                 let n = usize::from(count);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     lemma_arrays(store, bucket.head_of(), width as int, n as int);
                 }
-                let values = array::values_of(class, at, width);
+                let values = array::values_of(class, at, width, ids);
                 let mut lease = Lease::of(room);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let w = width as int;
                     class.lemma_valid();
                     assert(arrays_of(bucket.head_of(), w) == (at, values));
-                    assert(4 * n + w * n <= PAGE);
+                    ids.lemma_off(n as int);
+                    assert(ids.off(n as int) + w * n <= PAGE);
                 }
                 let (lent, lent_values, run) =
-                    read_edges(store, (at, values), n, width, &mut lease);
+                    read_edges(store, ((at, values), ids), n, width, &mut lease);
                 let r = Self::plain(
                     (store, width),
                     (lent, lent_values, run),
@@ -778,13 +811,14 @@ impl<'g, M: Memory> Edges<'g, M> {
                 let r = Self::reading(
                     (store, width),
                     (
-                        &[],
+                        Targets::none(),
                         &[],
                         Run {
                             src: Src::Buffer,
                             at: 0,
                             value: 0,
                             left: 0,
+                            ids: Ids::Long,
                         },
                     ),
                     (cursor, lease),
@@ -843,23 +877,19 @@ impl<'g, M: Memory> Edges<'g, M> {
         proof! {
             use_type_invariant(&*self);
         }
-        let (first, rest) = self.lent.targets.split_at_checked(4)?;
+        let (t, rest) = self.lent.targets.split_first()?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost (whole, values) = (self.lent.targets@, self.lent.values@);
             lemma_lent_first(whole, values, self.width as int);
-            assert(first@ =~= whole.subrange(0, 4));
-            assert(rest@ =~= whole.subrange(4, whole.len() as int));
         }
         let (value, others) = self.lent.values.split_at_checked(self.width)?;
         self.lent = Lent {
             targets: rest,
             values: others,
         };
-        let t = le::u32_at(first, 0);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(window(first@, 0, 4) =~= first@);
             assert(value@ =~= values.subrange(0, self.width as int));
             assert(others@ =~= values.subrange(self.width as int, values.len() as int));
             assert(old(self).left() =~= seq![(t, value@)] + self.left());
@@ -903,15 +933,17 @@ impl<'g, M: Memory> Edges<'g, M> {
                 requires 0 <= w, 1 <= n;
             use_type_invariant(&*self);
             assert(bytes@.len() <= BUFFER);
-            lemma_first(bytes@, bytes@, run.at as int, run.value as int, n, w);
-            assert(window(bytes@, run.at as int, 4) =~= bytes@.subrange(run.at as int, run.at + 4));
+            lemma_first(bytes@, bytes@, run.at as int, run.value as int, n, w, run.ids);
+            run.ids.lemma_off(n);
+            assert(window(bytes@, run.at as int, run.ids.size()) =~= bytes@.subrange(run.at as int, run.at + run.ids.size()));
         }
-        let t = le::u32_at(bytes, run.at);
+        let t = run.ids.at(bytes, run.at);
         self.run = Run {
             src: run.src,
-            at: run.at + 4,
+            at: run.at + run.ids.len(),
             value: run.value + self.width,
             left: run.left - 1,
+            ids: run.ids,
         };
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1102,7 +1134,7 @@ impl<'g, M: Memory> Edges<'g, M> {
             let Lent { targets, values } = core::mem::replace(
                 &mut self.lent,
                 Lent {
-                    targets: &[],
+                    targets: Targets::none(),
                     values: &[],
                 },
             );
@@ -1112,13 +1144,14 @@ impl<'g, M: Memory> Edges<'g, M> {
             let bytes = self.bytes(run.src);
             let held = (
                 run.left
-                    .checked_mul(4)
+                    .checked_mul(run.ids.len())
                     .and_then(|n| bytes.get(run.at..run.at.checked_add(n)?)),
                 run.left
                     .checked_mul(self.width)
                     .and_then(|n| bytes.get(run.value..run.value.checked_add(n)?)),
             );
             if let (Some(targets), Some(values)) = held {
+                let targets = Targets::new(targets, run.ids);
                 acc = walk((targets, values), self.width, acc, &mut f);
                 self.run.left = 0;
             }
@@ -1135,59 +1168,54 @@ impl<'g, M: Memory> Edges<'g, M> {
 #[cfg_attr(verus_keep_ghost, verifier::external)]
 #[inline]
 fn walk<B>(
-    lent: (&[u8], &[u8]),
+    lent: (Targets<'_>, &[u8]),
     width: usize,
     init: B,
     f: &mut impl FnMut(B, u32, &[u8]) -> B,
 ) -> B {
-    // Values this wide are walked with the width known to the compiler.
-    match width {
-        0 => {
-            let mut acc = init;
-            // Bound: slice: the lent targets.
-            for target in lent.0.as_chunks::<4>().0 {
-                acc = f(acc, u32::from_le_bytes(*target), &[]);
-            }
-            acc
-        }
-        4 => walk_wide::<4, B>(lent, init, f),
-        8 => walk_wide::<8, B>(lent, init, f),
-        16 => walk_wide::<16, B>(lent, init, f),
-        _ => {
-            let mut acc = init;
-            // Bound: slice: the lent targets.
-            for (target, value) in lent
-                .0
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(lent.1.chunks_exact(width))
-            {
-                acc = f(acc, u32::from_le_bytes(*target), value);
-            }
-            acc
-        }
+    let (targets, values) = lent;
+    let (words, ids) = targets.parts();
+    match ids {
+        Ids::Short => walk_words::<2, B>((words, values), width, init, |word, acc, value| {
+            f(acc, u32::from(u16::from_le_bytes(word)), value)
+        }),
+        Ids::Long => walk_words::<4, B>((words, values), width, init, |word, acc, value| {
+            f(acc, u32::from_le_bytes(word), value)
+        }),
     }
 }
 
-/// [`walk`] for values of `W` bytes.
+/// [`walk`] over targets of `T` bytes each, a loop for each common width of values.
 #[cfg_attr(verus_keep_ghost, verifier::external)]
 #[inline]
-fn walk_wide<const W: usize, B>(
+fn walk_words<const T: usize, B>(
     lent: (&[u8], &[u8]),
+    width: usize,
     init: B,
-    f: &mut impl FnMut(B, u32, &[u8]) -> B,
+    mut f: impl FnMut([u8; T], B, &[u8]) -> B,
 ) -> B {
-    let mut acc = init;
-    // Bound: slice: the lent targets.
-    for (target, value) in lent
-        .0
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(lent.1.as_chunks::<W>().0)
-    {
-        acc = f(acc, u32::from_le_bytes(*target), value);
+    let words = lent.0.as_chunks::<T>().0.iter();
+    match width {
+        0 => words.fold(init, |acc, word| f(*word, acc, &[])),
+        4 => zipped(words, lent.1.as_chunks::<4>().0.iter(), init, f),
+        8 => zipped(words, lent.1.as_chunks::<8>().0.iter(), init, f),
+        16 => zipped(words, lent.1.as_chunks::<16>().0.iter(), init, f),
+        _ => words
+            .zip(lent.1.chunks_exact(width))
+            .fold(init, |acc, (word, value)| f(*word, acc, value)),
     }
-    acc
+}
+
+/// [`walk_words`] over values of `W` bytes each, `W` known when compiled.
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+#[inline]
+fn zipped<const T: usize, const W: usize, B>(
+    words: core::slice::Iter<'_, [u8; T]>,
+    values: core::slice::Iter<'_, [u8; W]>,
+    init: B,
+    mut f: impl FnMut([u8; T], B, &[u8]) -> B,
+) -> B {
+    words
+        .zip(values)
+        .fold(init, |acc, (word, value)| f(*word, acc, value))
 }

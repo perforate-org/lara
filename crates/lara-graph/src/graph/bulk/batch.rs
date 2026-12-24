@@ -25,6 +25,8 @@ use crate::record::Record;
 use crate::record::{places, relisted, room_of, same_front};
 #[cfg(verus_keep_ghost)]
 use crate::store::Store;
+#[cfg(verus_keep_ghost)]
+use crate::store::ids::Ids;
 use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -999,6 +1001,10 @@ impl<M: Memory> Graph<M> {
             has_key(final(self).heads@, n, key),
             r == bucket_at(&final(self).store, final(self).heads@, n, key_at(final(self).heads@, n, key)),
     ))]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the edge goes in and the bucket stays right"
+    )]
     #[inline(never)]
     fn put_into(&mut self, bucket: Bucket, ends: (NodeId, NodeId), value: &[u8]) -> Bucket {
         let (owner, other) = ends;
@@ -1011,7 +1017,7 @@ impl<M: Memory> Graph<M> {
             self.lemma_bucket_of(n, key);
             self.labels.lemma_narrow(key.label_of());
         }
-        let mut bucket = match bucket.widening(width) {
+        let mut bucket = match bucket.widening(width, other.id()) {
             Some(size) => {
                 let Some(mut record) = Record::read(&self.store, owner.id()) else {
                     #[cfg(verus_keep_ghost)]
@@ -1030,7 +1036,11 @@ impl<M: Memory> Graph<M> {
                     bucket.head_of().lemma_laid_full(bucket.place_of().slot_of(), width);
                 }
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(h0[n]), Ghost(j));
+                proof_with!(
+                    Ghost(h0[n]),
+                    Ghost(j),
+                    Ghost(Ids::holding_spec(other.number()))
+                );
                 let wide = record.widen(
                     &mut self.store,
                     &mut self.scratch,

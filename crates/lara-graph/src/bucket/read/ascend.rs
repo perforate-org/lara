@@ -11,7 +11,7 @@ use super::sink::Until;
 use super::spot::lent;
 #[cfg(verus_keep_ghost)]
 use super::*;
-use super::{BUFFER, Chunk, Cursor, TARGETS, VALUES, Values, read_run};
+use super::{BUFFER, Chunk, Cursor, VALUES, Values, read_run};
 use crate::bucket::hub::Entry;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::hub::lemma_order_below;
@@ -20,17 +20,18 @@ use crate::bucket::hub::lemma_tail_named;
 use crate::bucket::merge;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::merge::{
-    ascending, by_target, holds, indices, key_of, lemma_key_of, lemma_map_multiset, named, tail_wf,
+    ascending, by_target, holds, indices, key_of, lemma_map_multiset, named, tail_wf,
 };
 #[cfg(verus_keep_ghost)]
 use crate::bucket::model::lemma_values_wide;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::run::lemma_sorted_run;
-#[cfg(verus_keep_ghost)]
-use crate::bucket::search::run_ascending;
 use crate::bucket::search::search;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::search::{nth_of, run_ascending};
 use crate::bucket::{Bucket, TAIL_ROOM, Tier, array, index};
 use crate::store::Store;
+use crate::store::ids::Targets;
 use crate::store::le;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
@@ -48,6 +49,9 @@ pub(crate) use halt::{Halt, broke};
 #[cfg(verus_keep_ghost)]
 pub(crate) use halt::{beneath, handed_within, kept_in, lemma_within, rising_within, under};
 pub(crate) use inline::Quick;
+#[cfg(verus_keep_ghost)]
+use run::_VERUS_VERIFIED_emit;
+pub(crate) use run::emit;
 #[cfg(verus_keep_ghost)]
 use run::{lemma_emit_stopped, lemma_pushed};
 pub(crate) use walk::Walk;
@@ -90,19 +94,21 @@ proof fn lemma_kept_add(a: Seq<(u32, Seq<u8>)>, b: Seq<(u32, Seq<u8>)>, from: in
 
 /// The run of `count` edges at `arrays` past its first `s` is the run of the rest at `rest`,
 /// `s` targets and values on.
-proof fn lemma_run_skip<M: Memory>(store: &Store<M>, arrays: (u64, u64), rest: (u64, u64), count: int, s: int, width: int)
+proof fn lemma_run_skip<M: Memory>(store: &Store<M>, arrays: (u64, u64), rest: (u64, u64), count: int, s: int, width: int, ids: Ids)
     requires
         0 <= s <= count,
         0 <= width,
-        rest.0 == arrays.0 + 4 * s,
+        rest.0 == arrays.0 + ids.off(s),
         s < count ==> rest.1 == arrays.1 + width * s,
     ensures
-        run_edges(store, rest, count - s, width) == run_edges(store, arrays, count, width).skip(s),
+        run_edges(store, rest, count - s, width, ids) == run_edges(store, arrays, count, width, ids).skip(s),
 {
-    let all = run_edges(store, arrays, count, width);
-    let part = run_edges(store, rest, count - s, width);
+    let all = run_edges(store, arrays, count, width, ids);
+    let part = run_edges(store, rest, count - s, width, ids);
     assert forall|k: int| 0 <= k < count - s implies #[trigger] part[k] == all.skip(s)[k] by {
-        assert(rest.0 + 4 * k == arrays.0 + 4 * (s + k));
+        assert(rest.0 + ids.off(k) == arrays.0 + ids.off(s + k)) by {
+            ids.lemma_off(k);
+        }
         assert(rest.1 + width * k == arrays.1 + width * (s + k)) by (nonlinear_arith)
             requires rest.1 == arrays.1 + width * s;
     }
@@ -123,21 +129,21 @@ proof fn lemma_sorted_skip(edges: Seq<(u32, Seq<u8>)>, s: int)
 }
 
 /// A run's edges are those of its targets and values lent where they lie.
-proof fn lemma_lent<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w: int, words: Seq<u8>, values: Seq<u8>)
+proof fn lemma_lent<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w: int, words: Seq<u8>, values: Seq<u8>, ids: Ids)
     requires
         0 <= count,
         0 <= w,
-        sorted(run_edges(store, run, count, w)),
-        words == bytes_of(store.owned(), run.0 as nat, (4 * count) as nat),
+        sorted(run_edges(store, run, count, w, ids)),
+        words == bytes_of(store.owned(), run.0 as nat, (ids.off(count)) as nat),
         values.len() == w * count,
         w > 0 && count > 0 ==> values == bytes_of(store.owned(), run.1 as nat, (w * count) as nat),
     ensures
-        forall|k: int| 0 <= k < count ==> #[trigger] run_edges(store, run, count, w)[k]
-            == (key_of(words, k), values.subrange(w * k, w * k + w)),
-        ordered(targets(run_edges(store, run, count, w))),
+        forall|k: int| 0 <= k < count ==> #[trigger] run_edges(store, run, count, w, ids)[k]
+            == (key_of(ids.all(words), k), values.subrange(w * k, w * k + w)),
+        ordered(targets(run_edges(store, run, count, w, ids))),
 {
-    let part = run_edges(store, run, count, w);
-    lemma_lent_pairs(store, run, count, w, words, values);
+    let part = run_edges(store, run, count, w, ids);
+    lemma_lent_pairs(store, run, count, w, words, values, ids);
     assert forall|a: int, b: int| 0 <= a <= b < count implies #[trigger] targets(part)[a] <= #[trigger] targets(part)[b] by {
         assert(part[a].0 <= part[b].0);
     }
@@ -145,24 +151,24 @@ proof fn lemma_lent<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w:
 
 /// The run of `count` edges a memory lent from `run`, as `words` and `values`, is the run's
 /// edges, sorted or not.
-pub(super) proof fn lemma_lent_pairs<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w: int, words: Seq<u8>, values: Seq<u8>)
+pub(super) proof fn lemma_lent_pairs<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w: int, words: Seq<u8>, values: Seq<u8>, ids: Ids)
     requires
         0 <= count,
         0 <= w,
-        words == bytes_of(store.owned(), run.0 as nat, (4 * count) as nat),
+        words == bytes_of(store.owned(), run.0 as nat, (ids.off(count)) as nat),
         values.len() == w * count,
         w > 0 && count > 0 ==> values == bytes_of(store.owned(), run.1 as nat, (w * count) as nat),
     ensures
-        forall|k: int| 0 <= k < count ==> #[trigger] run_edges(store, run, count, w)[k]
-            == (key_of(words, k), values.subrange(w * k, w * k + w)),
+        forall|k: int| 0 <= k < count ==> #[trigger] run_edges(store, run, count, w, ids)[k]
+            == (key_of(ids.all(words), k), values.subrange(w * k, w * k + w)),
 {
-    let part = run_edges(store, run, count, w);
+    let part = run_edges(store, run, count, w, ids);
+    super::lemma_lent(store, run.0 as int, count, words, ids);
     assert forall|k: int| 0 <= k < count implies #[trigger] part[k]
-        == (key_of(words, k), values.subrange(w * k, w * k + w)) by {
-        lemma_key_of(words, k);
+        == (key_of(ids.all(words), k), values.subrange(w * k, w * k + w)) by {
+        assert(ids.all(words)[k] == run_of(store, run.0 as int, count, ids)[k]);
         assert(w * k + w <= w * count && 0 <= w * k) by (nonlinear_arith)
             requires 0 <= k < count, 0 <= w;
-        assert(words.subrange(4 * k, 4 * k + 4) =~= bytes_of(store.owned(), (run.0 + 4 * k) as nat, 4));
         assert(values.subrange(w * k, w * k + w) =~= bytes_of(store.owned(), (run.1 + w * k) as nat, w as nat));
     }
 }
@@ -759,6 +765,10 @@ fn visit_taken<M: Memory, B, S: Until<B>>(
         final(walk).till() == old(walk).till(),
         under(final(walk).noted(), sizes.2 as int, r matches Some(Halt::Past)),
 ))]
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of the lines are the proof that each edge is handed out once, in order"
+)]
 fn visit_array<M: Memory, B, S: Until<B>>(
     bucket: &Bucket,
     store: &Store<M>,
@@ -766,7 +776,13 @@ fn visit_array<M: Memory, B, S: Until<B>>(
     sizes: (usize, u32, u32),
     walk: &mut Walk<S>,
 ) -> Option<Halt<B>> {
-    let Tier::Array { count, class, at } = bucket.head.tier else {
+    let Tier::Array {
+        count,
+        class,
+        at,
+        ids,
+    } = bucket.head.tier
+    else {
         return None;
     };
     let width = sizes.0;
@@ -782,45 +798,57 @@ fn visit_array<M: Memory, B, S: Until<B>>(
     proof_decl! {
         let ghost w = width as int;
         lemma_arrays(store, bucket.head_of(), w, n as int);
+        ids.lemma_off(n as int);
         let ghost edges = bucket_edges(store, *bucket, model);
     }
-    let values_at = array::values_of(class, at, width);
+    let values_at = array::values_of(class, at, width, ids);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost arrays = arrays_of(bucket.head_of(), w);
-        lemma_sorted_run(store, arrays, n as int, w);
+        lemma_sorted_run(store, arrays, n as int, w, ids);
         assert(arrays == (at, values_at));
     }
     let skip = if sizes.1 == 0 {
         0
     } else {
-        search(store, at, u32::from(count), sizes.1 - 1)
+        search(store, (at, ids), u32::from(count), sizes.1 - 1)
     };
     let s = index(skip);
     let left = n - s;
     let values_from = if skip < u32::from(count) {
-        array::value_at(class, at, skip, width)
+        array::value_at(class, at, skip, width, ids)
     } else {
         values_at
     };
-    let rest = (at + u64::from(skip) * 4, values_from);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        ids.lemma_off(s as int);
+        ids.lemma_off(left as int);
+        assert(skip * ids.size() == ids.off(s as int)) by (nonlinear_arith)
+            requires ids.off(s as int) == ids.size() * s, s == skip;
+    }
+    let rest = (at + ids.offset(skip), values_from);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost part = edges.skip(s as int);
-        assert(edges == run_edges(store, arrays, n as int, w));
+        assert(edges == run_edges(store, arrays, n as int, w, ids));
         assert forall|k: int| 0 <= k < s implies #[trigger] edges[k].0 < sizes.1 by {
-            assert(edges[k].0 == word_of(store, at + 4 * k));
+            assert(edges[k].0 == nth_of(store, at as int, k, ids));
         }
-        lemma_run_skip(store, arrays, rest, n as int, s as int, w);
+        ids.lemma_off(s as int);
+        ids.lemma_off(left as int);
+        assert(ids.off(s as int) + ids.off(left as int) == ids.off(n as int)) by (nonlinear_arith)
+            requires left == n - s;
+        lemma_run_skip(store, arrays, rest, n as int, s as int, w, ids);
         lemma_sorted_skip(edges, s as int);
         lemma_kept_below(edges, s as int, sizes.1 as int);
         assert(w * left <= w * n) by (nonlinear_arith)
             requires 0 <= w, 0 <= left <= n;
         assert(w * s + w * left == w * n) by (nonlinear_arith)
             requires left == n - s;
-        assert(store.owns(rest.0 as int, 4 * left)) by {
-            assert forall|a: nat| rest.0 <= a < rest.0 + 4 * left implies #[trigger] store.owned().dom().contains(a) by {
-                assert(at <= a < at + 4 * n);
+        assert(store.owns(rest.0 as int, ids.off(left as int))) by {
+            assert forall|a: nat| rest.0 <= a < rest.0 + ids.off(left as int) implies #[trigger] store.owned().dom().contains(a) by {
+                assert(at <= a < at + ids.off(n as int));
             }
         }
         if w > 0 && left > 0 {
@@ -831,10 +859,10 @@ fn visit_array<M: Memory, B, S: Until<B>>(
             }
         }
     }
-    if let Some((words, values)) = lent(store, rest, left, width) {
+    if let Some((words, values)) = lent(store, rest, left, width, ids) {
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_lent(store, rest, left as int, w, words@, values@);
+            lemma_lent(store, rest, left as int, w, words.spelled(), values@, ids);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(part), Ghost((0, u32::MAX as int)));
@@ -844,12 +872,17 @@ fn visit_array<M: Memory, B, S: Until<B>>(
     if buffer.len() != BUFFER {
         buffer.resize(BUFFER, 0);
     }
-    read_run(store, rest, left, Values::Read(width), buffer);
+    let run = (rest, ids);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_run_read(store, buffer@, rest, rest.1, left as int, w, Values::Read(width));
+        assert(run.0 == rest && run.1 == ids);
+    }
+    read_run(store, run, left, Values::Read(width), buffer);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_run_read(store, buffer@, rest, rest.1, left as int, w, Values::Read(width), ids);
         assert(VALUES + width * left <= BUFFER);
-        lemma_whole_chunk(buffer@, part, Values::Read(width));
+        lemma_whole_chunk(buffer@, part, Values::Read(width), ids);
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(part), Ghost((0, u32::MAX as int)));
@@ -858,6 +891,7 @@ fn visit_array<M: Memory, B, S: Until<B>>(
         Chunk {
             len: left,
             sorted: left,
+            ids,
         },
         sizes,
         walk,
@@ -872,15 +906,16 @@ fn visit_array<M: Memory, B, S: Until<B>>(
     requires
         sizes.1 <= sizes.2,
         bytes@.len() == BUFFER,
-        chunk.len <= 1024,
+        chunk.len <= 2048,
+        chunk.ids.off(chunk.len as int) <= PAGE,
         chunk.sorted <= chunk.len,
         chunk.len - chunk.sorted <= TAIL_ROOM,
-        ascends(bytes@, chunk.sorted as int),
+        ascends(bytes@, chunk.sorted as int, chunk.ids),
         VALUES + sizes.0 * chunk.len <= BUFFER,
         sizes.0 <= 32,
         part.len() == chunk.len,
-        holds_part(bytes@, part, Values::Read(sizes.0)),
-        between(bytes@, chunk.len as int, bounds.0, bounds.1),
+        holds_part(bytes@, part, Values::Read(sizes.0), chunk.ids),
+        between(bytes@, chunk.len as int, bounds.0, bounds.1, chunk.ids),
         bounds.0 <= bounds.1,
         ordered(targets(old(walk).noted())),
         forall|i: int| 0 <= i < old(walk).noted().len() ==> sizes.1 <= #[trigger] old(walk).noted()[i].0 <= bounds.0,
@@ -913,13 +948,12 @@ fn emit_chunk<B, S: Until<B>>(
         assert(width * n >= 0) by (nonlinear_arith)
             requires width >= 0, n >= 0;
     }
-    let words = le::slice(bytes, TARGETS, n * 4);
+    let words = chunk.targets(bytes);
     let values = le::slice(bytes, VALUES, width * n);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall|i: int| 0 <= i < n implies #[trigger] key_of(words@, i) == target_at(bytes@, i) by {
-            lemma_key_of(words@, i);
-            assert(words@.subrange(4 * i, 4 * i + 4) =~= bytes@.subrange(TARGETS + 4 * i, TARGETS + 4 * i + 4));
+        assert forall|i: int| 0 <= i < n implies #[trigger] key_of(words@, i) == target_at(bytes@, i, chunk.ids) by {
+            assert(words@[i] == chunk_targets(bytes@, n as int, chunk.ids)[i]);
         }
         assert forall|i: int| 0 <= i < n implies #[trigger] values@.subrange(width * i, width * i + width)
             == value_at(bytes@, i, width as int) by {
@@ -928,14 +962,14 @@ fn emit_chunk<B, S: Until<B>>(
             assert(values@.subrange(width * i, width * i + width) =~= value_at(bytes@, i, width as int));
         }
         assert forall|k: int| 0 <= k < n implies #[trigger] part[k] == (key_of(words@, k), values@.subrange(width * k, width * k + width)) by {
-            assert(target_at(bytes@, k) == part[k].0);
+            assert(target_at(bytes@, k, chunk.ids) == part[k].0);
             assert(value_read(bytes@, k, Values::Read(width), part[k].1));
         }
         assert forall|k: int| 0 <= k < n implies bounds.0 <= #[trigger] part[k].0 <= bounds.1 by {
-            assert(target_at(bytes@, k) == part[k].0);
+            assert(target_at(bytes@, k, chunk.ids) == part[k].0);
         }
         assert forall|a: int, b: int| 0 <= a <= b < sorted implies #[trigger] key_of(words@, a) <= #[trigger] key_of(words@, b) by {
-            assert(target_at(bytes@, a) <= target_at(bytes@, b));
+            assert(target_at(bytes@, a, chunk.ids) <= target_at(bytes@, b, chunk.ids));
         }
     }
     #[cfg(verus_keep_ghost)]
@@ -952,9 +986,9 @@ fn emit_chunk<B, S: Until<B>>(
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(bounds): Ghost<(int, int)>
     requires
         sizes.1 <= sizes.2,
-        words@.len() == 4 * part.len(),
+        words@.len() == part.len(),
         values@.len() == sizes.0 * part.len(),
-        part.len() <= 1024,
+        part.len() <= 2048,
         sizes.0 <= 32,
         n_sorted.0 == part.len(),
         n_sorted.1 <= n_sorted.0,
@@ -983,7 +1017,7 @@ fn emit_chunk<B, S: Until<B>>(
         under(final(walk).noted(), sizes.2 as int, r matches Some(Halt::Past)),
 ))]
 fn emit_part<B, S: Until<B>>(
-    words: &[u8],
+    words: Targets<'_>,
     values: &[u8],
     n_sorted: (usize, usize),
     sizes: (usize, u32, u32),
@@ -1088,7 +1122,7 @@ proof fn lemma_counts_step(log0: Seq<(u32, Seq<u8>)>, before: Seq<(u32, Seq<u8>)
 /// out, `rest`, are all `low` or above, and the last is no higher.
 proof fn lemma_stopped_at(part: Seq<(u32, Seq<u8>)>, order: (Seq<usize>, Seq<usize>), logs: (Seq<(u32, Seq<u8>)>, Seq<(u32, Seq<u8>)>, Seq<(u32, Seq<u8>)>), done: Seq<(u32, Seq<u8>)>, call: Seq<(u32, Seq<u8>)>, from: int, low: int)
     requires
-        part.len() <= 1024,
+        part.len() <= 2048,
         indices(0, part.len() as int).to_multiset() == (order.0 + order.1).to_multiset(),
         arranged(part, order.0) == done + call,
         forall|e: (u32, Seq<u8>)| #[trigger] logs.1.to_multiset().count(e) == logs.0.to_multiset().count(e) + kept(done, from, e),
@@ -1129,12 +1163,12 @@ proof fn lemma_stopped_at(part: Seq<(u32, Seq<u8>)>, order: (Seq<usize>, Seq<usi
 
 /// The edges `run.0..run.1` of `part`, whose targets ascend there, are those of the slices of
 /// their targets and values, `slices`, ascending from the first's target to the last's.
-proof fn lemma_run_slices(part: Seq<(u32, Seq<u8>)>, bytes: (Seq<u8>, Seq<u8>), slices: (Seq<u8>, Seq<u8>), width: int, run: (int, int))
+proof fn lemma_run_slices(part: Seq<(u32, Seq<u8>)>, bytes: (Seq<u32>, Seq<u8>), slices: (Seq<u32>, Seq<u8>), width: int, run: (int, int))
     requires
-        0 <= run.0 < run.1 <= part.len() <= 1024,
+        0 <= run.0 <= run.1 <= part.len() <= 2048,
         0 <= width <= 32,
-        bytes.0.len() == 4 * part.len() && bytes.1.len() == width * part.len(),
-        slices.0 == window(bytes.0, 4 * run.0, 4 * (run.1 - run.0)),
+        bytes.0.len() == part.len() && bytes.1.len() == width * part.len(),
+        slices.0 == bytes.0.subrange(run.0, run.1),
         slices.1 == window(bytes.1, width * run.0, width * (run.1 - run.0)),
         forall|k: int| 0 <= k < part.len() ==> #[trigger] part[k]
             == (key_of(bytes.0, k), bytes.1.subrange(width * k, width * k + width)),
@@ -1154,9 +1188,7 @@ proof fn lemma_run_slices(part: Seq<(u32, Seq<u8>)>, bytes: (Seq<u8>, Seq<u8>), 
     assert(width * (end - i) == width * end - width * i) by (nonlinear_arith);
     assert forall|k: int| 0 <= k < these.len() implies #[trigger] these[k]
         == (key_of(words_run, k), values_run.subrange(width * k, width * k + width)) by {
-        lemma_key_of(words, i + k);
-        lemma_key_of(words_run, k);
-        assert(words_run.subrange(4 * k, 4 * k + 4) =~= words.subrange(4 * (i + k), 4 * (i + k) + 4));
+        assert(words_run[k] == words[i + k]);
         assert(width * k + width <= width * (end - i) && 0 <= width * k) by (nonlinear_arith)
             requires 0 <= k < end - i, width >= 0;
         assert(width * (i + k) == width * i + width * k) by (nonlinear_arith);
@@ -1204,7 +1236,7 @@ verus! {
 /// sorted `tail` names, in `out`; the log holds those kept after `log0`, none above the next.
 spec fn merging(
     part: Seq<(u32, Seq<u8>)>,
-    bytes: (Seq<u8>, Seq<u8>),
+    bytes: (Seq<u32>, Seq<u8>),
     width: int,
     tail: Seq<(u32, usize)>,
     sorted: int,
@@ -1218,8 +1250,8 @@ spec fn merging(
     let (log0, log) = logs;
     let (i, j) = at;
     let n = part.len() as int;
-    &&& n <= 1024 && 0 <= width <= 32
-    &&& words.len() == 4 * n && values.len() == width * n
+    &&& n <= 2048 && 0 <= width <= 32
+    &&& words.len() == n && values.len() == width * n
     &&& forall|k: int| 0 <= k < n ==> #[trigger] part[k]
         == (key_of(words, k), values.subrange(width * k, width * k + width))
     &&& 0 <= sorted <= n && 0 <= i <= sorted && 0 <= j <= tail.len()
@@ -1254,7 +1286,7 @@ spec fn stopped_in(part: Seq<(u32, Seq<u8>)>, from: int, log0: Seq<(u32, Seq<u8>
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
 struct Merge<'a> {
-    words: &'a [u8],
+    words: Targets<'a>,
     values: &'a [u8],
     sorted: usize,
     tail: &'a [(u32, usize)],
@@ -1265,13 +1297,15 @@ struct Merge<'a> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Merge<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.sorted <= self.words@.len(),
         ensures
             r == (at.1 < self.tail@.len()
                 && (at.0 >= self.sorted || self.tail@[at.1 as int].0 < key_of(self.words@, at.0 as int))),
     ))]
     fn tail_next(&self, at: (usize, usize)) -> bool {
         match self.tail.get(at.1) {
-            Some(&(t, _)) => at.0 >= self.sorted || t < merge::key(self.words, at.0),
+            Some(&(t, _)) => at.0 >= self.sorted || t < self.words.key(at.0),
             None => false,
         }
     }
@@ -1384,8 +1418,8 @@ fn merge_tail<B, S: Until<B>>(
         assert(sorted <= at < n);
         assert(width * at + width <= width * n && 0 <= width * at) by (nonlinear_arith)
             requires 0 <= at < n, width >= 0;
-        assert(width * n <= 32 * 1024) by (nonlinear_arith)
-            requires width <= 32, n <= 1024, width >= 0;
+        assert(width * n <= 32 * 2048) by (nonlinear_arith)
+            requires width <= 32, n <= 2048, width >= 0;
     }
     let value = le::slice(values, width * at, width);
     #[cfg(verus_keep_ghost)]
@@ -1496,11 +1530,11 @@ fn merge_run<B, S: Until<B>>(
         assert(i < end);
         assert(width * i <= width * end && width * end <= width * n) by (nonlinear_arith)
             requires i <= end <= n, width >= 0;
-        assert(width * n <= 32 * 1024) by (nonlinear_arith)
-            requires width <= 32, n <= 1024, width >= 0;
+        assert(width * n <= 32 * 2048) by (nonlinear_arith)
+            requires width <= 32, n <= 2048, width >= 0;
         assert(width * (end - i) == width * end - width * i) by (nonlinear_arith);
     }
-    let words_run = le::slice(words, i * 4, (end - i) * 4);
+    let words_run = words.part(i, end - i);
     let values_run = le::slice(values, width * i, width * (end - i));
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -1586,9 +1620,9 @@ fn merge_run<B, S: Until<B>>(
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(bounds): Ghost<(int, int)>
     requires
         sizes.1 <= sizes.2,
-        words@.len() == 4 * part.len(),
+        words@.len() == part.len(),
         values@.len() == sizes.0 * part.len(),
-        part.len() <= 1024,
+        part.len() <= 2048,
         sizes.0 <= 32,
         forall|k: int| 0 <= k < part.len() ==> #[trigger] part[k]
             == (key_of(words@, k), values@.subrange(sizes.0 * k, sizes.0 * k + sizes.0)),
@@ -1619,7 +1653,7 @@ fn merge_run<B, S: Until<B>>(
         under(final(walk).noted(), sizes.2 as int, r matches Some(Halt::Past)),
 ))]
 fn emit_merging<B, S: Until<B>>(
-    words: &[u8],
+    words: Targets<'_>,
     values: &[u8],
     run: (usize, &[(u32, usize)]),
     sizes: (usize, u32, u32),
@@ -1704,136 +1738,6 @@ fn emit_merging<B, S: Until<B>>(
         lemma_arranged(part, indices(0, n), out, Seq::empty());
         assert(arranged(part, Seq::<usize>::empty()) =~= Seq::<(u32, Seq<u8>)>::empty());
         assert(indices(0, n).map_values(|k: usize| part[k as int]) =~= part);
-    }
-    None
-}
-
-/// Calls `f` with each of the edges of `words` and `values` (of `sizes.0` bytes each) from
-/// `sizes.1` to `sizes.2`, until it breaks or comes to one past `sizes.2`: those of `part`,
-/// which ascend between `bounds`, after those of `log`, none above the lower bound. The edges
-/// up to `sizes.2` are found first, so the walk through them compares no target with it.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(bounds): Ghost<(int, int)>
-    requires
-        words@.len() == 4 * part.len(),
-        values@.len() == sizes.0 * part.len(),
-        part.len() <= 1024,
-        sizes.0 <= 32,
-        sizes.1 <= sizes.2,
-        forall|k: int| 0 <= k < part.len() ==> #[trigger] part[k]
-            == (key_of(words@, k), values@.subrange(sizes.0 * k, sizes.0 * k + sizes.0)),
-        ordered(targets(part)),
-        forall|k: int| 0 <= k < part.len() ==> bounds.0 <= #[trigger] part[k].0 <= bounds.1,
-        bounds.0 <= bounds.1,
-        ordered(targets(old(walk).noted())),
-        forall|i: int| 0 <= i < old(walk).noted().len() ==> sizes.1 <= #[trigger] old(walk).noted()[i].0 <= bounds.0,
-        beneath(old(walk).noted(), sizes.2 as int),
-        old(walk).ok(),
-        old(walk).till() == sizes.2,
-    ensures
-        ordered(targets(final(walk).noted())),
-        forall|i: int| 0 <= i < final(walk).noted().len() ==> sizes.1 <= #[trigger] final(walk).noted()[i].0 <= bounds.1,
-        r is None ==> forall|e: (u32, Seq<u8>)| #[trigger] final(walk).noted().to_multiset().count(e)
-            == old(walk).noted().to_multiset().count(e) + kept(part, sizes.1 as int, e),
-        r is Some ==> final(walk).noted().len() > 0 && forall|e: (u32, Seq<u8>)| #[trigger] final(walk).noted().to_multiset().count(e)
-            <= old(walk).noted().to_multiset().count(e) + kept(part, sizes.1 as int, e)
-            && (e.0 < final(walk).noted().last().0 ==> final(walk).noted().to_multiset().count(e)
-                == old(walk).noted().to_multiset().count(e) + kept(part, sizes.1 as int, e)),
-        under(final(walk).noted(), sizes.2 as int, r matches Some(Halt::Past)),
-        final(walk).ok(),
-        final(walk).till() == old(walk).till(),
-))]
-pub(crate) fn emit<B, S: Until<B>>(
-    words: &[u8],
-    values: &[u8],
-    sizes: (usize, u32, u32),
-    walk: &mut Walk<S>,
-) -> Option<Halt<B>> {
-    let (width, from, till) = sizes;
-    let n = words.len() / 4;
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost log0 = walk.noted();
-        let ghost w = width as int;
-        assert(n == part.len());
-        assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] key_of(words@, a) <= #[trigger] key_of(words@, b) by {
-            assert(targets(part)[a] <= targets(part)[b]);
-        }
-    }
-    let m = if n == 0 || merge::key(words, n - 1) <= till {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|a: int| 0 <= a < n implies #[trigger] key_of(words@, a) <= till by {
-                assert(key_of(words@, a) <= key_of(words@, n - 1));
-            }
-        }
-        n
-    } else {
-        merge::first_above(words, n, till)
-    };
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_kept_prefix(part, m as int, from as int);
-        assert(part.take(n as int) =~= part);
-        assert(w * m <= w * n) by (nonlinear_arith)
-            requires 0 <= w, m <= n;
-        assert(width * m <= 32 * 1024) by (nonlinear_arith)
-            requires width <= 32, m <= 1024;
-        assert(m > 0 ==> key_of(words@, m - 1) <= till);
-    }
-    if m > 0 {
-        let head = (le::slice(words, 0, m * 4), le::slice(values, 0, width * m));
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost these = part.subrange(0, m as int);
-            assert(these =~= part.take(m as int));
-            assert(width * m == w * m);
-            assert(m * 4 == 4 * m);
-            lemma_run_slices(part, (words@, values@), (head.0@, head.1@), w, (0, m as int));
-            assert(key_of(words@, m - 1) == part[m - 1].0);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(these), Ghost((bounds.0, key_of(words@, m - 1) as int)));
-        let r = run::emit_run(head.0, head.1, (width, from), walk);
-        if let Some(stop) = r {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(walk.noted().last() == walk.noted()[walk.noted().len() - 1]);
-            }
-            return Some(Halt::Broke(stop));
-        }
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        broadcast use vstd::seq_lib::group_to_multiset_ensures;
-        assert forall|e: (u32, Seq<u8>)| #[trigger] walk.noted().to_multiset().count(e)
-            == log0.to_multiset().count(e) + kept(part.take(m as int), from as int, e) by {
-            if m == 0 {
-                assert(part.take(0) =~= Seq::<(u32, Seq<u8>)>::empty());
-            }
-        }
-        assert(beneath(walk.noted(), till as int));
-    }
-    if m < n {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost before = walk.noted();
-            assert(key_of(words@, m as int) == part[m as int].0);
-            assert forall|j: int, k: int| 0 <= j < before.len() && m <= k < part.len() implies #[trigger] before[j].0 <= #[trigger] part[k].0 by {
-                assert(targets(part)[m as int] <= targets(part)[k]);
-            }
-            lemma_pushed(before, part, m as int);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(part[m as int]));
-        walk.passed();
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(walk.noted().drop_last() =~= before);
-            assert(part.take(m + 1) =~= part.take(m as int).push(part[m as int]));
-            lemma_emit_stopped(before, log0, part, m + 1, from as int);
-        }
-        return Some(Halt::Past);
     }
     None
 }

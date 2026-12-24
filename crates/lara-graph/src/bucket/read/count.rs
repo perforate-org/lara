@@ -6,13 +6,14 @@ use super::picked as pick;
 use super::picked::{lemma_picked_add, lemma_picked_len, lemma_picked_none, picked};
 #[cfg(verus_keep_ghost)]
 use super::*;
-use super::{Cursor, Values, read_run};
+use super::{Chunk, Cursor, Values, read_run};
 use crate::bucket::hub::Entry;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::search::run_ascending;
-use crate::bucket::search::{search, word};
+use crate::bucket::search::{nth, search};
 use crate::bucket::{Bucket, index};
 use crate::store::Store;
+use crate::store::ids::Ids;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -51,66 +52,68 @@ proof fn lemma_picked_range(es: Seq<(u32, Seq<u8>)>, t: u32, lo: int, hi: int, n
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        store.owns(run.0 as int, 4 * run.1),
-        run.0 + 4 * run.1 <= u64::MAX,
-        run_ascending(store, run.0 as int, run.1 as int),
+        store.owns(run.0.0 as int, run.0.1.off(run.1 as int)),
+        run.0.0 + run.0.1.off(run.1 as int) <= u64::MAX,
+        run_ascending(store, run.0.0 as int, run.1 as int, run.0.1),
     ensures
         r.0 <= r.1 <= run.1,
-        forall|k: int| 0 <= k < r.0 ==> #[trigger] word_of(store, run.0 + 4 * k) < target,
-        forall|k: int| r.0 <= k < r.1 ==> #[trigger] word_of(store, run.0 + 4 * k) == target,
-        forall|k: int| r.1 <= k < run.1 ==> #[trigger] word_of(store, run.0 + 4 * k) > target,
+        forall|k: int| 0 <= k < r.0 ==> #[trigger] nth_of(store, run.0.0 as int, k, run.0.1) < target,
+        forall|k: int| r.0 <= k < r.1 ==> #[trigger] nth_of(store, run.0.0 as int, k, run.0.1) == target,
+        forall|k: int| r.1 <= k < run.1 ==> #[trigger] nth_of(store, run.0.0 as int, k, run.0.1) > target,
 ))]
-fn run_bounds<M: Memory>(store: &Store<M>, run: (u64, u32), target: u32) -> (u32, u32) {
-    let (at, count) = run;
+fn run_bounds<M: Memory>(store: &Store<M>, run: ((u64, Ids), u32), target: u32) -> (u32, u32) {
+    let ((at, ids), count) = run;
     if count == 0 {
         return (0, 0);
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(store.owns(at as int, 4)) by {
-            assert forall|a: nat| at <= a < at + 4 implies #[trigger] store.owned().dom().contains(a) by {}
+        ids.lemma_off(0);
+        ids.lemma_off(count - 1);
+        assert(store.owns(at as int, ids.size())) by {
+            assert forall|a: nat| at <= a < at + ids.size() implies #[trigger] store.owned().dom().contains(a) by {}
         }
-        assert(store.owns(at + 4 * (count - 1), 4)) by {
-            assert forall|a: nat| at + 4 * (count - 1) <= a < at + 4 * (count - 1) + 4
+        assert(store.owns(at + ids.off(count - 1), ids.size())) by {
+            assert forall|a: nat| at + ids.off(count - 1) <= a < at + ids.off(count - 1) + ids.size()
                 implies #[trigger] store.owned().dom().contains(a) by {}
         }
     }
-    let first = word(store, at);
-    let last = word(store, at + u64::from(count - 1) * 4);
+    let first = nth(store, at, 0, ids);
+    let last = nth(store, at, count - 1, ids);
     let high = if last <= target {
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|k: int| 0 <= k < count implies #[trigger] word_of(store, at + 4 * k) <= target by {
-                assert(word_of(store, at + 4 * k) <= word_of(store, at + 4 * (count - 1)));
+            assert forall|k: int| 0 <= k < count implies #[trigger] nth_of(store, at as int, k, ids) <= target by {
+                assert(nth_of(store, at as int, k, ids) <= nth_of(store, at as int, count - 1, ids));
             }
         }
         count
     } else {
-        search(store, at, count, target)
+        search(store, (at, ids), count, target)
     };
     let low = if first >= target {
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(word_of(store, at + 4 * 0) == first);
+            assert(nth_of(store, at as int, 0, ids) == first);
         }
         0
     } else {
-        search(store, at, count, target - 1)
+        search(store, (at, ids), count, target - 1)
     };
     #[cfg(verus_keep_ghost)]
     proof! {
         if low < count {
-            assert(word_of(store, at + 4 * low) >= target);
+            assert(nth_of(store, at as int, low as int, ids) >= target);
         }
         if high < low {
-            assert(word_of(store, at + 4 * high) > target);
-            assert(word_of(store, at + 4 * high) < target);
+            assert(nth_of(store, at as int, high as int, ids) > target);
+            assert(nth_of(store, at as int, high as int, ids) < target);
         }
-        assert forall|k: int| low <= k < high implies #[trigger] word_of(store, at + 4 * k) == target by {
-            assert(word_of(store, at + 4 * low) <= word_of(store, at + 4 * k));
+        assert forall|k: int| low <= k < high implies #[trigger] nth_of(store, at as int, k, ids) == target by {
+            assert(nth_of(store, at as int, low as int, ids) <= nth_of(store, at as int, k, ids));
         }
-        assert forall|k: int| high <= k < count implies #[trigger] word_of(store, at + 4 * k) > target by {
-            assert(word_of(store, at + 4 * high) <= word_of(store, at + 4 * k));
+        assert forall|k: int| high <= k < count implies #[trigger] nth_of(store, at as int, k, ids) > target by {
+            assert(nth_of(store, at as int, high as int, ids) <= nth_of(store, at as int, k, ids));
         }
     }
     (low, high)
@@ -139,51 +142,63 @@ fn count_leaf<M: Memory>(
     proof_decl! {
         let ghost es = leaf_edges(store, entry, 0);
         let ghost s = entry.sorted as int;
-        lemma_leaf(0, entry.sorted + entry.tail);
-        assert(store.owns(entry.leaf as int, 4 * s)) by {
-            assert forall|a: nat| entry.leaf <= a < entry.leaf + 4 * s
+        let ghost z = entry.ids;
+        lemma_leaf(0, entry.sorted + entry.tail, z);
+        z.lemma_off(s);
+        assert(store.owns(entry.leaf as int, z.off(s))) by {
+            assert forall|a: nat| entry.leaf <= a < entry.leaf + z.off(s)
                 implies #[trigger] store.owned().dom().contains(a) by {}
         }
     }
-    let (low, high) = run_bounds(store, (entry.leaf, entry.sorted), target);
+    let sorted = (entry.run(), entry.sorted);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(sorted.0.0 == entry.leaf && sorted.0.1 == z && sorted.1 == entry.sorted);
+    }
+    let (low, high) = run_bounds(store, sorted, target);
     #[cfg(verus_keep_ghost)]
     proof! {
         let ghost head = es.take(s);
         assert forall|k: int| 0 <= k < head.len()
             implies ((#[trigger] head[k]).0 == target <==> low <= k < high) by {
-            assert(head[k].0 == word_of(store, entry.leaf + 4 * k));
+            assert(head[k].0 == nth_of(store, entry.leaf as int, k, z));
             if k < low {
-                assert(word_of(store, entry.leaf + 4 * k) < target);
+                assert(nth_of(store, entry.leaf as int, k, z) < target);
             } else if k < high {
-                assert(word_of(store, entry.leaf + 4 * k) == target);
+                assert(nth_of(store, entry.leaf as int, k, z) == target);
             } else {
-                assert(word_of(store, entry.leaf + 4 * k) > target);
+                assert(nth_of(store, entry.leaf as int, k, z) > target);
             }
         }
         lemma_picked_range(head, target, low as int, high as int, s);
         assert(head.take(s) =~= head);
     }
     let tail = index(entry.tail);
-    let at = entry.leaf + u64::from(entry.sorted) * 4;
+    let at = entry.at(entry.sorted);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(store.owns(at as int, 4 * tail)) by {
-            assert forall|a: nat| at <= a < at + 4 * tail
+        assert(store.owns(at as int, z.off(tail as int))) by {
+            assert forall|a: nat| at <= a < at + z.off(tail as int)
                 implies #[trigger] store.owned().dom().contains(a) by {}
         }
     }
-    read_run(store, (at, 0), tail, Values::Read(0), buffer);
+    let run = ((at, 0), entry.ids);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(run.0.0 == at && run.0.1 == 0 && run.1 == entry.ids);
+    }
+    read_run(store, run, tail, Values::Read(0), buffer);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost head = es.take(s);
         let ghost part = es.skip(s);
         assert(es =~= head + part);
         assert forall|k: int| 0 <= k < part.len() implies {
-            &&& #[trigger] target_at(buffer@, k) == part[k].0
+            &&& #[trigger] target_at(buffer@, k, z) == part[k].0
             &&& value_read(buffer@, k, Values::Read(0), part[k].1)
         } by {
             assert(part[k] == es[s + k]);
-            assert(at + 4 * k == entry.leaf + 4 * (s + k));
+            assert(at + z.off(k) == entry.leaf + z.off(s + k));
             assert(value_at(buffer@, k, 0) =~= part[k].1);
         }
     }
@@ -193,9 +208,20 @@ fn count_leaf<M: Memory>(
         let ghost nothing = Seq::<(u32, Seq<u8>)>::empty();
         assert(none@ =~= Seq::<u8>::empty() + picked(nothing, target).flatten());
     }
+    let chunk = Chunk {
+        len: tail,
+        sorted: 0,
+        ids: entry.ids,
+    };
+    let whole = (chunk, 0);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(whole.0.ids == z && whole.1 == 0);
+        assert(holds_part(buffer@, part, Values::Read(0), z));
+    }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(Seq::<u8>::empty()), Ghost(nothing), Ghost(part));
-    let found = pick::pick_chunk(buffer.as_slice(), (tail, 0), target, &mut none);
+    let found = pick::pick_chunk(buffer.as_slice(), whole, target, &mut none);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(nothing + part =~= part);

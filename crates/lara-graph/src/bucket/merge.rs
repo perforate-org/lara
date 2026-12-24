@@ -7,43 +7,24 @@
 //! sorted part from there and each index the sorted tail names, once each (as multisets), in
 //! ascending order of target, the sorted part first among equals. Together: the leaf stays
 //! sorted and keeps its edges; and the output buffers hold those edges, targets and values, in
-//! that order. [`key`] reads the target at an index, [`put`] copies an edge. [`sort_tail`] sorts
+//! that order. [`put`] copies an edge. [`sort_tail`] sorts
 //! the tail (a merge sort) keeping its entries, and [`gather_tail`] lists them.
 
+#[cfg(verus_keep_ghost)]
+use crate::store::ids::Ids;
+use crate::store::ids::Targets;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::store::le::{fits, placed, u32_of, window};
+use crate::store::le::{fits, placed, window};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// The target at index `i` of a leaf's targets `bytes`: 0 past their end.
-pub(crate) closed spec fn key_of(bytes: Seq<u8>, i: int) -> u32 {
-    if fits(bytes, 4 * i, 4) { u32_of(window(bytes, 4 * i, 4)) } else { 0 }
-}
-
-/// Target `i` of `bytes` is what `word`, their four bytes there, spell.
-pub(super) proof fn lemma_key(bytes: Seq<u8>, i: int, word: Seq<u8>)
-    requires
-        0 <= i,
-        4 * i + 4 <= bytes.len(),
-        word == seq![bytes[4 * i], bytes[4 * i + 1], bytes[4 * i + 2], bytes[4 * i + 3]],
-    ensures
-        key_of(bytes, i) == u32_of(word),
-{
-    assert(window(bytes, 4 * i, 4) =~= word);
-}
-
-/// Target `i` of `bytes`, when they hold it, is what its four bytes spell.
-pub(super) proof fn lemma_key_of(bytes: Seq<u8>, i: int)
-    requires
-        0 <= i,
-        4 * i + 4 <= bytes.len(),
-    ensures
-        key_of(bytes, i) == u32_of(bytes.subrange(4 * i, 4 * i + 4)),
-{
+/// Target `i` of a leaf's `targets`: 0 past their end.
+pub(crate) open spec fn key_of(targets: Seq<u32>, i: int) -> u32 {
+    if 0 <= i < targets.len() { targets[i] } else { 0 }
 }
 
 /// The indices `from..to`.
@@ -56,60 +37,43 @@ pub(super) open spec fn named(tail: Seq<(u32, usize)>, j: int) -> Seq<usize> {
     tail.subrange(0, j).map_values(|e: (u32, usize)| e.1)
 }
 
-/// Targets `from..to` of `bytes` are in ascending order.
-pub(super) open spec fn ascending(bytes: Seq<u8>, from: int, to: int) -> bool {
+/// The targets `from..to` are in ascending order.
+pub(super) open spec fn ascending(targets: Seq<u32>, from: int, to: int) -> bool {
     forall|a: int, b: int|
-        from <= a <= b < to ==> #[trigger] key_of(bytes, a) <= #[trigger] key_of(bytes, b)
+        from <= a <= b < to ==> #[trigger] key_of(targets, a) <= #[trigger] key_of(targets, b)
 }
 
 /// `tail` is sorted by target, and each entry holds the target at the index it names.
-pub(super) open spec fn tail_wf(bytes: Seq<u8>, tail: Seq<(u32, usize)>) -> bool {
-    &&& forall|k: int| 0 <= k < tail.len() ==> #[trigger] tail[k].0 == key_of(bytes, tail[k].1 as int)
+pub(super) open spec fn tail_wf(targets: Seq<u32>, tail: Seq<(u32, usize)>) -> bool {
+    &&& forall|k: int| 0 <= k < tail.len() ==> #[trigger] tail[k].0 == key_of(targets, tail[k].1 as int)
     &&& forall|k: int, l: int| 0 <= k <= l < tail.len() ==> #[trigger] tail[k].0 <= #[trigger] tail[l].0
 }
 
 /// The indices in `out` are in ascending order of target.
-pub(super) open spec fn in_order(bytes: Seq<u8>, out: Seq<usize>) -> bool {
+pub(super) open spec fn in_order(targets: Seq<u32>, out: Seq<usize>) -> bool {
     forall|p: int, q: int|
-        0 <= p <= q < out.len() ==> #[trigger] key_of(bytes, out[p] as int) <= #[trigger] key_of(
-            bytes,
+        0 <= p <= q < out.len() ==> #[trigger] key_of(targets, out[p] as int) <= #[trigger] key_of(
+            targets,
             out[q] as int,
         )
 }
 
 } // verus!
 
-/// The target at index `i` of `bytes`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r == key_of(bytes@, i as int),
-))]
-#[inline]
-pub(super) fn key(bytes: &[u8], i: usize) -> u32 {
-    let at = i.saturating_mul(4);
-    #[cfg(verus_keep_ghost)]
-    let _len = bytes.len();
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(at == 4 * i || !fits(bytes@, 4 * i, 4));
-    }
-    le::u32_at(bytes, at)
-}
-
 /// The first index below `sorted` whose target is above `bound`, or `sorted`: where merging a
 /// tail whose least target is `bound` starts. The targets below `sorted` are ascending.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        ascending(bytes@, 0, sorted as int),
+        sorted <= targets@.len(),
+        ascending(targets@, 0, sorted as int),
     ensures
         r <= sorted,
-        forall|a: int| 0 <= a < r ==> #[trigger] key_of(bytes@, a) <= bound,
-        r < sorted ==> key_of(bytes@, r as int) > bound,
+        forall|a: int| 0 <= a < r ==> #[trigger] key_of(targets@, a) <= bound,
+        r < sorted ==> key_of(targets@, r as int) > bound,
 ))]
-pub(super) fn first_above(bytes: &[u8], sorted: usize, bound: u32) -> usize {
-    above_from(bytes, (0, sorted), bound)
+pub(super) fn first_above(targets: Targets<'_>, sorted: usize, bound: u32) -> usize {
+    above_from(targets, (0, sorted), bound)
 }
 
 /// The first index of `run.0..run.1` whose target is above `bound`, or `run.1`. The targets
@@ -117,31 +81,31 @@ pub(super) fn first_above(bytes: &[u8], sorted: usize, bound: u32) -> usize {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        run.0 <= run.1,
-        ascending(bytes@, run.0 as int, run.1 as int),
+        run.0 <= run.1 <= targets@.len(),
+        ascending(targets@, run.0 as int, run.1 as int),
     ensures
         run.0 <= r <= run.1,
-        forall|a: int| run.0 <= a < r ==> #[trigger] key_of(bytes@, a) <= bound,
-        r < run.1 ==> key_of(bytes@, r as int) > bound,
+        forall|a: int| run.0 <= a < r ==> #[trigger] key_of(targets@, a) <= bound,
+        r < run.1 ==> key_of(targets@, r as int) > bound,
 ))]
-pub(super) fn above_from(bytes: &[u8], run: (usize, usize), bound: u32) -> usize {
+pub(super) fn above_from(targets: Targets<'_>, run: (usize, usize), bound: u32) -> usize {
     let (mut low, mut high) = run;
     // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            run.0 <= low <= high <= run.1,
-            ascending(bytes@, run.0 as int, run.1 as int),
-            forall|a: int| run.0 <= a < low ==> #[trigger] key_of(bytes@, a) <= bound,
-            high < run.1 ==> key_of(bytes@, high as int) > bound,
+            run.0 <= low <= high <= run.1 <= targets@.len(),
+            ascending(targets@, run.0 as int, run.1 as int),
+            forall|a: int| run.0 <= a < low ==> #[trigger] key_of(targets@, a) <= bound,
+            high < run.1 ==> key_of(targets@, high as int) > bound,
         decreases high - low,
     ))]
     while low < high {
         let mid = low + (high - low) / 2;
-        if key(bytes, mid) <= bound {
+        if targets.key(mid) <= bound {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert forall|a: int| run.0 <= a <= mid implies #[trigger] key_of(bytes@, a) <= bound by {
-                    assert(key_of(bytes@, a) <= key_of(bytes@, mid as int));
+                assert forall|a: int| run.0 <= a <= mid implies #[trigger] key_of(targets@, a) <= bound by {
+                    assert(key_of(targets@, a) <= key_of(targets@, mid as int));
                 }
             }
             low = mid + 1;
@@ -159,33 +123,39 @@ pub(super) fn above_from(bytes: &[u8], run: (usize, usize), bound: u32) -> usize
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        run.0 <= run.1,
-        ascending(bytes@, run.0 as int, run.1 as int),
+        first >= 1,
+        run.0 <= run.1 <= targets@.len(),
+        ascending(targets@, run.0 as int, run.1 as int),
     ensures
         run.0 <= r <= run.1,
-        forall|a: int| run.0 <= a < r ==> #[trigger] key_of(bytes@, a) <= bound,
-        r < run.1 ==> key_of(bytes@, r as int) > bound,
+        forall|a: int| run.0 <= a < r ==> #[trigger] key_of(targets@, a) <= bound,
+        r < run.1 ==> key_of(targets@, r as int) > bound,
 ))]
-pub(super) fn gallop_from(bytes: &[u8], run: (usize, usize), bound: u32) -> usize {
+pub(super) fn gallop_from(
+    targets: Targets<'_>,
+    run: (usize, usize),
+    bound: u32,
+    first: usize,
+) -> usize {
     let (mut low, mut high) = run;
-    let mut step: usize = 1;
+    let mut step = first;
     // Bound: halves: the step doubles, and stays within what is left.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            run.0 <= low <= high <= run.1,
+            run.0 <= low <= high <= run.1 <= targets@.len(),
             step >= 1,
-            ascending(bytes@, run.0 as int, run.1 as int),
-            forall|a: int| run.0 <= a < low ==> #[trigger] key_of(bytes@, a) <= bound,
-            high < run.1 ==> key_of(bytes@, high as int) > bound,
+            ascending(targets@, run.0 as int, run.1 as int),
+            forall|a: int| run.0 <= a < low ==> #[trigger] key_of(targets@, a) <= bound,
+            high < run.1 ==> key_of(targets@, high as int) > bound,
         decreases high - low,
     ))]
     while step <= (high - low) / 2 {
         let probe = low + step - 1;
-        if key(bytes, probe) <= bound {
+        if targets.key(probe) <= bound {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert forall|a: int| run.0 <= a <= probe implies #[trigger] key_of(bytes@, a) <= bound by {
-                    assert(key_of(bytes@, a) <= key_of(bytes@, probe as int));
+                assert forall|a: int| run.0 <= a <= probe implies #[trigger] key_of(targets@, a) <= bound by {
+                    assert(key_of(targets@, a) <= key_of(targets@, probe as int));
                 }
             }
             low = probe + 1;
@@ -194,10 +164,10 @@ pub(super) fn gallop_from(bytes: &[u8], run: (usize, usize), bound: u32) -> usiz
             high = probe;
         }
     }
-    let r = above_from(bytes, (low, high), bound);
+    let r = above_from(targets, (low, high), bound);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(forall|a: int| run.0 <= a < r ==> #[trigger] key_of(bytes@, a) <= bound);
+        assert(forall|a: int| run.0 <= a < r ==> #[trigger] key_of(targets@, a) <= bound);
     }
     r
 }
@@ -206,7 +176,7 @@ pub(super) fn gallop_from(bytes: &[u8], run: (usize, usize), bound: u32) -> usiz
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
 pub(super) struct Leaf<'a> {
-    targets: &'a [u8],
+    targets: Targets<'a>,
     values: &'a [u8],
     width: usize,
 }
@@ -215,9 +185,14 @@ pub(super) struct Leaf<'a> {
 verus! {
 
 impl<'a> Leaf<'a> {
-    /// The targets' bytes.
-    pub(super) closed spec fn targets(self) -> Seq<u8> {
+    /// The targets.
+    pub(super) closed spec fn targets(self) -> Seq<u32> {
         self.targets@
+    }
+
+    /// How wide the targets are.
+    pub(super) closed spec fn ids(self) -> Ids {
+        self.targets.width_spec()
     }
 
     /// The values' bytes.
@@ -239,13 +214,13 @@ pub(super) open spec fn holds(bytes: Seq<u8>, width: int, i: int) -> bool {
 /// The first `n` edges of `out` (targets, values of `width` bytes) are those `order` names in
 /// `targets` and `values`.
 pub(super) open spec fn copied(
-    out: (Seq<u8>, Seq<u8>),
-    from: (Seq<u8>, Seq<u8>),
+    out: (Seq<u32>, Seq<u8>),
+    from: (Seq<u32>, Seq<u8>),
     width: int,
     order: Seq<usize>,
 ) -> bool {
     forall|p: int| 0 <= p < order.len() ==> {
-        &&& #[trigger] window(out.0, 4 * p, 4) == window(from.0, 4 * order[p], 4)
+        &&& #[trigger] key_of(out.0, p) == key_of(from.0, order[p] as int)
         &&& window(out.1, width * p, width) == window(from.1, width * order[p], width)
     }
 }
@@ -274,32 +249,32 @@ proof fn lemma_put_there(bytes: Seq<u8>, at: int, data: Seq<u8>)
 
 /// Every target `out` names is at most the next of the sorted part (`run.0` of `run.1`) and of
 /// the tail (entry `j`).
-pub(super) open spec fn bounded(bytes: Seq<u8>, tail: Seq<(u32, usize)>, out: Seq<usize>, run: (int, int), j: int) -> bool {
+pub(super) open spec fn bounded(targets: Seq<u32>, tail: Seq<(u32, usize)>, out: Seq<usize>, run: (int, int), j: int) -> bool {
     forall|p: int| 0 <= p < out.len() ==> {
-        &&& (run.0 < run.1 ==> #[trigger] key_of(bytes, out[p] as int) <= key_of(bytes, run.0))
-        &&& (j < tail.len() ==> key_of(bytes, out[p] as int) <= tail[j].0)
+        &&& (run.0 < run.1 ==> #[trigger] key_of(targets, out[p] as int) <= key_of(targets, run.0))
+        &&& (j < tail.len() ==> key_of(targets, out[p] as int) <= tail[j].0)
     }
 }
 
 /// Taking tail entry `j`, below the next of the sorted part, keeps `out` in order and bounded.
-proof fn lemma_took_tail(bytes: Seq<u8>, tail: Seq<(u32, usize)>, out: Seq<usize>, run: (int, int), j: int)
+proof fn lemma_took_tail(targets: Seq<u32>, tail: Seq<(u32, usize)>, out: Seq<usize>, run: (int, int), j: int)
     requires
         0 <= j < tail.len(),
-        tail_wf(bytes, tail),
-        in_order(bytes, out),
-        bounded(bytes, tail, out, run, j),
-        run.0 < run.1 ==> tail[j].0 < key_of(bytes, run.0),
+        tail_wf(targets, tail),
+        in_order(targets, out),
+        bounded(targets, tail, out, run, j),
+        run.0 < run.1 ==> tail[j].0 < key_of(targets, run.0),
     ensures
-        in_order(bytes, out.push(tail[j].1)),
+        in_order(targets, out.push(tail[j].1)),
         named(tail, j + 1) == named(tail, j).push(tail[j].1),
-        bounded(bytes, tail, out.push(tail[j].1), run, j + 1),
+        bounded(targets, tail, out.push(tail[j].1), run, j + 1),
 {
     let next = out.push(tail[j].1);
     assert(named(tail, j + 1) =~= named(tail, j).push(tail[j].1));
-    assert(key_of(bytes, tail[j].1 as int) == tail[j].0);
+    assert(key_of(targets, tail[j].1 as int) == tail[j].0);
     assert forall|p: int| 0 <= p < next.len() implies {
-        &&& (run.0 < run.1 ==> #[trigger] key_of(bytes, next[p] as int) <= key_of(bytes, run.0))
-        &&& (j + 1 < tail.len() ==> key_of(bytes, next[p] as int) <= tail[j + 1].0)
+        &&& (run.0 < run.1 ==> #[trigger] key_of(targets, next[p] as int) <= key_of(targets, run.0))
+        &&& (j + 1 < tail.len() ==> key_of(targets, next[p] as int) <= tail[j + 1].0)
     } by {
         if j + 1 < tail.len() {
             assert(tail[j].0 <= tail[j + 1].0);
@@ -312,25 +287,25 @@ proof fn lemma_took_tail(bytes: Seq<u8>, tail: Seq<(u32, usize)>, out: Seq<usize
 
 /// Taking the next of the sorted part, not above tail entry `j`, keeps `out` in order and
 /// bounded.
-proof fn lemma_took_sorted(bytes: Seq<u8>, tail: Seq<(u32, usize)>, out: Seq<usize>, run: (int, int), j: int)
+proof fn lemma_took_sorted(targets: Seq<u32>, tail: Seq<(u32, usize)>, out: Seq<usize>, run: (int, int), j: int)
     requires
         0 <= run.0 < run.1 <= usize::MAX,
         0 <= j <= tail.len(),
-        ascending(bytes, run.0, run.1),
-        in_order(bytes, out),
-        bounded(bytes, tail, out, run, j),
-        j < tail.len() ==> key_of(bytes, run.0) <= tail[j].0,
+        ascending(targets, run.0, run.1),
+        in_order(targets, out),
+        bounded(targets, tail, out, run, j),
+        j < tail.len() ==> key_of(targets, run.0) <= tail[j].0,
     ensures
-        in_order(bytes, out.push(run.0 as usize)),
-        bounded(bytes, tail, out.push(run.0 as usize), (run.0 + 1, run.1), j),
+        in_order(targets, out.push(run.0 as usize)),
+        bounded(targets, tail, out.push(run.0 as usize), (run.0 + 1, run.1), j),
 {
     let next = out.push(run.0 as usize);
     assert forall|p: int| 0 <= p < next.len() implies {
-        &&& (run.0 + 1 < run.1 ==> #[trigger] key_of(bytes, next[p] as int) <= key_of(bytes, run.0 + 1))
-        &&& (j < tail.len() ==> key_of(bytes, next[p] as int) <= tail[j].0)
+        &&& (run.0 + 1 < run.1 ==> #[trigger] key_of(targets, next[p] as int) <= key_of(targets, run.0 + 1))
+        &&& (j < tail.len() ==> key_of(targets, next[p] as int) <= tail[j].0)
     } by {
         if run.0 + 1 < run.1 {
-            assert(key_of(bytes, run.0) <= key_of(bytes, run.0 + 1));
+            assert(key_of(targets, run.0) <= key_of(targets, run.0 + 1));
         }
         if p < out.len() {
             assert(next[p] == out[p]);
@@ -345,7 +320,6 @@ proof fn lemma_room(width: int, written: int, count: int)
         0 <= width,
     ensures
         width * written + width <= width * count,
-        4 * written + 4 <= 4 * count,
 {
     assert(width * written + width <= width * count) by (nonlinear_arith)
         requires written < count, 0 <= width;
@@ -353,40 +327,39 @@ proof fn lemma_room(width: int, written: int, count: int)
 
 /// Copying edge `from` after the edges `order` names keeps them copied and copies it.
 proof fn lemma_copied(
-    old_out: (Seq<u8>, Seq<u8>),
-    out: (Seq<u8>, Seq<u8>),
-    from_bytes: (Seq<u8>, Seq<u8>),
+    old_out: (Seq<u32>, Seq<u8>),
+    out: (Seq<u32>, Seq<u8>),
+    source: (Seq<u32>, Seq<u8>),
     width: int,
     order: Seq<usize>,
     from: usize,
 )
     requires
         0 <= width,
-        copied(old_out, from_bytes, width, order),
-        holds(from_bytes.0, 4, from as int),
-        holds(from_bytes.1, width, from as int),
-        holds(old_out.0, 4, order.len() as int),
+        copied(old_out, source, width, order),
+        from < source.0.len(),
+        holds(source.1, width, from as int),
+        order.len() < old_out.0.len(),
         holds(old_out.1, width, order.len() as int),
-        out.0 == placed(old_out.0, 4 * order.len() as int, window(from_bytes.0, 4 * from, 4)),
-        out.1 == placed(old_out.1, width * order.len() as int, window(from_bytes.1, width * from, width)),
+        out.0 == old_out.0.update(order.len() as int, source.0[from as int]),
+        out.1 == placed(old_out.1, width * order.len() as int, window(source.1, width * from, width)),
     ensures
-        copied(out, from_bytes, width, order.push(from)),
+        copied(out, source, width, order.push(from)),
 {
     let n = order.len() as int;
     let next = order.push(from);
     assert forall|p: int| 0 <= p < next.len() implies {
-        &&& #[trigger] window(out.0, 4 * p, 4) == window(from_bytes.0, 4 * next[p], 4)
-        &&& window(out.1, width * p, width) == window(from_bytes.1, width * next[p], width)
+        &&& #[trigger] key_of(out.0, p) == key_of(source.0, next[p] as int)
+        &&& window(out.1, width * p, width) == window(source.1, width * next[p], width)
     } by {
         if p < n {
             assert(width * p + width <= width * n) by (nonlinear_arith)
                 requires p < n, 0 <= width;
-            lemma_put_apart(old_out.0, 4 * n, window(from_bytes.0, 4 * from, 4), 4 * p, 4);
-            lemma_put_apart(old_out.1, width * n, window(from_bytes.1, width * from, width), width * p, width);
+            lemma_put_apart(old_out.1, width * n, window(source.1, width * from, width), width * p, width);
             assert(next[p] == order[p]);
+            assert(key_of(old_out.0, p) == key_of(source.0, order[p] as int));
         } else {
-            lemma_put_there(old_out.0, 4 * n, window(from_bytes.0, 4 * from, 4));
-            lemma_put_there(old_out.1, width * n, window(from_bytes.1, width * from, width));
+            lemma_put_there(old_out.1, width * n, window(source.1, width * from, width));
         }
     }
 }
@@ -412,9 +385,9 @@ proof fn lemma_room_run(width: int, run: (int, int, int), out: (int, int))
 /// Copying the `run.1` edges from `run.0` after the edges `order` names keeps them copied and
 /// copies those.
 proof fn lemma_copied_run(
-    old_out: (Seq<u8>, Seq<u8>),
-    out: (Seq<u8>, Seq<u8>),
-    from_bytes: (Seq<u8>, Seq<u8>),
+    old_out: (Seq<u32>, Seq<u8>),
+    out: (Seq<u32>, Seq<u8>),
+    source: (Seq<u32>, Seq<u8>),
     width: int,
     order: Seq<usize>,
     run: (usize, usize),
@@ -422,53 +395,49 @@ proof fn lemma_copied_run(
     requires
         0 <= width,
         run.0 + run.1 <= usize::MAX,
-        copied(old_out, from_bytes, width, order),
-        4 * (run.0 + run.1) <= from_bytes.0.len(),
-        width * (run.0 + run.1) <= from_bytes.1.len(),
-        4 * (order.len() + run.1) <= old_out.0.len(),
+        copied(old_out, source, width, order),
+        run.0 + run.1 <= source.0.len(),
+        width * (run.0 + run.1) <= source.1.len(),
+        order.len() + run.1 <= old_out.0.len(),
         width * (order.len() + run.1) <= old_out.1.len(),
-        out.0 == placed(old_out.0, 4 * order.len() as int, window(from_bytes.0, 4 * run.0, 4 * run.1)),
-        out.1 == placed(old_out.1, width * order.len() as int, window(from_bytes.1, width * run.0, width * run.1)),
+        out.0 == old_out.0.take(order.len() as int) + source.0.subrange(run.0 as int, run.0 + run.1)
+            + old_out.0.skip(order.len() + run.1),
+        out.1 == placed(old_out.1, width * order.len() as int, window(source.1, width * run.0, width * run.1)),
     ensures
-        copied(out, from_bytes, width, order + indices(run.0 as int, run.0 + run.1)),
+        copied(out, source, width, order + indices(run.0 as int, run.0 + run.1)),
 {
     let n = order.len() as int;
     let (from, len) = (run.0 as int, run.1 as int);
     let next = order + indices(from, from + len);
-    let dt = window(from_bytes.0, 4 * from, 4 * len);
-    let dv = window(from_bytes.1, width * from, width * len);
+    let dv = window(source.1, width * from, width * len);
     assert(width * from + width * len == width * (from + len) && width * n + width * len == width * (n + len)) by (nonlinear_arith);
     assert(0 <= width * from && 0 <= width * len && 0 <= width * n) by (nonlinear_arith)
         requires 0 <= width, 0 <= from, 0 <= len, 0 <= n;
     assert forall|p: int| 0 <= p < next.len() implies {
-        &&& #[trigger] window(out.0, 4 * p, 4) == window(from_bytes.0, 4 * next[p], 4)
-        &&& window(out.1, width * p, width) == window(from_bytes.1, width * next[p], width)
+        &&& #[trigger] key_of(out.0, p) == key_of(source.0, next[p] as int)
+        &&& window(out.1, width * p, width) == window(source.1, width * next[p], width)
     } by {
         if p < n {
             assert(width * p + width <= width * n) by (nonlinear_arith)
                 requires p < n, 0 <= width;
             assert(0 <= width * p) by (nonlinear_arith) requires 0 <= p, 0 <= width;
-            lemma_put_apart(old_out.0, 4 * n, dt, 4 * p, 4);
             lemma_put_apart(old_out.1, width * n, dv, width * p, width);
             assert(next[p] == order[p]);
+            assert(key_of(old_out.0, p) == key_of(source.0, order[p] as int));
         } else {
             let q = p - n;
             assert(indices(from, from + len)[q] == (from + q) as usize);
             assert(next[p] == (from + q) as usize);
-            assert(dt.len() == 4 * len && dv.len() == width * len);
-            assert(out.0.len() == old_out.0.len() && out.1.len() == old_out.1.len());
+            assert(dv.len() == width * len);
+            assert(out.1.len() == old_out.1.len());
             assert(width * p == width * n + width * q && width * (from + q) == width * from + width * q) by (nonlinear_arith)
                 requires p == n + q;
             assert(width * q + width <= width * len && 0 <= width * q) by (nonlinear_arith)
                 requires 0 <= q < len, 0 <= width;
-            assert forall|k: int| 0 <= k < 4 implies #[trigger] out.0[4 * p + k] == from_bytes.0[4 * (from + q) + k] by {
-                assert(out.0[4 * p + k] == dt[4 * q + k]);
-            }
-            assert(window(out.0, 4 * p, 4) =~= window(from_bytes.0, 4 * (from + q), 4));
-            assert forall|k: int| 0 <= k < width implies #[trigger] out.1[width * p + k] == from_bytes.1[width * (from + q) + k] by {
+            assert forall|k: int| 0 <= k < width implies #[trigger] out.1[width * p + k] == source.1[width * (from + q) + k] by {
                 assert(out.1[width * p + k] == dv[width * q + k]);
             }
-            assert(window(out.1, width * p, width) =~= window(from_bytes.1, width * (from + q), width));
+            assert(window(out.1, width * p, width) =~= window(source.1, width * (from + q), width));
         }
     }
 }
@@ -489,42 +458,42 @@ proof fn lemma_indices_split(out: Seq<usize>, at: (int, int, int))
 
 /// Taking the sorted part's `run.0..run.1` (of `run.2`), not above tail entry `j` and up to the
 /// first above it, keeps `out` in order and bounded.
-proof fn lemma_took_run(bytes: Seq<u8>, tail: Seq<(u32, usize)>, out: Seq<usize>, run: (int, int, int), j: int)
+proof fn lemma_took_run(targets: Seq<u32>, tail: Seq<(u32, usize)>, out: Seq<usize>, run: (int, int, int), j: int)
     requires
         0 <= run.0 < run.1 <= run.2 <= usize::MAX,
         0 <= j <= tail.len(),
-        ascending(bytes, run.0, run.2),
-        in_order(bytes, out),
-        bounded(bytes, tail, out, (run.0, run.2), j),
-        j < tail.len() ==> forall|a: int| run.0 <= a < run.1 ==> #[trigger] key_of(bytes, a) <= tail[j].0,
-        j < tail.len() && run.1 < run.2 ==> key_of(bytes, run.1) > tail[j].0,
+        ascending(targets, run.0, run.2),
+        in_order(targets, out),
+        bounded(targets, tail, out, (run.0, run.2), j),
+        j < tail.len() ==> forall|a: int| run.0 <= a < run.1 ==> #[trigger] key_of(targets, a) <= tail[j].0,
+        j < tail.len() && run.1 < run.2 ==> key_of(targets, run.1) > tail[j].0,
         j == tail.len() ==> run.1 == run.2,
     ensures
-        in_order(bytes, out + indices(run.0, run.1)),
-        bounded(bytes, tail, out + indices(run.0, run.1), (run.1, run.2), j),
+        in_order(targets, out + indices(run.0, run.1)),
+        bounded(targets, tail, out + indices(run.0, run.1), (run.1, run.2), j),
 {
     let next = out + indices(run.0, run.1);
     let n = out.len() as int;
     assert forall|p: int| 0 <= p < next.len() implies {
-        &&& (run.1 < run.2 ==> #[trigger] key_of(bytes, next[p] as int) <= key_of(bytes, run.1))
-        &&& (j < tail.len() ==> key_of(bytes, next[p] as int) <= tail[j].0)
+        &&& (run.1 < run.2 ==> #[trigger] key_of(targets, next[p] as int) <= key_of(targets, run.1))
+        &&& (j < tail.len() ==> key_of(targets, next[p] as int) <= tail[j].0)
     } by {
         if p < n {
             assert(next[p] == out[p]);
-            assert(key_of(bytes, out[p] as int) <= key_of(bytes, run.0));
+            assert(key_of(targets, out[p] as int) <= key_of(targets, run.0));
             if run.1 < run.2 {
-                assert(key_of(bytes, run.0) <= key_of(bytes, run.1));
+                assert(key_of(targets, run.0) <= key_of(targets, run.1));
             }
         } else {
             assert(indices(run.0, run.1)[p - n] == (run.0 + (p - n)) as usize);
             assert(next[p] as int == run.0 + (p - n));
             if run.1 < run.2 {
-                assert(key_of(bytes, run.0 + (p - n)) <= key_of(bytes, run.1));
+                assert(key_of(targets, run.0 + (p - n)) <= key_of(targets, run.1));
             }
         }
     }
-    assert forall|p: int, q: int| 0 <= p <= q < next.len() implies #[trigger] key_of(bytes, next[p] as int) <= #[trigger] key_of(
-        bytes,
+    assert forall|p: int, q: int| 0 <= p <= q < next.len() implies #[trigger] key_of(targets, next[p] as int) <= #[trigger] key_of(
+        targets,
         next[q] as int,
     ) by {
         if q < n {
@@ -533,13 +502,13 @@ proof fn lemma_took_run(bytes: Seq<u8>, tail: Seq<(u32, usize)>, out: Seq<usize>
             assert(next[p] == out[p]);
             assert(indices(run.0, run.1)[q - n] == (run.0 + (q - n)) as usize);
             assert(next[q] as int == run.0 + (q - n));
-            assert(key_of(bytes, out[p] as int) <= key_of(bytes, run.0));
-            assert(key_of(bytes, run.0) <= key_of(bytes, run.0 + (q - n)));
+            assert(key_of(targets, out[p] as int) <= key_of(targets, run.0));
+            assert(key_of(targets, run.0) <= key_of(targets, run.0 + (q - n)));
         } else {
             assert(indices(run.0, run.1)[q - n] == (run.0 + (q - n)) as usize);
             assert(indices(run.0, run.1)[p - n] == (run.0 + (p - n)) as usize);
             assert(next[p] as int == run.0 + (p - n) && next[q] as int == run.0 + (q - n));
-            assert(key_of(bytes, run.0 + (p - n)) <= key_of(bytes, run.0 + (q - n)));
+            assert(key_of(targets, run.0 + (p - n)) <= key_of(targets, run.0 + (q - n)));
         }
     }
 }
@@ -552,10 +521,11 @@ impl<'a> Leaf<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r.targets() == targets@,
+            r.ids() == targets.width_spec(),
             r.view() == values@,
             r.spec_width() == width,
     ))]
-    pub(super) const fn new(targets: &'a [u8], values: &'a [u8], width: usize) -> Self {
+    pub(super) const fn new(targets: Targets<'a>, values: &'a [u8], width: usize) -> Self {
         Self {
             targets,
             values,
@@ -568,12 +538,14 @@ impl<'a> Leaf<'a> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
-        holds(leaf.targets(), 4, edge.0 as int),
+        edge.0 < leaf.targets().len(),
         holds(leaf.view(), leaf.spec_width(), edge.0 as int),
-        holds(old(out_targets)@, 4, edge.1 as int),
+        edge.1 < leaf.ids().all(old(out_targets)@).len(),
         holds(old(out_values)@, leaf.spec_width(), edge.1 as int),
     ensures
-        final(out_targets)@ == placed(old(out_targets)@, 4 * edge.1, window(leaf.targets(), 4 * edge.0, 4)),
+        final(out_targets)@.len() == old(out_targets)@.len(),
+        leaf.ids().all(final(out_targets)@)
+            == leaf.ids().all(old(out_targets)@).update(edge.1 as int, leaf.targets()[edge.0 as int]),
         final(out_values)@ == placed(
             old(out_values)@,
             leaf.spec_width() * edge.1,
@@ -591,7 +563,15 @@ fn put(leaf: Leaf<'_>, out_targets: &mut [u8], out_values: &mut [u8], edge: (usi
         out_targets.len(),
         out_values.len(),
     );
-    le::put(out_targets, to * 4, le::slice(leaf.targets, from * 4, 4));
+    let (one, ids) = leaf.targets.part(from, 1).parts();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let was = ids.all(out_targets@);
+        ids.lemma_placed(out_targets@, to as int, one@, 1);
+        assert(to * width == width * to && from * width == width * from) by (nonlinear_arith);
+        assert(was.take(to as int) + ids.all(one@) + was.skip(to + 1) =~= was.update(to as int, leaf.targets()[from as int]));
+    }
+    le::put(out_targets, ids.span(to), one);
     le::put(
         out_values,
         to * width,
@@ -606,12 +586,14 @@ fn put(leaf: Leaf<'_>, out_targets: &mut [u8], out_values: &mut [u8], edge: (usi
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
-        4 * (run.0 + run.2) <= leaf.targets().len(),
+        run.0 + run.2 <= leaf.targets().len(),
         leaf.spec_width() * (run.0 + run.2) <= leaf.view().len(),
-        4 * (run.1 + run.2) <= old(out_targets)@.len(),
+        run.1 + run.2 <= leaf.ids().all(old(out_targets)@).len(),
         leaf.spec_width() * (run.1 + run.2) <= old(out_values)@.len(),
     ensures
-        final(out_targets)@ == placed(old(out_targets)@, 4 * run.1, window(leaf.targets(), 4 * run.0, 4 * run.2)),
+        final(out_targets)@.len() == old(out_targets)@.len(),
+        leaf.ids().all(final(out_targets)@) == leaf.ids().all(old(out_targets)@).take(run.1 as int)
+            + leaf.targets().subrange(run.0 as int, run.0 + run.2) + leaf.ids().all(old(out_targets)@).skip(run.1 + run.2),
         final(out_values)@ == placed(
             old(out_values)@,
             leaf.spec_width() * run.1,
@@ -641,11 +623,12 @@ fn put_run(
             requires 0 <= w, 0 <= from, 0 <= n, 0 <= to;
         assert(w * (from + n) <= usize::MAX && w * (to + n) <= usize::MAX);
     }
-    le::put(
-        out_targets,
-        to * 4,
-        le::slice(leaf.targets, from * 4, n * 4),
-    );
+    let (many, ids) = leaf.targets.part(from, n).parts();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        ids.lemma_placed(out_targets@, to as int, many@, n as int);
+    }
+    le::put(out_targets, ids.span(to), many);
     le::put(
         out_values,
         to * width,
@@ -656,21 +639,20 @@ fn put_run(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> order: Ghost<Seq<usize>>
     requires
-        run.0 <= run.1,
+        run.0 <= run.1 <= leaf.targets().len(),
         ascending(leaf.targets(), run.0 as int, run.1 as int),
         tail_wf(leaf.targets(), tail@),
-        4 * run.1 <= leaf.targets().len(),
         leaf.spec_width() * run.1 <= leaf.view().len(),
-        forall|k: int| 0 <= k < tail.len() ==> holds(leaf.targets(), 4, #[trigger] tail@[k].1 as int)
+        forall|k: int| 0 <= k < tail.len() ==> #[trigger] tail@[k].1 < leaf.targets().len()
             && holds(leaf.view(), leaf.spec_width(), tail@[k].1 as int),
-        4 * (run.1 - run.0 + tail.len()) <= old(out_targets)@.len(),
+        run.1 - run.0 + tail.len() <= leaf.ids().all(old(out_targets)@).len(),
         leaf.spec_width() * (run.1 - run.0 + tail.len()) <= old(out_values)@.len(),
     ensures
         r == run.1 - run.0 + tail.len(),
         order@.len() == r,
         final(out_targets)@.len() == old(out_targets)@.len(),
         final(out_values)@.len() == old(out_values)@.len(),
-        copied((final(out_targets)@, final(out_values)@), (leaf.targets(), leaf.view()), leaf.spec_width(), order@),
+        copied((leaf.ids().all(final(out_targets)@), final(out_values)@), (leaf.targets(), leaf.view()), leaf.spec_width(), order@),
         in_order(leaf.targets(), order@),
         order@.to_multiset() == indices(run.0 as int, run.1 as int).to_multiset().add(
             named(tail@, tail.len() as int).to_multiset(),
@@ -688,10 +670,10 @@ pub(super) fn merge_order(
     out_values: &mut [u8],
 ) -> usize {
     let (start, sorted) = run;
-    let bytes = leaf.targets;
+    let targets = leaf.targets;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(bytes@ == leaf.targets());
+        assert(targets@ == leaf.targets());
     }
     let mut i = start;
     let mut j = 0;
@@ -707,38 +689,38 @@ pub(super) fn merge_order(
         assert(indices(start as int, start as int) =~= Seq::<usize>::empty());
         assert(named(tail@, 0) =~= Seq::<usize>::empty());
     }
-    // Bound: slice: the sorted run and the tail lie in `bytes` and `tail`.
+    // Bound: slice: the sorted run and the tail lie in `targets` and `tail`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            bytes@ == leaf.targets(),
+            targets@ == leaf.targets(),
             start <= i <= sorted,
             j <= tail.len(),
             out.len() == i - start + j,
-            4 * sorted <= bytes@.len(),
+            sorted <= targets@.len(),
             leaf.spec_width() * sorted <= leaf.view().len(),
-            forall|k: int| 0 <= k < tail.len() ==> holds(bytes@, 4, #[trigger] tail@[k].1 as int)
+            forall|k: int| 0 <= k < tail.len() ==> #[trigger] tail@[k].1 < targets@.len()
                 && holds(leaf.view(), leaf.spec_width(), tail@[k].1 as int),
             out_targets@.len() == old(out_targets)@.len(),
-            out_targets@.len() <= usize::MAX,
             out_values@.len() == old(out_values)@.len(),
-            4 * (sorted - start + tail.len()) <= out_targets@.len(),
+            out_targets@.len() <= usize::MAX,
+            sorted - start + tail.len() <= leaf.ids().all(out_targets@).len(),
             leaf.spec_width() * (sorted - start + tail.len()) <= out_values@.len(),
-            copied((out_targets@, out_values@), (bytes@, leaf.view()), leaf.spec_width(), out),
-            ascending(bytes@, start as int, sorted as int),
-            tail_wf(bytes@, tail@),
-            in_order(bytes@, out),
-            bounded(bytes@, tail@, out, (i as int, sorted as int), j as int),
+            copied((leaf.ids().all(out_targets@), out_values@), (targets@, leaf.view()), leaf.spec_width(), out),
+            ascending(targets@, start as int, sorted as int),
+            tail_wf(targets@, tail@),
+            in_order(targets@, out),
+            bounded(targets@, tail@, out, (i as int, sorted as int), j as int),
             out.to_multiset() == indices(start as int, i as int).to_multiset().add(
                 named(tail@, j as int).to_multiset(),
             ),
         decreases sorted - i + tail.len() - j,
     ))]
     while i < sorted || j < tail.len() {
-        let from_tail = j < tail.len() && (i >= sorted || tail[j].0 < key(bytes, i));
+        let from_tail = j < tail.len() && (i >= sorted || tail[j].0 < targets.key(i));
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = out;
-            let ghost old_out = (out_targets@, out_values@);
+            let ghost old_out = (leaf.ids().all(out_targets@), out_values@);
         }
         let written = i - start + j;
         if from_tail {
@@ -750,15 +732,15 @@ pub(super) fn merge_order(
             put(leaf, out_targets, out_values, (from, written));
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_copied(old_out, (out_targets@, out_values@), (bytes@, leaf.view()), leaf.spec_width(), before, from);
-                lemma_took_tail(bytes@, tail@, before, (i as int, sorted as int), j as int);
+                lemma_copied(old_out, (leaf.ids().all(out_targets@), out_values@), (targets@, leaf.view()), leaf.spec_width(), before, from);
+                lemma_took_tail(targets@, tail@, before, (i as int, sorted as int), j as int);
                 out = out.push(from);
             }
             j += 1;
         } else {
             // The sorted edges up to the next tail entry go at once.
             let end = if j < tail.len() {
-                gallop_from(bytes, (i, sorted), tail[j].0)
+                gallop_from(targets, (i, sorted), tail[j].0, 1)
             } else {
                 sorted
             };
@@ -769,8 +751,8 @@ pub(super) fn merge_order(
             put_run(leaf, out_targets, out_values, (i, written, end - i));
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_copied_run(old_out, (out_targets@, out_values@), (bytes@, leaf.view()), leaf.spec_width(), before, (i, (end - i) as usize));
-                lemma_took_run(bytes@, tail@, before, (i as int, end as int, sorted as int), j as int);
+                lemma_copied_run(old_out, (leaf.ids().all(out_targets@), out_values@), (targets@, leaf.view()), leaf.spec_width(), before, (i, (end - i) as usize));
+                lemma_took_run(targets@, tail@, before, (i as int, end as int, sorted as int), j as int);
                 lemma_indices_split(before, (start as int, i as int, end as int));
                 out = before + indices(i as int, end as int);
             }
@@ -915,39 +897,40 @@ fn insertion_sort(tail: &mut [(u32, usize)]) {
     }
 }
 
-/// Fills `tail` with the targets `run.0..run.1` of `bytes`, each with its index.
+/// Fills `tail` with the targets `run.0..run.1` of `targets`, each with its index.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         old(tail)@.len() == run.1 - run.0,
-        run.0 <= run.1,
+        run.0 <= run.1 <= targets@.len(),
     ensures
-        final(tail)@ == Seq::new((run.1 - run.0) as nat, |j: int| (key_of(bytes@, run.0 + j), (run.0 + j) as usize)),
+        final(tail)@ == Seq::new((run.1 - run.0) as nat, |j: int| (key_of(targets@, run.0 + j), (run.0 + j) as usize)),
 ))]
 #[expect(
     clippy::indexing_slicing,
     reason = "Verus proves the index in bounds, and has no specification for `iter_mut`"
 )]
-pub(super) fn gather_tail(bytes: &[u8], run: (usize, usize), tail: &mut [(u32, usize)]) {
+pub(super) fn gather_tail(targets: Targets<'_>, run: (usize, usize), tail: &mut [(u32, usize)]) {
     let (from, to) = run;
     let n = to - from;
     let mut k = 0;
-    // Bound: slice: the run lies in `bytes`, and `tail` holds as many.
+    // Bound: slice: the run lies in `targets`, and `tail` holds as many.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             k <= n,
             n == to - from,
             tail@.len() == n,
-            forall|j: int| 0 <= j < k ==> #[trigger] tail@[j] == (key_of(bytes@, from + j), (from + j) as usize),
+            from <= to <= targets@.len(),
+            forall|j: int| 0 <= j < k ==> #[trigger] tail@[j] == (key_of(targets@, from + j), (from + j) as usize),
         decreases n - k,
     ))]
     while k < n {
-        tail[k] = (key(bytes, from + k), from + k);
+        tail[k] = (targets.key(from + k), from + k);
         k += 1;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(tail@ =~= Seq::new((to - from) as nat, |j: int| (key_of(bytes@, from + j), (from + j) as usize)));
+        assert(tail@ =~= Seq::new((to - from) as nat, |j: int| (key_of(targets@, from + j), (from + j) as usize)));
     }
 }
 

@@ -60,15 +60,15 @@ pub(crate) fn first_targets<M: Memory>(
         proof_with!(Ghost(node), Ghost(width));
         let last = cursor.last_spot(store, buffer);
         if last.is_some() {
-            copy_targets(out, buffer.as_slice(), chunk.len);
+            copy_targets(out, buffer.as_slice(), chunk);
             #[cfg(verus_keep_ghost)]
             proof! {
                 let latest = cursor.latest(store, width);
                 assert(cursor.done(store, width).skip(0) =~= latest);
-                assert forall|k: int| 0 <= k < chunk.len implies #[trigger] chunk_targets(buffer@, chunk.len as int)[k] == targets(latest)[k] by {
-                    assert(target_at(buffer@, k) == latest[k].0);
+                assert forall|k: int| 0 <= k < chunk.len implies #[trigger] chunk_targets(buffer@, chunk.len as int, chunk.ids)[k] == targets(latest)[k] by {
+                    assert(target_at(buffer@, k, chunk.ids) == latest[k].0);
                 }
-                assert(chunk_targets(buffer@, chunk.len as int) =~= targets(latest));
+                assert(chunk_targets(buffer@, chunk.len as int, chunk.ids) =~= targets(latest));
             }
             return last;
         }
@@ -109,6 +109,7 @@ impl Cursor {
                 directory: self.directory,
                 entry: at,
                 leaf: entry.leaf,
+                ids: entry.ids,
                 index: entry.len().checked_sub(1)?,
             }
         } else {

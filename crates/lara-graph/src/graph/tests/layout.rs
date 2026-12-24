@@ -317,3 +317,207 @@ fn heads_past_a_full_leaf_fill_the_next_one() {
     g.add_edge_with(a, label(327), b, &[]).unwrap();
     assert_eq!(g.store.pages_minted(), pages);
 }
+
+/// Buckets whose nodes have ids on both sides of 65,536: held in two bytes each below it, and
+/// rewritten in four once one reaches it.
+mod widths {
+    use super::*;
+    use crate::edge::Edge;
+    use crate::node::Progress;
+
+    /// The first id that two bytes do not hold.
+    const EDGE: u32 = 65_536;
+    const NODES: u32 = 70_000;
+    /// The nodes whose edges the tests lay: one id on each side.
+    const HUBS: [u32; 2] = [3, EDGE + 9];
+
+    fn wide_graph() -> Graph {
+        let mut g = graph();
+        g.add_nodes_inner(NODES).unwrap();
+        g
+    }
+
+    fn add(g: &mut Graph, model: &mut Model, (u, l, v): (u32, u16, u32)) {
+        g.add_edge_with(node(u), label(l), node(v), &value_of(l, u, v))
+            .unwrap();
+        *model.entry((u, l, v)).or_default() += 1;
+    }
+
+    fn remove(g: &mut Graph, model: &mut Model, (u, l, v): (u32, u16, u32)) {
+        assert!(g.remove_edge_inner(node(u), label(l), node(v)));
+        let left = model.get_mut(&(u, l, v)).unwrap();
+        *left -= 1;
+        if *left == 0 {
+            model.remove(&(u, l, v));
+        }
+    }
+
+    /// Every read of the buckets at `nodes` finds what the model holds.
+    fn check_at(g: &Graph, model: &Model, nodes: &[u32]) {
+        let (outs, ins) = ends(model);
+        for (direction, m) in [(Direction::Outgoing, &outs), (Direction::Incoming, &ins)] {
+            for (&u, &next) in nodes.iter().zip(nodes.iter().cycle().skip(1)) {
+                for l in 0..3 {
+                    let mut want = m.get(&(u, l)).cloned().unwrap_or_default();
+                    want.sort_unstable();
+                    adjacency::check_bucket(g, (u, l, direction), &want);
+                }
+                adjacency::check_labels(g, m, u, direction);
+                adjacency::check_common(g, m, (u, next), direction);
+            }
+        }
+    }
+
+    /// The graph's memory passes the full check, and opened again it holds the same.
+    fn reopened(g: Graph, model: &Model, nodes: &[u32]) -> Graph {
+        let g = Graph::open_checked(g.into_memory()).unwrap();
+        check_at(&g, model, nodes);
+        g
+    }
+
+    /// Counts of edges about where a bucket changes shape: in its head, in an array and in leaves,
+    /// with targets of two bytes and of four.
+    const COUNTS: [u32; 24] = [
+        0, 1, 2, 3, 4, 5, 6, 9, 10, 11, 16, 17, 100, 255, 257, 511, 512, 513, 1023, 1024, 1025,
+        2016, 2017, 4500,
+    ];
+
+    /// The first target past two bytes, added to a bucket of each count, is found with the rest;
+    /// taken away again, and then the rest of them, it leaves what the model holds.
+    #[test]
+    fn one_target_past_two_bytes_widens_a_bucket() {
+        for l in 0..3 {
+            for count in COUNTS {
+                let mut g = wide_graph();
+                let mut model = Model::new();
+                for (hub, step) in HUBS.into_iter().zip([1, 40_503]) {
+                    for i in 0..count {
+                        let v = EDGE - 1 - (i * step) % count * (EDGE / count.max(1)).min(13);
+                        add(&mut g, &mut model, (hub, l, v));
+                    }
+                }
+                check_at(&g, &model, &HUBS);
+                for v in [EDGE, EDGE - 1, NODES - 1] {
+                    for hub in HUBS {
+                        add(&mut g, &mut model, (hub, l, v));
+                    }
+                    check_at(&g, &model, &HUBS);
+                }
+                g = reopened(g, &model, &HUBS);
+                for v in [NODES - 1, EDGE] {
+                    for hub in HUBS {
+                        remove(&mut g, &mut model, (hub, l, v));
+                    }
+                }
+                check_at(&g, &model, &HUBS);
+                while let Some((&edge, _)) = model.iter().nth(model.len() / 2) {
+                    remove(&mut g, &mut model, edge);
+                    if model.len() % 997 == 5 {
+                        check_at(&g, &model, &HUBS);
+                    }
+                }
+                check_at(&g, &model, &HUBS);
+                assert_eq!(g.walked_count(), 0);
+            }
+        }
+    }
+
+    /// A batch and a load lay edges on both sides of 65,536 as adding them one by one does, whatever
+    /// the bucket held before.
+    #[test]
+    fn loads_and_batches_cross_two_bytes() {
+        let mut rng = Rng(17);
+        for l in 0..3 {
+            for count in COUNTS {
+                for low in [0, count / 2, count.saturating_sub(1), count] {
+                    let mut model = Model::new();
+                    let mut picked = Vec::new();
+                    for i in 0..count {
+                        let v = if i < low {
+                            EDGE - 1 - u32::try_from(rng.below(3000)).unwrap()
+                        } else {
+                            EDGE + u32::try_from(rng.below(3000)).unwrap()
+                        };
+                        let hub = HUBS[usize::try_from(i % 2).unwrap()];
+                        picked.push((hub, v, value_of(l, hub, v)));
+                        *model.entry((hub, l, v)).or_default() += 1;
+                    }
+                    let edges: Vec<Edge<'_>> = picked
+                        .iter()
+                        .map(|(u, v, value)| Edge::with_inner(node(*u), label(l), node(*v), value))
+                        .collect();
+                    let mut loaded = wide_graph();
+                    loaded.bulk_load(&edges).unwrap();
+                    reopened(loaded, &model, &HUBS);
+                    let mut batched = wide_graph();
+                    let (first, rest) = edges.split_at(edges.len() / 3);
+                    batched.add_edges(first).unwrap();
+                    batched.add_edges(rest).unwrap();
+                    reopened(batched, &model, &HUBS);
+                }
+            }
+        }
+    }
+
+    /// Edges added and removed at random, their targets about 65,536 and few enough that many are
+    /// parallel, in buckets that grow and shrink through every shape.
+    #[test]
+    fn buckets_grow_and_shrink_across_two_bytes() {
+        for (seed, spread) in [(5, 40), (6, 700), (7, 6000)] {
+            let mut g = wide_graph();
+            let mut model = Model::new();
+            let mut rng = Rng(seed);
+            for step in 0..60_000_u32 {
+                let grows = step / 12_000 % 2 == 0;
+                let mostly = rng.below(4) > 0;
+                if grows == mostly || model.is_empty() {
+                    let u = HUBS[usize::try_from(rng.below(2)).unwrap()];
+                    let l = u16::try_from(rng.below(3)).unwrap();
+                    let v = EDGE - spread * 2 / 3
+                        + u32::try_from(rng.below(u64::from(spread))).unwrap();
+                    add(&mut g, &mut model, (u, l, v));
+                } else {
+                    let at = u32::try_from(rng.below(u64::from(spread))).unwrap();
+                    let from = (
+                        HUBS[usize::try_from(rng.below(2)).unwrap()],
+                        u16::try_from(rng.below(3)).unwrap(),
+                        EDGE - spread * 2 / 3 + at,
+                    );
+                    let edge = model
+                        .range(from..)
+                        .next()
+                        .or_else(|| model.iter().next())
+                        .map(|(&e, _)| e)
+                        .unwrap();
+                    remove(&mut g, &mut model, edge);
+                }
+                if step % 4000 == 3999 {
+                    check_at(&g, &model, &[HUBS[0], HUBS[1], EDGE - 1, EDGE, EDGE + 1]);
+                }
+            }
+            reopened(g, &model, &HUBS);
+        }
+    }
+
+    /// Deleting a node takes its edges from buckets of either width.
+    #[test]
+    fn deleting_a_node_reaches_buckets_of_both_widths() {
+        let mut g = wide_graph();
+        let mut model = Model::new();
+        for l in 0..3 {
+            for i in 0..2500 {
+                add(&mut g, &mut model, (HUBS[0], l, EDGE - 1250 + i));
+                add(&mut g, &mut model, (EDGE - 1250 + i, l, HUBS[1]));
+            }
+        }
+        check_at(&g, &model, &[HUBS[0], HUBS[1], EDGE - 1, EDGE]);
+        for hub in HUBS {
+            g.begin_delete(node(hub)).unwrap();
+            while !matches!(g.delete_step(node(hub), 700).unwrap(), Progress::Done) {}
+            model.retain(|&(u, _, v), _| u != hub && v != hub);
+            check_at(&g, &model, &[EDGE - 1, EDGE, EDGE + 7]);
+        }
+        assert_eq!(g.walked_count(), 0);
+        reopened(g, &model, &[EDGE - 1, EDGE]);
+    }
+}

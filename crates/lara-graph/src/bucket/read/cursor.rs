@@ -255,16 +255,21 @@ impl Cursor {
                 &&& 0 <= final(self).left(store) < old(self).left(store)
                 &&& final(self).passed(store, width, c.len as int)
                 &&& final(self).done(store, width) == old(self).done(store, width) + final(self).latest(store, width)
-                &&& c.len <= 1024
+                &&& c.len <= 2048
+                &&& c.ids.off(c.len as int) <= PAGE
                 &&& values matches Values::Read(w) ==> VALUES + w * c.len <= BUFFER
-                &&& extended(final(buffer)@, old(self).done(store, width), final(self).done(store, width), c.len as int, values)
+                &&& extended(final(buffer)@, old(self).done(store, width), final(self).done(store, width), c.len as int, values, c.ids)
                 &&& c.sorted <= c.len
                 &&& c.len - c.sorted <= TAIL_ROOM
-                &&& ascends(final(buffer)@, c.sorted as int)
+                &&& ascends(final(buffer)@, c.sorted as int, c.ids)
                 &&& old(self).floor(store) <= final(self).floor(store)
-                &&& between(final(buffer)@, c.len as int, old(self).floor(store), final(self).floor(store))
+                &&& between(final(buffer)@, c.len as int, old(self).floor(store), final(self).floor(store), c.ids)
             },
     ))]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the chunks hold the edges in order"
+    )]
     pub(super) fn next<M: Memory>(
         &mut self,
         store: &Store<M>,
@@ -272,7 +277,7 @@ impl Cursor {
         values: Values,
     ) -> Option<Chunk> {
         match self.bucket.head.tier {
-            Tier::Inline { count, data } => {
+            Tier::Inline { count, ids, data } => {
                 if self.leaf > 0 {
                     return None;
                 }
@@ -283,17 +288,17 @@ impl Cursor {
                     let ghost (slot, w) = (self.bucket.place_of().slot_of(), width.size() as int);
                     crate::bucket::lemma_fitted(self.bucket.head_of(), slot);
                     self.bucket.head_of().lemma_inline(slot, width);
-                    slot.lemma_room(n as int, w);
+                    slot.lemma_room(n as int, w, ids);
                     let ghost head = buffer@.subrange(0, TARGETS as int);
                 }
                 let (targets, rest) = chunk_areas(buffer);
-                le::put(targets, 0, le::slice(&data, 0, n * 4));
+                le::put(targets, 0, le::slice(&data, 0, ids.span(n)));
                 if let Values::Read(w) = values {
-                    let from = self.bucket.slot().cap_bytes(w);
+                    let from = self.bucket.slot().cap_bytes(ids, w);
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         assert(n * w <= 20) by (nonlinear_arith)
-                            requires n * (4 + w) <= 20, 0 <= w;
+                            requires n * (ids.size() + w) <= 20, 0 <= w, 0 <= n, 0 <= ids.size();
                     }
                     le::put(rest, 0, le::slice(&data, from, n * w));
                 }
@@ -302,36 +307,47 @@ impl Cursor {
                     let buf = head + targets@ + rest@;
                     let edges = self.bucket.edges_of(width);
                     assert forall|k: int| 0 <= k < n implies {
-                        &&& #[trigger] target_at(buf, k) == edges[k].0
+                        &&& #[trigger] target_at(buf, k, ids) == edges[k].0
                         &&& value_read(buf, k, values, edges[k].1)
                     } by {
-                        assert(buf.subrange(TARGETS + 4 * k, TARGETS + 4 * k + 4)
-                            =~= data@.subrange(0, 4 * n).subrange(4 * k, 4 * k + 4));
+                        assert(buf.subrange(TARGETS + ids.off(k), TARGETS + ids.off(k) + ids.size())
+                            =~= data@.subrange(0, ids.off(n as int)).subrange(ids.off(k), ids.off(k) + ids.size()));
                         if let Values::Read(v) = values {
                             assert(v * k + v <= n * v && 0 <= v * k) by (nonlinear_arith)
                                 requires 0 <= k < n, 0 <= v;
-                            assert(value_at(buf, k, v as int) =~= data@.subrange(slot.values_at(w),
-                                slot.values_at(w) + n * w).subrange(v * k, v * k + v));
+                            assert(value_at(buf, k, v as int) =~= data@.subrange(slot.values_at(w, ids),
+                                slot.values_at(w, ids) + n * w).subrange(v * k, v * k + v));
                         }
                     }
                     assert(buffer@ =~= buf);
                     assert forall|k: int| 0 <= k < n implies {
-                        &&& #[trigger] target_at(buffer@, k) == edges[k].0
+                        &&& #[trigger] target_at(buffer@, k, ids) == edges[k].0
                         &&& value_read(buffer@, k, values, edges[k].1)
                     } by {
-                        assert(target_at(buf, k) == edges[k].0);
+                        assert(target_at(buf, k, ids) == edges[k].0);
                     }
+                    assert(n <= 10) by (nonlinear_arith)
+                        requires n * (ids.size() + w) <= 20, 0 <= w, 0 <= n, 2 <= ids.size();
                     if let Values::Read(v) = values {
                         assert(v * n <= 20) by (nonlinear_arith)
-                            requires n * (4 + v) <= 20, 0 <= v;
+                            requires n * (ids.size() + v) <= 20, 0 <= v, 0 <= n, 0 <= ids.size();
                     }
                     assert(edges.len() == n);
-                    assert(holds_part(buffer@, edges, values));
-                    lemma_whole_chunk(buffer@, edges, values);
+                    assert(holds_part(buffer@, edges, values, ids));
+                    lemma_whole_chunk(buffer@, edges, values, ids);
                 }
-                Some(Chunk { len: n, sorted: n })
+                Some(Chunk {
+                    len: n,
+                    sorted: n,
+                    ids,
+                })
             }
-            Tier::Array { count, class, at } => {
+            Tier::Array {
+                count,
+                class,
+                at,
+                ids,
+            } => {
                 if self.leaf > 0 {
                     return None;
                 }
@@ -343,19 +359,28 @@ impl Cursor {
                     lemma_arrays(store, self.bucket.head_of(), w, n as int);
                 }
                 let values_at = match values {
-                    Values::Read(w) => array::values_of(class, at, w),
+                    Values::Read(w) => array::values_of(class, at, w, ids),
                     Values::Skip => 0,
                 };
-                read_run(store, (at, values_at), n, values, buffer);
+                let run = ((at, values_at), ids);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(run.0.0 == at && run.0.1 == values_at && run.1 == ids);
+                }
+                read_run(store, run, n, values, buffer);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let edges = bucket_edges(store, self.bucket, width);
-                    lemma_run_read(store, buffer@, arrays_of(self.bucket.head_of(), w), values_at, n as int, w, values);
+                    lemma_run_read(store, buffer@, arrays_of(self.bucket.head_of(), w), values_at, n as int, w, values, ids);
                     assert(values matches Values::Read(v) ==> VALUES + v * n <= BUFFER);
                     assert(self.done(store, width) == edges);
-                    lemma_whole_chunk(buffer@, edges, values);
+                    lemma_whole_chunk(buffer@, edges, values, ids);
                 }
-                Some(Chunk { len: n, sorted: n })
+                Some(Chunk {
+                    len: n,
+                    sorted: n,
+                    ids,
+                })
             }
             Tier::Hub { directory: top, .. } => {
                 #[cfg(verus_keep_ghost)]
@@ -440,11 +465,11 @@ impl Cursor {
                 && *final(self) == *old(self) && final(buffer)@ == old(buffer)@,
             r matches Some(s) ==> {
                 &&& 0 <= final(self).left(store) < old(self).left(store)
-                &&& s.len <= 1024
-                &&& store.owns(s.at as int, 4 * s.len)
-                &&& 4 * s.len <= PAGE
+                &&& s.len <= 2048
+                &&& store.owns(s.at as int, s.ids.off(s.len as int))
+                &&& s.ids.off(s.len as int) <= PAGE
                 &&& final(self).bucket.head_of().tier is Hub ==> ENTRY * final(self).leaves <= TARGETS
-                &&& spotted(store, s.at as int, old(self).done(store, width), final(self).done(store, width), s.len as int)
+                &&& spotted(store, s.at as int, old(self).done(store, width), final(self).done(store, width), s.len as int, s.ids)
             },
     ))]
     pub(super) fn spot<M: Memory>(
@@ -453,7 +478,7 @@ impl Cursor {
         buffer: &mut Vec<u8>,
     ) -> Option<Spot> {
         match self.bucket.head.tier {
-            Tier::Array { count, at, .. } => {
+            Tier::Array { count, at, ids, .. } => {
                 if self.leaf > 0 {
                     return None;
                 }
@@ -465,19 +490,19 @@ impl Cursor {
                     lemma_arrays(store, self.bucket.head_of(), w, n as int);
                     let edges = bucket_edges(store, self.bucket, width);
                     assert(self.done(store, width) == edges);
-                    assert(edges == run_edges(store, arrays_of(self.bucket.head_of(), w), n as int, w));
+                    assert(edges == run_edges(store, arrays_of(self.bucket.head_of(), w), n as int, w, ids));
                     assert(edges.skip(0) =~= edges);
                     assert(edges.take(0) =~= Seq::<(u32, Seq<u8>)>::empty());
                     assert(arrays_of(self.bucket.head_of(), w).0 == at);
                     assert(edges.len() == n);
-                    assert forall|k: int| 0 <= k < n implies #[trigger] edges.skip(0)[k].0 == word_of(store, at + 4 * k) by {
-                        assert(edges[k].0 == run_of(store, at as int, n as int)[k]);
+                    assert forall|k: int| 0 <= k < n implies #[trigger] edges.skip(0)[k].0 == nth_of(store, at as int, k, ids) by {
+                        assert(edges[k].0 == run_of(store, at as int, n as int, ids)[k]);
                     }
-                    assert(store.owns(at as int, 4 * n));
-                    assert(4 * n <= PAGE);
+                    assert(store.owns(at as int, ids.off(n as int)));
+                    assert(ids.off(n as int) <= PAGE);
                     assert(0 <= self.left(store) < old(self).left(store));
                 }
-                Some(Spot { at, len: n })
+                Some(Spot { at, len: n, ids })
             }
             Tier::Hub { directory: top, .. } => {
                 #[cfg(verus_keep_ghost)]
@@ -497,20 +522,21 @@ impl Cursor {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     lemma_leaf_arrays(store, entry, w);
-                    lemma_leaf(w, entry.sorted + entry.tail);
+                    lemma_leaf(w, entry.sorted + entry.tail, entry.ids);
                     let after = self.done(store, width);
                     assert(after.take(done.len() as int) =~= done);
                     assert(after.skip(done.len() as int) =~= leaf_edges(store, entry, w));
                     let n = entry.sorted + entry.tail;
-                    assert forall|k: int| 0 <= k < n implies #[trigger] after.skip(done.len() as int)[k].0 == word_of(store, entry.leaf + 4 * k) by {
-                        assert(leaf_edges(store, entry, w)[k].0 == run_of(store, entry.leaf as int, n)[k]);
+                    assert forall|k: int| 0 <= k < n implies #[trigger] after.skip(done.len() as int)[k].0 == nth_of(store, entry.leaf as int, k, entry.ids) by {
+                        assert(leaf_edges(store, entry, w)[k].0 == run_of(store, entry.leaf as int, n, entry.ids)[k]);
                     }
-                    assert(store.owns(entry.leaf as int, 4 * n));
-                    assert(4 * n <= PAGE);
+                    assert(store.owns(entry.leaf as int, entry.ids.off(n)));
+                    assert(entry.ids.off(n) <= PAGE);
                 }
                 Some(Spot {
                     at: entry.leaf,
                     len: index(entry.len()),
+                    ids: entry.ids,
                 })
             }
             Tier::Inline { .. } => None,
@@ -581,7 +607,7 @@ impl Cursor {
         proof! {
             assert(entry == hub_leaves(store, top as int)[pos]);
             lemma_leaf_arrays(store, entry, w);
-            lemma_leaf(w, entry.sorted + entry.tail);
+            lemma_leaf(w, entry.sorted + entry.tail, entry.ids);
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -605,14 +631,15 @@ impl Cursor {
             0 <= final(self).left(store) < old(self).left(store),
             final(self).passed(store, width, r.len as int),
             final(self).done(store, width) == old(self).done(store, width) + final(self).latest(store, width),
-            r.len <= 1024,
+            r.len <= 2048,
+            r.ids.off(r.len as int) <= PAGE,
             values matches Values::Read(w) ==> VALUES + w * r.len <= BUFFER,
-            extended(final(buffer)@, old(self).done(store, width), final(self).done(store, width), r.len as int, values),
+            extended(final(buffer)@, old(self).done(store, width), final(self).done(store, width), r.len as int, values, r.ids),
             r.sorted <= r.len,
             r.len - r.sorted <= TAIL_ROOM,
-            ascends(final(buffer)@, r.sorted as int),
+            ascends(final(buffer)@, r.sorted as int, r.ids),
             old(self).floor(store) <= final(self).floor(store),
-            between(final(buffer)@, r.len as int, old(self).floor(store), final(self).floor(store)),
+            between(final(buffer)@, r.len as int, old(self).floor(store), final(self).floor(store), r.ids),
     ))]
     fn next_leaf<M: Memory>(
         &mut self,
@@ -633,25 +660,31 @@ impl Cursor {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_leaf_arrays(store, entry, w);
-            lemma_leaf(w, entry.sorted + entry.tail);
+            lemma_leaf(w, entry.sorted + entry.tail, entry.ids);
         }
         let n = index(entry.len());
         let values_at = match values {
-            Values::Read(w) => hub::value_at(entry.leaf, 0, w),
+            Values::Read(w) => hub::value_at(entry.run(), 0, w),
             Values::Skip => 0,
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost table = buffer@.subrange(0, ENTRY * self.leaves);
         }
-        read_run(store, (entry.leaf, values_at), n, values, buffer);
+        read_run(
+            store,
+            ((entry.leaf, values_at), entry.ids),
+            n,
+            values,
+            buffer,
+        );
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(buffer@.subrange(0, ENTRY * self.leaves) =~= table) by {
                 assert(buffer@.subrange(0, ENTRY * self.leaves)
                     =~= buffer@.subrange(0, TARGETS as int).subrange(0, ENTRY * self.leaves));
             }
-            lemma_run_read(store, buffer@, leaf_arrays(entry.leaf, w), values_at, n as int, w, values);
+            lemma_run_read(store, buffer@, leaf_arrays(entry.leaf, w, entry.ids), values_at, n as int, w, values, entry.ids);
             lemma_runs_push(store, top as int, w, pos);
             let after = self.done(store, width);
             assert(after.take(done.len() as int) =~= done);
@@ -659,14 +692,15 @@ impl Cursor {
             assert(self.pos(store) == pos + 1);
             assert(after.skip(done.len() as int) == leaf_edges(store, entry, w));
             assert forall|k: int| 0 <= k < leaf_edges(store, entry, w).len()
-                implies #[trigger] target_at(buffer@, k) == leaf_edges(store, entry, w)[k].0 by {
-                assert(target_at(buffer@, k) == after.skip(done.len() as int)[k].0);
+                implies #[trigger] target_at(buffer@, k, entry.ids) == leaf_edges(store, entry, w)[k].0 by {
+                assert(target_at(buffer@, k, entry.ids) == after.skip(done.len() as int)[k].0);
             }
             lemma_leaf_order(store, (top as int, self.hub_count(), w), pos, buffer@);
         }
         Chunk {
             len: n,
             sorted: index(entry.sorted),
+            ids: entry.ids,
         }
     }
 }
@@ -699,7 +733,7 @@ pub(super) proof fn lemma_leaf_edges_order<M: Memory>(store: &Store<M>, hub: (in
     assert(leaf_ok(store, e, w));
     lemma_leaf_word(store, e, w);
     assert forall|a: int, b: int| 0 <= a <= b < e.sorted implies #[trigger] edges[a].0 <= #[trigger] edges[b].0 by {
-        assert(word_of(store, e.leaf + 4 * a) <= word_of(store, e.leaf + 4 * b));
+        assert(nth_of(store, e.leaf as int, a, e.ids) <= nth_of(store, e.leaf as int, b, e.ids));
     }
     assert(leaves[pos] == edges.map_values(|x: (u32, Seq<u8>)| x.0));
     assert forall|k: int| 0 <= k < edges.len() implies {
@@ -712,6 +746,22 @@ pub(super) proof fn lemma_leaf_edges_order<M: Memory>(store: &Store<M>, hub: (in
     if pos + 1 < fences.len() {
         assert(fences[pos] <= fences[pos + 1]);
     }
+}
+
+/// Edge `k` of leaf `pos` of a hub lies between the leaf's fence and the next.
+proof fn lemma_leaf_edge_between<M: Memory>(store: &Store<M>, hub: (int, int, int), pos: int, k: int)
+    requires
+        hub_ok(store, hub.0, hub.1, hub.2),
+        0 <= pos < hub_leaves(store, hub.0).len(),
+        0 <= k < leaf_edges(store, hub_leaves(store, hub.0)[pos], hub.2).len(),
+    ensures
+        hub_fences(store, hub.0)[pos] <= leaf_edges(store, hub_leaves(store, hub.0)[pos], hub.2)[k].0,
+        pos + 1 < hub_fences(store, hub.0).len()
+            ==> leaf_edges(store, hub_leaves(store, hub.0)[pos], hub.2)[k].0 <= hub_fences(store, hub.0)[pos + 1],
+{
+    lemma_leaf_edges_order(store, hub, pos);
+    let edges = leaf_edges(store, hub_leaves(store, hub.0)[pos], hub.2);
+    assert(hub_fences(store, hub.0)[pos] <= edges[k].0);
 }
 
 /// When every edge of the first `p` runs goes below `from`, so does every edge of them
@@ -1095,8 +1145,8 @@ impl Back {
             let leaves = hub_targets(store, top as int, w);
             let pos = cursor.pos(store);
             assert forall|k: int, j: int| pos <= k < runs.len() && 0 <= j < runs[k].len() implies #[trigger] runs[k][j].0 > high by {
-                lemma_leaf_edges_order(store, (top as int, cursor.hub_count(), w), k);
                 assert(runs[k] == leaf_edges(store, hub_leaves(store, top as int)[k], w));
+                lemma_leaf_edge_between(store, (top as int, cursor.hub_count(), w), k, j);
                 assert(fences[k] > high);
             }
         }
@@ -1129,7 +1179,8 @@ impl Back {
                     ==> final(self).ceiling(store) <= #[trigger] edges[k].0 <= old(self).ceiling(store)
             },
     ))]
-    #[cfg_attr(verus_keep_ghost, verifier::rlimit(30))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+    #[cfg_attr(verus_keep_ghost, verifier::rlimit(80))]
     pub(in crate::bucket::read) fn prev_entry<M: Memory>(
         &mut self,
         store: &Store<M>,
@@ -1212,12 +1263,18 @@ impl Back {
             let fences = hub_fences(store, top as int);
             assert(entry == hub_leaves(store, top as int)[pos - 1]);
             lemma_leaf_arrays(store, entry, w);
-            lemma_leaf(w, entry.sorted + entry.tail);
+            lemma_leaf(w, entry.sorted + entry.tail, entry.ids);
             lemma_runs_push(store, top as int, w, pos - 1);
             lemma_leaf_edges_order(store, (top as int, self.cursor.hub_count(), w), pos - 1);
-            if pos < fences.len() {
-                assert(fences[pos - 1] <= fences[pos]);
+            let edges = leaf_edges(store, entry, w);
+            let (low, high) = (self.ceiling(store), old(self).ceiling(store));
+            assert(self.pos(store) == pos - 1);
+            assert(low == fences[pos - 1]);
+            assert(high == if pos < fences.len() { fences[pos] as int } else { u32::MAX as int });
+            assert forall|k: int| 0 <= k < edges.len() implies low <= #[trigger] edges[k].0 <= high by {
+                lemma_leaf_edge_between(store, (top as int, self.cursor.hub_count(), w), pos - 1, k);
             }
+            assert(old(self).left(store, width) == self.left(store, width) + edges);
         }
         Some(entry)
     }

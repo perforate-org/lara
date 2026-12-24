@@ -54,7 +54,7 @@ proof fn lemma_rows_blank(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int
 
 /// A store where node `n`, which had no buckets, laid a list of empty ones of `keys`, its heads
 /// now `later`, holds the same graph: every other bucket carried as it was, and the same edges.
-pub(in crate::graph) proof fn lemma_laid_blank<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, keys: Seq<(Key, u8)>, later: Seq<Head>, at: (u64, Seq<(usize, u8)>))
+pub(in crate::graph) proof fn lemma_laid_blank<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, keys: Seq<(Key, (u8, Ids))>, later: Seq<Head>, at: (u64, Seq<(usize, u8)>))
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),

@@ -69,7 +69,7 @@ pub(crate) use span::{lemma_written_inside, lemma_written_outside, written};
 mod bytes;
 mod claims;
 mod header;
-pub(crate) use spell::le;
+pub(crate) use spell::{ids, le};
 mod nodes;
 mod open;
 mod pages;
@@ -1594,8 +1594,13 @@ impl<M: Memory> Store<M> {
             self.wf(),
         ensures
             r as nat == self.backed(),
+            r < 0x1000_0000_0000,
     ))]
     pub(crate) fn backed_len(&self) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.pages.lemma_backed(&self.header, &self.bytes);
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(self.header), Ghost(self.bytes.backed()));
         self.pages.backed_bytes()

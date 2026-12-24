@@ -1,7 +1,9 @@
 //! Hub buckets: 4 KiB leaves under a directory page of fences.
 //!
-//! A leaf is `[targets; L][values; L]` with `L = 4032 / (4 + width)`: a sorted part, then a tail
-//! of up to [`TAIL`] edges, merged into the sorted part when it fills. An insert puts its edge
+//! A leaf is `[targets; L][values; L]` with `L = 4032 / (ids + width)`, where `ids` is the bytes
+//! of each of its targets: two while all are below 2^16, else four ([`crate::store::ids`]). Each leaf has
+//! its own, named by the top bit of its tail count in the directory; a target its leaf cannot hold
+//! rewrites that leaf alone. It is a sorted part, then a tail of up to [`TAIL`] edges, merged into the sorted part when it fills. An insert puts its edge
 //! in the tail in order, so that the merge has nothing to sort; readers and the merge still take
 //! the tail in any order, as a removal moves the tail's last edge into the gap. The
 //! directory lists the leaves in order, each with its fence (no target of the leaf is below it,
@@ -76,18 +78,17 @@ use super::fence::{
 use super::head::FULL;
 #[cfg(verus_keep_ghost)]
 use super::merge::{
-    ascending, by_target, copied, holds, in_order, indices, key_of, lemma_key, lemma_map_multiset,
-    named,
+    ascending, by_target, copied, holds, in_order, indices, key_of, lemma_map_multiset, named,
 };
 #[cfg(verus_keep_ghost)]
 use super::run::{
-    edge_at, kept_outside, lemma_arrays_prefix, lemma_read_key, lemma_same_edges, lemma_zip,
-    run_edges, run_of, vals_of, zip,
+    edge_at, kept_outside, lemma_arrays_prefix, lemma_same_edges, lemma_zip, run_edges, run_of,
+    vals_of, zip,
 };
 use super::run::{insert_at, remove_at};
 #[cfg(verus_keep_ghost)]
-use super::search::{run_ascending, word_of};
-use super::search::{tail_slot, word};
+use super::search::{lemma_run_bytes, nth_of, run_ascending, word_of};
+use super::search::{nth, tail_slot, word};
 use super::{
     BODY, Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX, Scratch, Spot, TAIL, TAIL_ROOM,
     Tier, Want, index, merge, page_of, shift,
@@ -99,6 +100,7 @@ use super::{
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
+use crate::store::ids::{self, Ids, Targets};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
@@ -172,15 +174,15 @@ use vstd::prelude::*;
     requires
         width <= MAX_WIDTH,
     ensures
-        r == leaf_cap_of(width as int),
+        r == leaf_cap_of(width as int, ids),
 ))]
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
     reason = "Verus has no `u64::from(usize)` or `u32::try_from(u64)`; both are below 4097"
 )]
-pub(super) fn leaf_cap(width: usize) -> u32 {
-    (BODY / (4 + width as u64)) as u32
+pub(super) fn leaf_cap(ids: Ids, width: usize) -> u32 {
+    (BODY / (ids.bytes() + width as u64)) as u32
 }
 
 /// Where the value of edge `i` of the leaf at `leaf` is.
@@ -188,16 +190,16 @@ pub(super) fn leaf_cap(width: usize) -> u32 {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         width <= MAX_WIDTH,
-        leaf + PAGE <= u64::MAX,
-        i < leaf_cap_of(width as int),
+        leaf.0 + PAGE <= u64::MAX,
+        i < leaf_cap_of(width as int, leaf.1),
     ensures
-        r == leaf_arrays(leaf, width as int).1 + width * i,
+        r == leaf_arrays(leaf.0, width as int, leaf.1).1 + width * i,
 ))]
 #[expect(clippy::as_conversions, reason = "Verus has no `u64::from(usize)`")]
-pub(super) fn value_at(leaf: u64, i: u32, width: usize) -> u64 {
+pub(super) fn value_at(leaf: (u64, Ids), i: u32, width: usize) -> u64 {
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_leaf(width as int, i as int);
+        lemma_leaf(width as int, i as int, leaf.1);
         assert(i * width == width * i) by (nonlinear_arith);
     }
     values_of(leaf, width) + u64::from(i) * width as u64
@@ -208,16 +210,16 @@ pub(super) fn value_at(leaf: u64, i: u32, width: usize) -> u64 {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         width <= MAX_WIDTH,
-        leaf + PAGE <= u64::MAX,
+        leaf.0 + PAGE <= u64::MAX,
     ensures
-        r == leaf_arrays(leaf, width as int).1,
+        r == leaf_arrays(leaf.0, width as int, leaf.1).1,
 ))]
-fn values_of(leaf: u64, width: usize) -> u64 {
+fn values_of(leaf: (u64, Ids), width: usize) -> u64 {
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_leaf(width as int, 0);
+        lemma_leaf(width as int, 0, leaf.1);
     }
-    leaf + u64::from(leaf_cap(width)) * 4
+    leaf.0 + leaf.1.offset(leaf_cap(leaf.1, width))
 }
 
 /// How many entries the directory at `directory` lists, and its level.
@@ -606,6 +608,8 @@ pub(super) struct Entry {
     pub(in crate::bucket) sorted: u32,
     /// Edges in the tail after it.
     pub(in crate::bucket) tail: u32,
+    /// How wide the leaf's targets are.
+    pub(in crate::bucket) ids: Ids,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -645,7 +649,12 @@ impl Entry {
             fence: le::u32_at(bytes, 0),
             leaf: u64::from(le::u32_at(bytes, 4)) * PAGE,
             sorted: u32::from(le::u16_at(bytes, 8)),
-            tail: u32::from(le::u16_at(bytes, 10)),
+            tail: u32::from(le::u16_at(bytes, 10) & 0x7FFF),
+            ids: if le::u16_at(bytes, 10) & 0x8000 == 0 {
+                Ids::Short
+            } else {
+                Ids::Long
+            },
         }
     }
 
@@ -653,7 +662,7 @@ impl Entry {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.sorted <= u16::MAX,
-            self.tail <= u16::MAX,
+            self.tail < 0x8000,
         ensures
             r@ == entry_bytes(*self),
     ))]
@@ -667,7 +676,11 @@ impl Entry {
         le::put_u32(&mut bytes, 0, self.fence);
         le::put_u32(&mut bytes, 4, page_of(self.leaf));
         le::put_u16(&mut bytes, 8, self.sorted as u16);
-        le::put_u16(&mut bytes, 10, self.tail as u16);
+        let wide = match self.ids {
+            Ids::Short => 0,
+            Ids::Long => 0x8000,
+        };
+        le::put_u16(&mut bytes, 10, self.tail as u16 | wide);
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_u32();
@@ -684,7 +697,7 @@ impl Entry {
             old(store).owns(entry_spec(directory as int, i as int), ENTRY as int),
             entry_spec(directory as int, i as int) + ENTRY <= u64::MAX,
             self.sorted <= u16::MAX,
-            self.tail <= u16::MAX,
+            self.tail < 0x8000,
         ensures
             final(store).wf(),
             final(store).id() == old(store).id(),
@@ -705,6 +718,36 @@ impl Entry {
     ))]
     pub(super) const fn len(&self) -> u32 {
         self.sorted + self.tail
+    }
+
+    /// The leaf page, and how wide its targets are.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (self.leaf, self.ids),
+    ))]
+    pub(super) const fn run(&self) -> (u64, Ids) {
+        (self.leaf, self.ids)
+    }
+
+    /// Where target `i` of the leaf is.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.leaf + self.ids.off(i as int) <= u64::MAX,
+        ensures
+            r == self.leaf + self.ids.off(i as int),
+    ))]
+    pub(super) fn at(&self, i: u32) -> u64 {
+        self.leaf + self.ids.offset(i)
+    }
+
+    /// How wide the leaf's targets are once it holds `target` too.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.ids.or_spec(Ids::holding_spec(target)),
+            r.holds(target),
+    ))]
+    const fn holding(&self, target: u32) -> Ids {
+        self.ids.or(Ids::holding(target))
     }
 }
 
@@ -806,7 +849,13 @@ impl Bucket {
         values: u64,
         width: usize,
     ) {
-        let Tier::Array { count, class, at } = self.head.tier else {
+        let Tier::Array {
+            count,
+            class,
+            at,
+            ids,
+        } = self.head.tier
+        else {
             return;
         };
         #[cfg(verus_keep_ghost)]
@@ -821,13 +870,14 @@ impl Bucket {
             was.lemma_array(self.place.slot_of(), Width::of_size(0));
             class.lemma_valid();
             lemma_arrays(store, was, w, count as int);
+            let z = ids.size();
             let size = size_of(class.id()) as int;
-            assert(cap_of(class.id(), w) <= leaf_cap_of(w)) by (nonlinear_arith)
-                requires size <= 4096, size >= 0, w >= 0, cap_of(class.id(), w) == room_of(class.id()) / (4 + w),
-                    room_of(class.id()) <= BODY, leaf_cap_of(w) == BODY as int / (4 + w);
+            assert(cap_of(class.id(), w, ids) <= leaf_cap_of(w, ids)) by (nonlinear_arith)
+                requires size <= 4096, size >= 0, w >= 0, z >= 2, cap_of(class.id(), w, ids) == room_of(class.id()) / (z + w),
+                    room_of(class.id()) <= BODY, leaf_cap_of(w, ids) == BODY as int / (z + w);
         }
         let n = u32::from(count);
-        let directory = new_hub(store, scratch, (at, values), n, width);
+        let directory = new_hub(store, scratch, ((at, values), ids), n, width);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost made = *store;
@@ -1226,7 +1276,7 @@ impl Bucket {
             let ghost path = lemma_path_of(store, top as int, directory, i);
             lemma_path(store, top as int, count as int, w, path);
             lemma_entry_in_fits(store, directory as int, i as int);
-            lemma_leaf(w, 0);
+            lemma_leaf(w, 0, entry_in(store, directory as int, i as int).ids);
         }
         let mut entry = Entry::read(store, directory, i);
         #[cfg(verus_keep_ghost)]
@@ -1284,14 +1334,17 @@ impl Bucket {
         final(out)@ == spot_edge(store, spot, width).1,
 ))]
 pub(super) fn read_spot<M: Memory>(store: &Store<M>, spot: Spot, out: &mut [u8]) {
-    let Spot::Leaf { leaf, index, .. } = spot else {
+    let Spot::Leaf {
+        leaf, index, ids, ..
+    } = spot
+    else {
         return;
     };
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_spot_leaf(store, head, spot, width);
     }
-    store.read(value_at(leaf, index, out.len()), out);
+    store.read(value_at((leaf, ids), index, out.len()), out);
 }
 
 /// The target of the edge at `spot` of the hub of `head`.
@@ -1306,7 +1359,10 @@ pub(super) fn read_spot<M: Memory>(store: &Store<M>, spot: Spot, out: &mut [u8])
 ))]
 #[inline]
 pub(super) fn target_at_spot<M: Memory>(store: &Store<M>, spot: Spot) -> u32 {
-    let Spot::Leaf { leaf, index, .. } = spot else {
+    let Spot::Leaf {
+        leaf, index, ids, ..
+    } = spot
+    else {
         return 0;
     };
     #[cfg(verus_keep_ghost)]
@@ -1314,15 +1370,15 @@ pub(super) fn target_at_spot<M: Memory>(store: &Store<M>, spot: Spot) -> u32 {
         lemma_spot_leaf(store, head, spot, width);
         if let Spot::Leaf { directory, entry, .. } = spot {
             let e = entry_in(store, directory as int, entry as int);
-            lemma_leaf(width, (e.sorted + e.tail) as int);
-            assert(store.owns(leaf as int, 4 * (e.sorted + e.tail)));
-            assert forall|a: int| leaf + 4 * index <= a < leaf + 4 * index + 4
+            lemma_leaf(width, (e.sorted + e.tail) as int, ids);
+            assert(store.owns(leaf as int, ids.off(e.sorted + e.tail)));
+            assert forall|a: int| leaf + ids.off(index as int) <= a < leaf + ids.off(index as int) + ids.size()
                 implies #[trigger] store.owned().dom().contains(a as nat) by {
-                assert(leaf <= a < leaf + 4 * (e.sorted + e.tail));
+                assert(leaf <= a < leaf + ids.off(e.sorted + e.tail));
             }
         }
     }
-    word(store, leaf + u64::from(index) * 4)
+    nth(store, leaf, index, ids)
 }
 
 /// Writes `value` to the edge at `spot` of the hub of `head`.
@@ -1349,14 +1405,17 @@ pub(super) fn target_at_spot<M: Memory>(store: &Store<M>, spot: Spot) -> u32 {
                 .insert((spot_edge(old(store), spot, width).0, value@)),
 ))]
 pub(super) fn write_spot<M: Memory>(store: &mut Store<M>, spot: Spot, value: &[u8]) {
-    let Spot::Leaf { leaf, index, .. } = spot else {
+    let Spot::Leaf {
+        leaf, index, ids, ..
+    } = spot
+    else {
         return;
     };
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost path = lemma_spot_leaf(store, head, spot, width);
     }
-    store.write(value_at(leaf, index, value.len()), value);
+    store.write(value_at((leaf, ids), index, value.len()), value);
     #[cfg(verus_keep_ghost)]
     proof! {
         if let Tier::Hub { count, directory: top } = head.tier {
@@ -1380,7 +1439,8 @@ pub(super) fn write_spot<M: Memory>(store: &mut Store<M>, spot: Spot, value: &[u
         hub_ok(old(store), top, count, edge.1@.len() as int),
         path_ok(old(store), top, path),
         *old(entry) == entry_in(old(store), path.directory as int, path.leaf as int),
-        old(entry).sorted + old(entry).tail < leaf_cap_of(edge.1@.len() as int),
+        old(entry).sorted + old(entry).tail < leaf_cap_of(edge.1@.len() as int, old(entry).ids),
+        old(entry).ids.holds(edge.0),
         old(entry).tail < TAIL,
         leaf_for(hub_fences(old(store), top), edge.0, path_pos(old(store), top, path)),
     ensures
@@ -1415,20 +1475,21 @@ fn append_tail<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_path(store, top, count, w, path);
-        lemma_leaf(w, n + 1);
+        lemma_leaf(w, n + 1, entry.ids);
+        lemma_leaf(w, n as int, entry.ids);
         assert(leaf_ok(store, *entry, w));
-        assert(store.owns(entry.leaf as int, 4 * (n + 1)));
-        assert(w > 0 ==> store.owns(leaf_arrays(entry.leaf, w).1 as int, w * (n + 1)));
+        assert(store.owns(entry.leaf as int, entry.ids.off(n + 1)));
+        assert(w > 0 ==> store.owns(leaf_arrays(entry.leaf, w, entry.ids).1 as int, w * (n + 1)));
     }
     let len = entry.len();
-    let arrays = (entry.leaf, values_of(entry.leaf, width));
-    let tail = entry.leaf + u64::from(entry.sorted) * 4;
+    let arrays = (entry.leaf, values_of(entry.run(), width));
+    let tail = (entry.at(entry.sorted), entry.ids);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(store.owns(tail as int, 4 * entry.tail as int));
+        assert(store.owns(tail.0 as int, tail.1.off(entry.tail as int)));
     }
     let slot = entry.sorted + tail_slot(store, tail, entry.tail, edge.0);
-    insert_at(store, scratch, arrays, (len, slot), edge);
+    insert_at(store, scratch, (arrays, entry.ids), (len, slot), edge);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost mid = *store;
@@ -1478,6 +1539,7 @@ fn append_tail<M: Memory>(
         path_ok(final(store), top, path),
         *final(entry) == entry_in(final(store), at.0 as int, at.1 as int),
         final(entry).leaf == old(entry).leaf,
+        final(entry).ids == old(entry).ids,
         final(entry).sorted + final(entry).tail == old(entry).sorted + old(entry).tail - 1,
 ))]
 fn remove_in_leaf<M: Memory>(
@@ -1488,22 +1550,22 @@ fn remove_in_leaf<M: Memory>(
     width: usize,
 ) {
     let (directory, i, index) = at;
-    let leaf = entry.leaf;
+    let (leaf, ids) = entry.run();
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost before = *store;
         let ghost e0 = *entry;
         let ghost w = width as int;
         let ghost n = e0.sorted + e0.tail;
-        let ghost arrays = leaf_arrays(leaf, w);
+        let ghost arrays = leaf_arrays(leaf, w, ids);
     }
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_path(store, top, count, w, path);
-        lemma_leaf(w, n);
+        lemma_leaf(w, n as int, ids);
         assert(leaf_ok(store, e0, w));
         assert(0 <= w * n);
-        assert(store.owns(leaf as int, 4 * n));
+        assert(store.owns(leaf as int, ids.off(n as int)));
         assert(w > 0 ==> store.owns(arrays.1 as int, w * n));
     }
     if refill::refills(store, entry, index) {
@@ -1515,7 +1577,7 @@ fn remove_in_leaf<M: Memory>(
         remove_at(
             store,
             scratch,
-            (leaf, values_of(leaf, width)),
+            ((leaf, values_of((leaf, ids), width)), ids),
             (entry.len(), index),
             width,
         );
@@ -1529,11 +1591,10 @@ fn remove_in_leaf<M: Memory>(
         if index == last {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(run_of(store, leaf as int, n - 1) =~= run_of(store, leaf as int, n as int).remove(index as int));
+                assert(run_of(store, leaf as int, n - 1, ids) =~= run_of(store, leaf as int, n as int, ids).remove(index as int));
                 assert(vals_of(store, arrays.1 as int, n - 1, w) =~= vals_of(store, arrays.1 as int, n as int, w).remove(index as int));
             }
         } else {
-            let (from, to) = (u64::from(last), u64::from(index));
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(w * last + w <= w * n && 0 <= w * index && w * index + w <= w * n) by (nonlinear_arith)
@@ -1542,20 +1603,20 @@ fn remove_in_leaf<M: Memory>(
             shift(
                 store,
                 scratch.one.as_mut_slice(),
-                leaf + from * 4,
-                leaf + to * 4,
-                4,
+                leaf + ids.offset(last),
+                leaf + ids.offset(index),
+                ids.len(),
             );
             shift(
                 store,
                 scratch.one.as_mut_slice(),
-                value_at(leaf, last, width),
-                value_at(leaf, index, width),
+                value_at((leaf, ids), last, width),
+                value_at((leaf, ids), index, width),
                 width,
             );
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_swap_last(store, &before, arrays, (n as int, index as int), w);
+                lemma_swap_last(store, &before, arrays, (n as int, index as int), w, ids);
             }
         }
         #[cfg(verus_keep_ghost)]
@@ -1585,6 +1646,8 @@ fn remove_in_leaf<M: Memory>(
 
 /// Sorts the tail of the leaf of `path`, entry `at.1` of the directory at `at.0` (whose entry is
 /// `entry`), into its sorted part.
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(path): Ghost<Path>
     requires
@@ -1638,26 +1701,27 @@ fn merge_tail<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_path(store, top, count, w, path);
-        lemma_leaf(w, n);
+        lemma_leaf(w, n as int, e0.ids);
         assert(leaf_ok(store, *entry, w));
         assert(n * w == w * n) by (nonlinear_arith);
     }
     let (sorted, len) = (index(entry.sorted), index(entry.len()));
     let (one_targets, one_values) = scratch.one.split_at_mut(4096);
     let (Some(targets), Some(values)) = (
-        one_targets.get_mut(..len * 4),
+        one_targets.get_mut(..entry.ids.span(len)),
         one_values.get_mut(..len * width),
     ) else {
         return;
     };
     store.read(entry.leaf, targets);
     if width > 0 {
-        store.read(values_of(entry.leaf, width), values);
+        store.read(values_of(entry.run(), width), values);
     }
     let mut room = [(0_u32, 0_usize); TAIL_ROOM];
     let Some(tail) = room.get_mut(..len - sorted) else {
         return;
     };
+    let targets = Targets::new(targets, entry.ids);
     merge::gather_tail(targets, (sorted, len), tail);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -1687,7 +1751,7 @@ fn merge_tail<M: Memory>(
     );
     put_merged(
         store,
-        (entry.leaf, width),
+        (entry.run(), width),
         (start, written),
         (out_targets, out_values),
     );
@@ -1700,13 +1764,13 @@ fn merge_tail<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_entry_in_fits(&before, path.directory as int, path.leaf as int);
-        let at = (e0.leaf as int, leaf_arrays(e0.leaf, w).1 as int, w);
+        let at = (e0.leaf as int, leaf_arrays(e0.leaf, w, e0.ids).1 as int, w);
         let run = (start as int, n as int);
         let m = (order, out_targets@, out_values@);
         lemma_order_below(order, (start as int, sorted as int, n as int), tail@);
-        assert(merge_wrote(mid.owned(), before.owned(), at, run, (out_targets@, out_values@)));
-        lemma_merge_targets(mid.owned(), before.owned(), at, run, m);
-        lemma_merge_values(mid.owned(), before.owned(), at, run, m);
+        assert(merge_wrote(mid.owned(), before.owned(), at, run, (out_targets@, out_values@), e0.ids));
+        lemma_merge_targets(mid.owned(), before.owned(), at, run, m, e0.ids);
+        lemma_merge_values(mid.owned(), before.owned(), at, run, m, e0.ids);
     }
     entry.write(store, at.0, at.1);
     #[cfg(verus_keep_ghost)]
@@ -1716,34 +1780,34 @@ fn merge_tail<M: Memory>(
     }
 }
 
-/// Writes the `run.1` edges of `out` over the leaf at `leaf.0`, from edge `run.0` on, values
-/// `leaf.1` bytes each.
+/// Writes the `run.1` edges of `out` over the leaf at `leaf.0.0`, whose targets are as wide as
+/// `leaf.0.1`, from edge `run.0` on, values `leaf.1` bytes each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         old(store).wf(),
         leaf.1 <= MAX_WIDTH,
-        leaf.0 + PAGE <= u64::MAX,
-        old(store).owns(leaf.0 as int, PAGE as int),
-        run.0 + run.1 <= leaf_cap_of(leaf.1 as int),
-        4 * run.1 <= out.0@.len(),
+        leaf.0.0 + PAGE <= u64::MAX,
+        old(store).owns(leaf.0.0 as int, PAGE as int),
+        run.0 + run.1 <= leaf_cap_of(leaf.1 as int, leaf.0.1),
+        leaf.0.1.off(run.1 as int) <= out.0@.len(),
         leaf.1 * run.1 <= out.1@.len(),
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
         final(store).spare() == old(store).spare(),
         records_kept(final(store), old(store)),
-        merge_wrote(final(store).owned(), old(store).owned(), (leaf.0 as int, leaf_arrays(leaf.0, leaf.1 as int).1 as int, leaf.1 as int),
-            (run.0 as int, run.0 + run.1), (out.0@, out.1@)),
+        merge_wrote(final(store).owned(), old(store).owned(), (leaf.0.0 as int, leaf_arrays(leaf.0.0, leaf.1 as int, leaf.0.1).1 as int, leaf.1 as int),
+            (run.0 as int, run.0 + run.1), (out.0@, out.1@), leaf.0.1),
 ))]
 #[expect(clippy::as_conversions, reason = "Verus has no `u64::from(usize)`")]
 fn put_merged<M: Memory>(
     store: &mut Store<M>,
-    leaf: (u64, usize),
+    leaf: ((u64, Ids), usize),
     run: (usize, usize),
     out: (&[u8], &[u8]),
 ) {
-    let ((at, width), (start, written)) = (leaf, run);
+    let (((at, ids), width), (start, written)) = (leaf, run);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost before = *store;
@@ -1752,24 +1816,138 @@ fn put_merged<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_leaf(w, n as int);
+        lemma_leaf(w, n as int, ids);
+        lemma_leaf(w, start as int, ids);
+        ids.lemma_off(start as int);
         assert(written * width == w * written && start * width == w * start && 0 <= w * start
             && w * start + w * written == w * n) by (nonlinear_arith)
             requires n == start + written, w == width;
     }
-    store.write(at + start as u64 * 4, le::slice(out.0, 0, written * 4));
+    store.write(
+        at + start as u64 * ids.bytes(),
+        le::slice(out.0, 0, ids.span(written)),
+    );
     if width > 0 {
         #[cfg(verus_keep_ghost)]
         proof! {
-            let v = leaf_arrays(at, w).1 as int;
+            let v = leaf_arrays(at, w, ids).1 as int;
             assert(store.owned().dom() == before.owned().dom());
             assert forall|a: nat| v + w * start <= a < v + w * start + w * written implies #[trigger] store.owned().dom().contains(a) by {
                 assert(before.owned().dom().contains(a));
             }
         }
         store.write(
-            values_of(at, width) + start as u64 * width as u64,
+            values_of((at, ids), width) + start as u64 * width as u64,
             le::slice(out.1, 0, written * width),
         );
+    }
+}
+
+/// Spells the targets of the leaf of `entry`, at `at` in its directory, in `to.1` each, if they
+/// are not: an empty leaf's in any width, another's only in the wider one. Its values, `to.0`
+/// bytes each, move to where that leaves room for them.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(path): Ghost<Path>
+    requires
+        old(store).wf(),
+        old(scratch).ready(),
+        hub_ok(old(store), top, count, to.0 as int),
+        path_ok(old(store), top, path),
+        at == (path.directory, path.leaf),
+        *old(entry) == entry_in(old(store), path.directory as int, path.leaf as int),
+        old(entry).sorted + old(entry).tail <= leaf_cap_of(to.0 as int, to.1),
+        to.1 is Long || to.1 == old(entry).ids || old(entry).sorted + old(entry).tail == 0,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), top, count, to.0 as int),
+        hub_edges(final(store), top, to.0 as int).to_multiset() == hub_edges(old(store), top, to.0 as int).to_multiset(),
+        hub_frame(final(store), old(store), top),
+        hub_pages(final(store), top) == hub_pages(old(store), top),
+        hub_fences(final(store), top) == hub_fences(old(store), top),
+        path_ok(final(store), top, path),
+        path_pos(final(store), top, path) == path_pos(old(store), top, path),
+        *final(entry) == entry_in(final(store), path.directory as int, path.leaf as int),
+        *final(entry) == wide_entry(*old(entry), to.1),
+        hub_leaves(final(store), top) == hub_leaves(old(store), top).update(path_pos(old(store), top, path), *final(entry)),
+))]
+fn respell<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    at: (u64, u32),
+    entry: &mut Entry,
+    to: (usize, Ids),
+) {
+    let (width, ids) = to;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+        let ghost e0 = *entry;
+        let ghost w = width as int;
+        let ghost n = e0.sorted + e0.tail;
+        let ghost hub = (top, count, w);
+        lemma_path(store, top, count, w, path);
+        assert(leaf_ok(store, e0, w));
+        lemma_leaf(w, n as int, e0.ids);
+        lemma_leaf(w, n as int, ids);
+        lemma_entry_in_fits(store, path.directory as int, path.leaf as int);
+    }
+    if entry.ids.same(ids) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(hub_leaves(store, top).update(path_pos(store, top, path), *entry) =~= hub_leaves(store, top));
+        }
+        return;
+    }
+    let len = index(entry.len());
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(len * width == w * n) by (nonlinear_arith)
+            requires len == n, w == width;
+    }
+    let (one_targets, one_values) = scratch.one.split_at_mut(4096);
+    if len > 0 {
+        let (Some(words), Some(values)) = (
+            one_targets.get_mut(..len * 4),
+            one_values.get_mut(..len * width),
+        ) else {
+            return;
+        };
+        let (_, half) = words.split_at_mut(len * 2);
+        store.read(entry.leaf, half);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost short = half@;
+            lemma_run_bytes(before.owned(), e0.leaf as int, n as int, Ids::Short);
+        }
+        if width > 0 {
+            store.read(values_of(entry.run(), width), values);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(words@.skip(words@.len() as int / 2) =~= short);
+        }
+        ids::widen(words);
+        store.write(entry.leaf, words);
+        if width > 0 {
+            store.write(values_of((entry.leaf, ids), width), values);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_spelled_anew(store.owned(), before.owned(), e0.leaf, (n as int, w), leaf_arrays(e0.leaf, w, e0.ids).1 as int, ids, (words@, values@));
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mid = store.owned();
+    }
+    entry.ids = ids;
+    entry.write(store, at.0, at.1);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_respelled(store, mid, &before, hub, path, ids);
     }
 }

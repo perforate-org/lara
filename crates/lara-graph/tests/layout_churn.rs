@@ -21,7 +21,10 @@ const SMALL: Property<u8> = Property::new(1);
 const POSTED: NodeLabel = NodeLabel::new(70);
 
 /// The hash of the bytes the writes leave (FNV-1a), and their length.
-const KEPT: (u64, usize) = (4_773_605_226_577_735_289, 655_360);
+const KEPT: (u64, usize) = (1_246_233_419_821_608_549, 524_288);
+
+/// As [`KEPT`], for targets on both sides of 2^16.
+const KEPT_WIDE: (u64, usize) = (7_725_982_921_560_164_569, 4_456_448);
 
 fn node(n: u32) -> NodeId {
     NodeId::from(n)
@@ -134,6 +137,12 @@ fn hashed(bytes: &[u8]) -> u64 {
     })
 }
 
+fn laid(graph: &mut Graph) -> (u64, usize) {
+    let mut bytes = Vec::new();
+    graph.write_to(&mut bytes).unwrap();
+    (hashed(&bytes), bytes.len())
+}
+
 #[test]
 fn a_churned_graph_lays_its_bytes_where_it_did() {
     let mut graph = Graph::new();
@@ -144,8 +153,33 @@ fn a_churned_graph_lays_its_bytes_where_it_did() {
     churn_values(&mut graph, &mut draws);
     churn_nodes(&mut graph);
     assert!(graph.edge_labels(node(71), Direction::Outgoing).len() > 200);
-    let mut bytes = Vec::new();
-    graph.write_to(&mut bytes).unwrap();
-    let laid = (hashed(&bytes), bytes.len());
-    assert_eq!(laid, KEPT, "the bytes' hash and length");
+    assert_eq!(laid(&mut graph), KEPT, "the bytes' hash and length");
+}
+
+/// Buckets of each size take targets below 2^16, which they keep in two bytes each, then ones
+/// past it, which they keep in four, and give both back.
+#[test]
+fn a_graph_of_both_widths_lays_its_bytes_where_it_did() {
+    let first = (1 << 16) - 1500;
+    let mut graph = Graph::new();
+    graph.add_nodes(first + NODES).unwrap();
+    let mut draws = Draws(11);
+    for degree in [3, 12, 60, 400, 1900] {
+        for _ in 0..degree {
+            let near = node(first + draws.below(1500));
+            let far = node(first + draws.below(NODES));
+            graph.add_edge(node(degree), near, PLAIN).unwrap();
+            graph
+                .add_edge_with_value(node(degree), near, WEIGHT, degree)
+                .unwrap();
+            graph.add_edge(node(degree + 1), far, PLAIN).unwrap();
+        }
+        for _ in 0..degree {
+            let far = node(first + draws.below(NODES));
+            graph.add_edge(node(degree), far, PLAIN).unwrap();
+            graph.remove_edge(node(degree + 1), far, PLAIN);
+            graph.remove_edge(node(degree), far, WEIGHT);
+        }
+    }
+    assert_eq!(laid(&mut graph), KEPT_WIDE, "the bytes' hash and length");
 }

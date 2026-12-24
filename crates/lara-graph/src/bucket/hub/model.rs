@@ -9,19 +9,18 @@ use crate::bucket::fence::{
     lemma_walk_finds,
 };
 use crate::bucket::merge::{
-    ascending, by_target, copied, holds, in_order, indices, key_of, lemma_key, lemma_map_multiset,
-    named,
+    ascending, by_target, copied, holds, in_order, indices, key_of, lemma_map_multiset, named,
 };
 use crate::bucket::run::{
-    arrays_wf, kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of,
-    vals_of, zip,
+    arrays_wf, kept_outside, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of, zip,
 };
-use crate::bucket::search::{run_ascending, word_of};
+use crate::bucket::search::{nth_of, run_ascending, word_of};
 pub(in crate::bucket) use crate::bucket::seat::{extent_len, in_extent, lemma_not_extent};
 use crate::bucket::{
     BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, MAX_TAIL, NOOK_MAX, Want, page_spec,
 };
 use crate::edge::MAX_WIDTH;
+use crate::store::ids::Ids;
 use crate::store::le;
 use crate::store::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
 #[cfg(verus_keep_ghost)]
@@ -46,19 +45,30 @@ pub(in crate::bucket) open spec fn entry_spec(directory: int, i: int) -> int {
     directory + DIRECTORY_HEADER + ENTRY * i
 }
 
+/// The width of a leaf's targets that the word of its entry's tail names, in the highest bit.
+pub(in crate::bucket) open spec fn ids_in(word: u16) -> Ids {
+    if word & 0x8000 == 0 { Ids::Short } else { Ids::Long }
+}
+
+/// The word that spells the tail count of `e` and how wide its leaf's targets are.
+pub(in crate::bucket) open spec fn tail_bits(e: Entry) -> u16 {
+    (e.tail as u16) | (if e.ids is Short { 0u16 } else { 0x8000u16 })
+}
+
 /// The entry `bytes` spell.
 pub(in crate::bucket) open spec fn entry_of(bytes: Seq<u8>) -> Entry {
     Entry {
         fence: u32_of(bytes.subrange(0, 4)),
         leaf: (u32_of(bytes.subrange(4, 8)) * PAGE) as u64,
         sorted: u16_of(bytes.subrange(8, 10)) as u32,
-        tail: u16_of(bytes.subrange(10, 12)) as u32,
+        tail: (u16_of(bytes.subrange(10, 12)) & 0x7FFF) as u32,
+        ids: ids_in(u16_of(bytes.subrange(10, 12))),
     }
 }
 
 /// The bytes of entry `e`.
 pub(in crate::bucket) open spec fn entry_bytes(e: Entry) -> Seq<u8> {
-    u32_bytes(e.fence) + u32_bytes(page_spec(e.leaf)) + u16_bytes(e.sorted as u16) + u16_bytes(e.tail as u16)
+    u32_bytes(e.fence) + u32_bytes(page_spec(e.leaf)) + u16_bytes(e.sorted as u16) + u16_bytes(tail_bits(e))
 }
 
 /// Entry `i` of the directory at `directory`, as the store holds it.
@@ -67,19 +77,20 @@ pub(in crate::bucket) open spec fn entry_in<M: Memory>(store: &Store<M>, directo
 }
 
 
-/// How many edges a leaf holds with values of `width` bytes.
-pub(in crate::bucket) open spec fn leaf_cap_of(width: int) -> int {
-    BODY as int / (4 + width)
+/// How many edges a leaf holds with values of `width` bytes and targets `ids` wide.
+pub(in crate::bucket) open spec fn leaf_cap_of(width: int, ids: Ids) -> int {
+    BODY as int / (ids.size() + width)
 }
 
-/// The arrays of the leaf at `leaf` with values of `width` bytes: its targets, then its values.
-pub(in crate::bucket) open spec fn leaf_arrays(leaf: u64, width: int) -> (u64, u64) {
-    (leaf, (leaf + 4 * leaf_cap_of(width)) as u64)
+/// The arrays of the leaf at `leaf` with values of `width` bytes: its targets, `ids` wide, then its
+/// values.
+pub(in crate::bucket) open spec fn leaf_arrays(leaf: u64, width: int, ids: Ids) -> (u64, u64) {
+    (leaf, (leaf + ids.off(leaf_cap_of(width, ids))) as u64)
 }
 
 /// The edges the leaf of `e` holds, with values of `width` bytes: its sorted part, then its tail.
 pub(in crate::bucket) open spec fn leaf_edges<M: Memory>(store: &Store<M>, e: Entry, width: int) -> Seq<(u32, Seq<u8>)> {
-    run_edges(store, leaf_arrays(e.leaf, width), e.sorted + e.tail, width)
+    run_edges(store, leaf_arrays(e.leaf, width, e.ids), e.sorted + e.tail, width, e.ids)
 }
 
 /// The leaf of `e` is the graph's page, holds at most a leaf of edges and a tail of at most
@@ -89,16 +100,16 @@ pub(in crate::bucket) open spec fn leaf_ok<M: Memory>(store: &Store<M>, e: Entry
     &&& e.leaf % PAGE == 0
     &&& store.owns(e.leaf as int, PAGE as int)
     &&& e.leaf + PAGE <= u64::MAX
-    &&& e.sorted + e.tail <= leaf_cap_of(width)
+    &&& e.sorted + e.tail <= leaf_cap_of(width, e.ids)
     &&& e.tail <= MAX_TAIL
-    &&& run_ascending(store, e.leaf as int, e.sorted as int)
+    &&& run_ascending(store, e.leaf as int, e.sorted as int, e.ids)
 }
 
-/// The target of edge `k` of a leaf is the word at its place in the targets.
+/// The target of edge `k` of a leaf is the one at its place in the targets.
 pub(in crate::bucket) proof fn lemma_leaf_word<M: Memory>(store: &Store<M>, e: Entry, width: int)
     ensures
         forall|k: int| 0 <= k < e.sorted + e.tail
-            ==> #[trigger] leaf_edges(store, e, width)[k].0 == word_of(store, e.leaf + 4 * k),
+            ==> #[trigger] leaf_edges(store, e, width)[k].0 == nth_of(store, e.leaf as int, k, e.ids),
 {
 }
 
@@ -615,13 +626,13 @@ pub(in crate::bucket) proof fn lemma_flat_multiset<A>(seqs: Seq<Seq<A>>, i: int,
     }
 }
 
-/// Whether entry `e` can be written: its leaf is a page a `u32` names, and its counts fit a
-/// `u16`.
+/// Whether entry `e` can be written: its leaf is a page a `u32` names, and its counts fit
+/// their bits.
 pub(in crate::bucket) open spec fn entry_fits(e: Entry) -> bool {
     &&& e.leaf % PAGE == 0
     &&& e.leaf / PAGE <= u32::MAX
     &&& e.sorted <= u16::MAX
-    &&& e.tail <= u16::MAX
+    &&& e.tail < 0x8000
 }
 
 /// An entry that fits reads back from its bytes as itself.
@@ -633,14 +644,17 @@ pub(in crate::bucket) proof fn lemma_entry(e: Entry)
         entry_of(entry_bytes(e)) == e,
 {
     lemma_u32();
+    let t = e.tail as u16;
+    assert(t < 0x8000 ==> (t | 0u16) & 0x7FFF == t && (t | 0u16) & 0x8000 == 0 && (t | 0x8000u16) & 0x7FFF == t
+        && (t | 0x8000u16) & 0x8000 != 0) by (bit_vector);
     le::lemma_u16();
     let b = entry_bytes(e);
     assert(u32_bytes(e.fence).len() == 4 && u32_bytes(page_spec(e.leaf)).len() == 4);
-    assert(u16_bytes(e.sorted as u16).len() == 2 && u16_bytes(e.tail as u16).len() == 2);
+    assert(u16_bytes(e.sorted as u16).len() == 2 && u16_bytes(tail_bits(e)).len() == 2);
     assert(b.subrange(0, 4) =~= u32_bytes(e.fence));
     assert(b.subrange(4, 8) =~= u32_bytes(page_spec(e.leaf)));
     assert(b.subrange(8, 10) =~= u16_bytes(e.sorted as u16));
-    assert(b.subrange(10, 12) =~= u16_bytes(e.tail as u16));
+    assert(b.subrange(10, 12) =~= u16_bytes(tail_bits(e)));
     assert(page_spec(e.leaf) * PAGE == e.leaf);
 }
 
@@ -719,25 +733,22 @@ pub(in crate::bucket) proof fn lemma_leaf_kept<M: Memory>(after: &Store<M>, befo
         leaf_ok(after, e, width),
 {
     let n = e.sorted + e.tail;
-    lemma_leaf(width, n as int);
-    let arrays = leaf_arrays(e.leaf, width);
-    assert forall|x: nat| arrays.0 <= x < arrays.0 + 4 * n implies #[trigger] after.owned()[x] == before.owned()[x] by {
+    lemma_leaf(width, n as int, e.ids);
+    let arrays = leaf_arrays(e.leaf, width, e.ids);
+    assert forall|x: nat| arrays.0 <= x < arrays.0 + e.ids.off(n as int) implies #[trigger] after.owned()[x] == before.owned()[x] by {
         assert(!Set::<nat>::empty().contains(x));
     }
     assert forall|x: nat| arrays.1 <= x < arrays.1 + width * n implies #[trigger] after.owned()[x] == before.owned()[x] by {
         assert(!Set::<nat>::empty().contains(x));
     }
-    lemma_same_edges(after, before, arrays, n as int, width);
+    lemma_same_edges(after, before, arrays, n as int, width, e.ids);
     assert forall|a: nat| e.leaf <= a < e.leaf + PAGE implies #[trigger] after.owned().dom().contains(a) by {
         assert(before.owned().dom().contains(a));
     }
-    assert forall|k: int| 0 <= k < e.sorted implies #[trigger] word_of(after, e.leaf + 4 * k) == word_of(before, e.leaf + 4 * k) by {
-        assert(bytes_of(after.owned(), (e.leaf + 4 * k) as nat, 4) =~= bytes_of(before.owned(), (e.leaf + 4 * k) as nat, 4)) by {
-            assert forall|j: int| 0 <= j < 4 implies #[trigger] bytes_of(after.owned(), (e.leaf + 4 * k) as nat, 4)[j]
-                == bytes_of(before.owned(), (e.leaf + 4 * k) as nat, 4)[j] by {
-                assert(!Set::<nat>::empty().contains((e.leaf + 4 * k + j) as nat));
-            }
-        }
+    lemma_leaf_word(after, e, width);
+    lemma_leaf_word(before, e, width);
+    assert forall|k: int| 0 <= k < e.sorted implies #[trigger] nth_of(after, e.leaf as int, k, e.ids) == nth_of(before, e.leaf as int, k, e.ids) by {
+        assert(leaf_edges(after, e, width)[k].0 == leaf_edges(before, e, width)[k].0);
     }
 }
 
@@ -1805,6 +1816,8 @@ pub(in crate::bucket) proof fn lemma_entry_in_fits<M: Memory>(store: &Store<M>, 
         entry_fits(entry_in(store, d, i)),
 {
     let bytes = bytes_of(store.owned(), entry_spec(d, i) as nat, ENTRY as nat);
+    let t = u16_of(bytes.subrange(10, 12));
+    assert(t & 0x7FFF < 0x8000) by (bit_vector);
     let x = u32_of(bytes.subrange(4, 8)) as int;
     assert((x * 4096) % 4096 == 0 && (x * 4096) / 4096 == x) by (nonlinear_arith)
         requires 0 <= x <= u32::MAX;
@@ -1859,23 +1872,41 @@ pub(in crate::bucket) proof fn lemma_fence<M: Memory>(store: &Store<M>, d: int, 
 }
 
 /// A leaf's arrays fit its page: edge `i` below its capacity has its target and value in it.
-pub(in crate::bucket) proof fn lemma_leaf(width: int, i: int)
+pub(in crate::bucket) proof fn lemma_leaf(width: int, i: int, ids: Ids)
     requires
         0 <= width <= MAX_WIDTH,
-        0 <= i <= leaf_cap_of(width),
+        0 <= i <= leaf_cap_of(width, ids),
     ensures
-        1 <= leaf_cap_of(width) <= 1024,
-        4 * leaf_cap_of(width) + width * i <= BODY,
-        4 * leaf_cap_of(width) + width * i <= PAGE,
-        4 * i <= 4 * leaf_cap_of(width),
+        1 <= leaf_cap_of(width, ids) <= 2016,
+        ids.off(leaf_cap_of(width, ids)) + width * i <= BODY,
+        ids.off(leaf_cap_of(width, ids)) + width * i <= PAGE,
+        ids.off(i) <= ids.off(leaf_cap_of(width, ids)),
+        0 <= ids.off(i),
+        0 <= width * i,
 {
-    let cap = leaf_cap_of(width);
-    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(BODY as int, 4 + width);
-    assert(4 * cap + width * i <= BODY && 1 <= cap <= 1024) by (nonlinear_arith)
-        requires BODY == (4 + width) * cap + BODY as int % (4 + width), 0 <= BODY as int % (4 + width) < 4 + width,
-            0 <= width <= 32, 0 <= i <= cap, BODY == 4032;
+    let z = ids.size();
+    let cap = leaf_cap_of(width, ids);
+    ids.lemma_off(cap);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(BODY as int, z + width);
+    assert(z * cap + width * i <= BODY && 1 <= cap <= 2016 && 0 <= width * i) by (nonlinear_arith)
+        requires BODY == (z + width) * cap + BODY as int % (z + width), 0 <= BODY as int % (z + width) < z + width,
+            2 <= z <= 4, 0 <= width <= 32, 0 <= i <= cap, BODY == 4032;
 }
 
+/// An edge more fits a leaf's arrays beside those before it.
+pub(in crate::bucket) proof fn lemma_leaf_next(width: int, i: int, ids: Ids)
+    requires
+        0 <= width <= MAX_WIDTH,
+        0 <= i < leaf_cap_of(width, ids),
+    ensures
+        ids.off(i) + ids.size() <= ids.off(leaf_cap_of(width, ids)),
+        width * i + width <= BODY,
+        ids.off(leaf_cap_of(width, ids)) + width * i + width <= BODY,
+{
+    lemma_leaf(width, i + 1, ids);
+    ids.lemma_off(i);
+    assert(width * (i + 1) == width * i + width) by (nonlinear_arith);
+}
 
 /// No edge of the leaf of `e` is one `want` admits for `target`.
 pub(in crate::bucket) open spec fn lacks_wanted<M: Memory>(store: &Store<M>, e: Entry, width: int, want: Want<'_>, target: u32) -> bool {
@@ -1901,9 +1932,9 @@ pub(in crate::bucket) proof fn lemma_leaf_arrays<M: Memory>(store: &Store<M>, e:
     requires
         leaf_ok(store, e, width),
     ensures
-        arrays_wf(store, leaf_arrays(e.leaf, width), e.sorted + e.tail, width),
+        arrays_wf(store, leaf_arrays(e.leaf, width, e.ids), e.sorted + e.tail, width, e.ids),
 {
-    lemma_leaf(width, e.sorted + e.tail);
+    lemma_leaf(width, e.sorted + e.tail, e.ids);
 }
 
 /// The index of the path's root among the hub's.

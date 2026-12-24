@@ -9,9 +9,10 @@ use super::spine::{lemma_kept_but, lemma_spine};
 use super::{Entry, Path};
 use crate::bucket::fence::fenced;
 use crate::bucket::run::{run_edges, run_of};
-use crate::bucket::search::{run_ascending, word_of};
+use crate::bucket::search::{nth_of, run_ascending, word_of};
 use crate::bucket::{BODY, DIRECTORY_MAX, ENTRY, MAX_TAIL};
 use crate::edge::MAX_WIDTH;
+use crate::store::ids::Ids;
 use crate::store::le::u32_bytes;
 #[cfg(verus_keep_ghost)]
 use crate::store::memory::Memory;
@@ -140,7 +141,7 @@ pub(super) open spec fn joined_entry(es: (Entry, Entry)) -> Entry {
 }
 
 /// What [`lemma_leaves_joined`] asks: the leaf of `path`, whose tail is merged, and the next
-/// one hold a leaf of edges at most; the next one's edges copied after the leaf's (`copied`),
+/// one hold a leaf of edges at most, their targets as wide as each other's; the next one's edges copied after the leaf's (`copied`),
 /// and the directory rewritten to list the joined leaf in place of the two (`after`).
 pub(super) open spec fn leaves_joined<M: Memory>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path) -> bool {
     let top = hub.0;
@@ -148,19 +149,21 @@ pub(super) open spec fn leaves_joined<M: Memory>(after: &Store<M>, copied: &Stor
     let d = path.directory as int;
     let l = path.leaf as int;
     let (e0, e1) = (entry_in(before, d, l), entry_in(before, d, l + 1));
+    let ids = e0.ids;
     let (n, m) = (e0.sorted as int, (e1.sorted + e1.tail) as int);
-    let (a0, a1) = (leaf_arrays(e0.leaf, w), leaf_arrays(e1.leaf, w));
+    let (a0, a1) = (leaf_arrays(e0.leaf, w, ids), leaf_arrays(e1.leaf, w, ids));
     &&& hub_ok(before, top, hub.1, w)
     &&& path_ok(before, top, path)
     &&& path.leaf + 1 < path.leaves
     &&& e0.tail == 0
-    &&& n + m <= leaf_cap_of(w)
+    &&& e1.ids == e0.ids
+    &&& n + m <= leaf_cap_of(w, ids)
     &&& copied.owned().dom() == before.owned().dom()
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(e0.leaf <= a < e0.leaf + BODY)
         ==> copied.owned()[a] == before.owned()[a]
-    &&& bytes_of(copied.owned(), a0.0 as nat, (4 * n) as nat) == bytes_of(before.owned(), a0.0 as nat, (4 * n) as nat)
+    &&& bytes_of(copied.owned(), a0.0 as nat, ids.off(n) as nat) == bytes_of(before.owned(), a0.0 as nat, ids.off(n) as nat)
     &&& bytes_of(copied.owned(), a0.1 as nat, (w * n) as nat) == bytes_of(before.owned(), a0.1 as nat, (w * n) as nat)
-    &&& bytes_of(copied.owned(), (a0.0 + 4 * n) as nat, (4 * m) as nat) == bytes_of(before.owned(), a1.0 as nat, (4 * m) as nat)
+    &&& bytes_of(copied.owned(), (a0.0 + ids.off(n)) as nat, ids.off(m) as nat) == bytes_of(before.owned(), a1.0 as nat, ids.off(m) as nat)
     &&& bytes_of(copied.owned(), (a0.1 + w * n) as nat, (w * m) as nat) == bytes_of(before.owned(), a1.1 as nat, (w * m) as nat)
     &&& only_page(after, copied, d)
     &&& table(after, d) == table(before, d).update(l, joined_entry((e0, e1))).remove(l + 1)
@@ -168,27 +171,27 @@ pub(super) open spec fn leaves_joined<M: Memory>(after: &Store<M>, copied: &Stor
 }
 
 /// A run of `n + m` edges is its first `n`, then the `m` after them.
-pub(in crate::bucket) proof fn lemma_run_split<M: Memory>(store: &Store<M>, arrays: (u64, u64), n: int, m: int, w: int)
+pub(in crate::bucket) proof fn lemma_run_split<M: Memory>(store: &Store<M>, arrays: (u64, u64), n: int, m: int, w: int, ids: Ids)
     requires
         0 <= n,
         0 <= m,
         0 <= w,
-        arrays.0 + 4 * (n + m) <= u64::MAX,
+        arrays.0 + ids.off(n + m) <= u64::MAX,
         arrays.1 + w * (n + m) <= u64::MAX,
     ensures
-        run_edges(store, arrays, n + m, w)
-            == run_edges(store, arrays, n, w) + run_edges(store, ((arrays.0 + 4 * n) as u64, (arrays.1 + w * n) as u64), m, w),
+        run_edges(store, arrays, n + m, w, ids)
+            == run_edges(store, arrays, n, w, ids) + run_edges(store, ((arrays.0 + ids.off(n)) as u64, (arrays.1 + w * n) as u64), m, w, ids),
 {
-    let tail = ((arrays.0 + 4 * n) as u64, (arrays.1 + w * n) as u64);
+    let tail = ((arrays.0 + ids.off(n)) as u64, (arrays.1 + w * n) as u64);
     assert(w * n <= w * (n + m)) by (nonlinear_arith) requires 0 <= n, 0 <= m, 0 <= w;
-    assert forall|k: int| 0 <= k < n + m implies #[trigger] run_edges(store, arrays, n + m, w)[k]
-        == (run_edges(store, arrays, n, w) + run_edges(store, tail, m, w))[k] by {
+    assert forall|k: int| 0 <= k < n + m implies #[trigger] run_edges(store, arrays, n + m, w, ids)[k]
+        == (run_edges(store, arrays, n, w, ids) + run_edges(store, tail, m, w, ids))[k] by {
         if k >= n {
             assert(w * k == w * n + w * (k - n)) by (nonlinear_arith);
-            assert(arrays.0 + 4 * k == tail.0 + 4 * (k - n));
+            assert(arrays.0 + ids.off(k) == tail.0 + ids.off(k - n));
         }
     }
-    assert(run_edges(store, arrays, n + m, w) =~= run_edges(store, arrays, n, w) + run_edges(store, tail, m, w));
+    assert(run_edges(store, arrays, n + m, w, ids) =~= run_edges(store, arrays, n, w, ids) + run_edges(store, tail, m, w, ids));
 }
 
 /// The leaf joined in [`leaves_joined`] holds the first leaf's edges, then the second's, and is
@@ -209,8 +212,9 @@ proof fn lemma_joined_leaf<M: Memory>(after: &Store<M>, copied: &Store<M>, befor
     let (d, l) = (path.directory as int, path.leaf as int);
     let (e0, e1) = (entry_in(before, d, l), entry_in(before, d, l + 1));
     let e = joined_entry((e0, e1));
+    let ids = e0.ids;
     let (n, m) = (e0.sorted as int, (e1.sorted + e1.tail) as int);
-    let (a0, a1) = (leaf_arrays(e0.leaf, w), leaf_arrays(e1.leaf, w));
+    let (a0, a1) = (leaf_arrays(e0.leaf, w, ids), leaf_arrays(e1.leaf, w, ids));
     let pos = path_pos(before, top, path);
     let leaves = hub_leaves(before, top);
     lemma_path(before, top, count, w, path);
@@ -219,10 +223,10 @@ proof fn lemma_joined_leaf<M: Memory>(after: &Store<M>, copied: &Store<M>, befor
     lemma_path(before, top, count, w, next);
     assert(leaves[pos] == e0 && leaves[pos + 1] == e1);
     assert(leaf_ok(before, e0, w) && leaf_ok(before, e1, w));
-    lemma_leaf(w, n + m);
-    lemma_leaf(w, n);
-    assert(0 <= w * n && w * n + w * m == w * (n + m) && w * (n + m) <= w * leaf_cap_of(w)) by (nonlinear_arith)
-        requires 0 <= n, 0 <= m, 0 <= w, n + m <= leaf_cap_of(w);
+    lemma_leaf(w, n + m, ids);
+    lemma_leaf(w, n, ids);
+    assert(0 <= w * n && w * n + w * m == w * (n + m) && w * (n + m) <= w * leaf_cap_of(w, ids)) by (nonlinear_arith)
+        requires 0 <= n, 0 <= m, 0 <= w, n + m <= leaf_cap_of(w, ids);
     // The joined leaf's bytes in `after` are those in `copied`: its page is not the directory's.
     let r = path_r(before, top, path);
     lemma_tables(before, top, count, w);
@@ -232,8 +236,8 @@ proof fn lemma_joined_leaf<M: Memory>(after: &Store<M>, copied: &Store<M>, befor
     assert(pages[dir_at(before, top, r)] == d);
     assert(pages[leaf_at(before, top, pos)] == e0.leaf);
     assert(d != e0.leaf as int);
-    let a2 = ((a0.0 + 4 * n) as u64, (a0.1 + w * n) as u64);
-    assert forall|x: nat| a0.0 <= x < a0.0 + 4 * (n + m) implies #[trigger] after.owned()[x] == copied.owned()[x] by {
+    let a2 = ((a0.0 + ids.off(n)) as u64, (a0.1 + w * n) as u64);
+    assert forall|x: nat| a0.0 <= x < a0.0 + ids.off(n + m) implies #[trigger] after.owned()[x] == copied.owned()[x] by {
         assert(before.owned().dom().contains(x));
         if d <= x < body_end(d) {
             lemma_body_apart(d, e0.leaf as int, x as int);
@@ -245,19 +249,19 @@ proof fn lemma_joined_leaf<M: Memory>(after: &Store<M>, copied: &Store<M>, befor
             lemma_body_apart(d, e0.leaf as int, x as int);
         }
     }
-    crate::bucket::run::lemma_same_edges(after, copied, a0, n + m, w);
-    lemma_run_split(copied, a0, n, m, w);
+    crate::bucket::run::lemma_same_edges(after, copied, a0, n + m, w, ids);
+    lemma_run_split(copied, a0, n, m, w, ids);
     // The first part is the first leaf's.
-    assert forall|x: nat| a0.0 <= x < a0.0 + 4 * n implies #[trigger] copied.owned()[x] == before.owned()[x] by {
-        assert(bytes_of(copied.owned(), a0.0 as nat, (4 * n) as nat)[x - a0.0] == bytes_of(before.owned(), a0.0 as nat, (4 * n) as nat)[x - a0.0]);
+    assert forall|x: nat| a0.0 <= x < a0.0 + ids.off(n) implies #[trigger] copied.owned()[x] == before.owned()[x] by {
+        assert(bytes_of(copied.owned(), a0.0 as nat, ids.off(n) as nat)[x - a0.0] == bytes_of(before.owned(), a0.0 as nat, ids.off(n) as nat)[x - a0.0]);
     }
     assert forall|x: nat| a0.1 <= x < a0.1 + w * n implies #[trigger] copied.owned()[x] == before.owned()[x] by {
         assert(bytes_of(copied.owned(), a0.1 as nat, (w * n) as nat)[x - a0.1] == bytes_of(before.owned(), a0.1 as nat, (w * n) as nat)[x - a0.1]);
     }
-    crate::bucket::run::lemma_same_edges(copied, before, a0, n, w);
+    crate::bucket::run::lemma_same_edges(copied, before, a0, n, w, ids);
     // The second part is the second leaf's.
-    lemma_moved_run(copied, before, (a1, a2), (0, m), w);
-    assert(run_edges(before, a1, m, w).skip(0) =~= run_edges(before, a1, m, w));
+    lemma_moved_bytes(copied, before, (a1, a2), (0, m), w, ids);
+    assert(run_edges(before, a1, m, w, ids).skip(0) =~= run_edges(before, a1, m, w, ids));
     let s = leaf_edges(after, e, w);
     assert(s == leaf_edges(before, e0, w) + leaf_edges(before, e1, w));
     // The joined leaf's sorted part ascends: the first leaf's targets are at most the second's
@@ -268,17 +272,17 @@ proof fn lemma_joined_leaf<M: Memory>(after: &Store<M>, copied: &Store<M>, befor
     lemma_leaf_word(before, e0, w);
     lemma_leaf_word(before, e1, w);
     assert(fences[pos + 1] == e1.fence);
-    assert forall|a: int, b: int| 0 <= a <= b < e.sorted implies #[trigger] word_of(after, e.leaf + 4 * a) <= #[trigger] word_of(after, e.leaf + 4 * b) by {
-        assert(word_of(after, e.leaf + 4 * a) == s[a].0);
-        assert(word_of(after, e.leaf + 4 * b) == s[b].0);
+    assert forall|a: int, b: int| 0 <= a <= b < e.sorted implies #[trigger] nth_of(after, e.leaf as int, a, ids) <= #[trigger] nth_of(after, e.leaf as int, b, ids) by {
+        assert(nth_of(after, e.leaf as int, a, ids) == s[a].0);
+        assert(nth_of(after, e.leaf as int, b, ids) == s[b].0);
         if b < n {
             assert(s[a] == leaf_edges(before, e0, w)[a] && s[b] == leaf_edges(before, e0, w)[b]);
-            assert(run_ascending(before, e0.leaf as int, n));
-            assert(word_of(before, e0.leaf + 4 * a) <= word_of(before, e0.leaf + 4 * b));
+            assert(run_ascending(before, e0.leaf as int, n, ids));
+            assert(nth_of(before, e0.leaf as int, a, ids) <= nth_of(before, e0.leaf as int, b, ids));
         } else if a >= n {
             assert(s[a] == leaf_edges(before, e1, w)[a - n] && s[b] == leaf_edges(before, e1, w)[b - n]);
-            assert(run_ascending(before, e1.leaf as int, e1.sorted as int));
-            assert(word_of(before, e1.leaf + 4 * (a - n)) <= word_of(before, e1.leaf + 4 * (b - n)));
+            assert(run_ascending(before, e1.leaf as int, e1.sorted as int, ids));
+            assert(nth_of(before, e1.leaf as int, a - n, ids) <= nth_of(before, e1.leaf as int, b - n, ids));
         } else {
             let (x, y) = (s[a].0, s[b].0);
             assert(s[a] == leaf_edges(before, e0, w)[a] && s[b] == leaf_edges(before, e1, w)[b - n]);
@@ -546,12 +550,12 @@ pub(super) proof fn lemma_join_done<M: Memory>(after: &Store<M>, joined: &Store<
 /// targets (`m1`), then values (`copied`). Only the first leaf's page changed, and its bytes are
 /// as [`leaves_joined`] asks.
 #[verifier::rlimit(40)]
-pub(super) proof fn lemma_join_copied<M: Memory>(copied: &Store<M>, m1: &Store<M>, before: &Store<M>, leaves: (u64, u64), nm: (int, int), w: int)
+pub(super) proof fn lemma_join_copied<M: Memory>(copied: &Store<M>, m1: &Store<M>, before: &Store<M>, leaves: (u64, u64), nm: (int, int), w: int, ids: Ids)
     requires
         0 <= w <= MAX_WIDTH,
         0 <= nm.0,
         0 < nm.1,
-        nm.0 + nm.1 <= leaf_cap_of(w),
+        nm.0 + nm.1 <= leaf_cap_of(w, ids),
         leaves.0 % PAGE == 0,
         leaves.1 % PAGE == 0,
         leaves.0 != leaves.1,
@@ -559,43 +563,43 @@ pub(super) proof fn lemma_join_copied<M: Memory>(copied: &Store<M>, m1: &Store<M
         before.owns(leaves.1 as int, PAGE as int),
         leaves.0 + PAGE <= u64::MAX,
         leaves.1 + PAGE <= u64::MAX,
-        m1.owned() == placed_map(before.owned(), leaf_arrays(leaves.0, w).0 + 4 * nm.0,
-            bytes_of(before.owned(), leaf_arrays(leaves.1, w).0 as nat, (4 * nm.1) as nat)),
-        w > 0 ==> copied.owned() == placed_map(m1.owned(), leaf_arrays(leaves.0, w).1 + w * nm.0,
-            bytes_of(m1.owned(), leaf_arrays(leaves.1, w).1 as nat, (w * nm.1) as nat)),
+        m1.owned() == placed_map(before.owned(), leaf_arrays(leaves.0, w, ids).0 + ids.off(nm.0),
+            bytes_of(before.owned(), leaf_arrays(leaves.1, w, ids).0 as nat, ids.off(nm.1) as nat)),
+        w > 0 ==> copied.owned() == placed_map(m1.owned(), leaf_arrays(leaves.0, w, ids).1 + w * nm.0,
+            bytes_of(m1.owned(), leaf_arrays(leaves.1, w, ids).1 as nat, (w * nm.1) as nat)),
         w == 0 ==> copied.owned() == m1.owned(),
     ensures
         ({
             let (n, m) = nm;
-            let (a0, a1) = (leaf_arrays(leaves.0, w), leaf_arrays(leaves.1, w));
+            let (a0, a1) = (leaf_arrays(leaves.0, w, ids), leaf_arrays(leaves.1, w, ids));
             &&& copied.owned().dom() == before.owned().dom()
             &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(leaves.0 <= a < leaves.0 + BODY)
                 ==> copied.owned()[a] == before.owned()[a]
-            &&& bytes_of(copied.owned(), a0.0 as nat, (4 * n) as nat) == bytes_of(before.owned(), a0.0 as nat, (4 * n) as nat)
+            &&& bytes_of(copied.owned(), a0.0 as nat, ids.off(n) as nat) == bytes_of(before.owned(), a0.0 as nat, ids.off(n) as nat)
             &&& bytes_of(copied.owned(), a0.1 as nat, (w * n) as nat) == bytes_of(before.owned(), a0.1 as nat, (w * n) as nat)
-            &&& bytes_of(copied.owned(), (a0.0 + 4 * n) as nat, (4 * m) as nat) == bytes_of(before.owned(), a1.0 as nat, (4 * m) as nat)
+            &&& bytes_of(copied.owned(), (a0.0 + ids.off(n)) as nat, ids.off(m) as nat) == bytes_of(before.owned(), a1.0 as nat, ids.off(m) as nat)
             &&& bytes_of(copied.owned(), (a0.1 + w * n) as nat, (w * m) as nat) == bytes_of(before.owned(), a1.1 as nat, (w * m) as nat)
         }),
 {
     let (n, m) = nm;
-    let (a0, a1) = (leaf_arrays(leaves.0, w), leaf_arrays(leaves.1, w));
+    let (a0, a1) = (leaf_arrays(leaves.0, w, ids), leaf_arrays(leaves.1, w, ids));
     let (l0, l1) = (leaves.0 as int, leaves.1 as int);
-    let cap = leaf_cap_of(w);
-    lemma_leaf(w, n + m);
-    lemma_leaf(w, m);
+    let cap = leaf_cap_of(w, ids);
+    lemma_leaf(w, n + m, ids);
+    lemma_leaf(w, m, ids);
     assert(0 <= w * n && 0 <= w * m && w * n + w * m == w * (n + m)) by (nonlinear_arith)
         requires 0 <= n, 0 <= m, 0 <= w;
     assert(l0 + PAGE <= l1 || l1 + PAGE <= l0) by (nonlinear_arith)
         requires l0 % 4096 == 0, l1 % 4096 == 0, l0 != l1, PAGE == 4096;
     let mb = before.owned();
-    let t = bytes_of(mb, a1.0 as nat, (4 * m) as nat);
-    let tw = a0.0 + 4 * n;
+    let t = bytes_of(mb, a1.0 as nat, ids.off(m) as nat);
+    let tw = a0.0 + ids.off(n);
     assert(crate::store::owned(mb, l0, PAGE as int));
     assert(crate::store::owned(mb, l1, PAGE as int));
     assert(m1.owned().dom() =~= mb.dom());
-    lemma_inside(mb, tw, t, 0, 4 * m);
-    assert(t.subrange(0, 4 * m) =~= t);
-    lemma_outside(mb, tw, t, a0.0 as int, 4 * n);
+    lemma_inside(mb, tw, t, 0, ids.off(m));
+    assert(t.subrange(0, ids.off(m)) =~= t);
+    lemma_outside(mb, tw, t, a0.0 as int, ids.off(n));
     if w > 0 {
         let v = bytes_of(m1.owned(), a1.1 as nat, (w * m) as nat);
         let vw = a0.1 + w * n;
@@ -604,8 +608,8 @@ pub(super) proof fn lemma_join_copied<M: Memory>(copied: &Store<M>, m1: &Store<M
         assert(copied.owned().dom() =~= mb.dom());
         lemma_inside(m1.owned(), vw, v, 0, w * m);
         assert(v.subrange(0, w * m) =~= v);
-        lemma_outside(m1.owned(), vw, v, tw, 4 * m);
-        lemma_outside(m1.owned(), vw, v, a0.0 as int, 4 * n);
+        lemma_outside(m1.owned(), vw, v, tw, ids.off(m));
+        lemma_outside(m1.owned(), vw, v, a0.0 as int, ids.off(n));
         lemma_outside(m1.owned(), vw, v, a0.1 as int, w * n);
     } else {
         assert(bytes_of(copied.owned(), a0.1 as nat, 0) =~= bytes_of(mb, a0.1 as nat, 0));

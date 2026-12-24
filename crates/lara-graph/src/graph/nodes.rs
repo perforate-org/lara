@@ -9,6 +9,7 @@ mod buckets;
 mod check;
 mod columns;
 mod first;
+pub(super) mod fresh;
 mod index;
 mod inline;
 mod open;

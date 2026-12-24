@@ -5,7 +5,10 @@
 use super::*;
 use super::{Entry, Path, TAIL_BYTES, leaves_most, values_of};
 use crate::bucket::search::search_before;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::search::{lemma_nth_on, lemma_read_keys};
 use crate::bucket::{Spot, Want, index, run};
+use crate::store::ids::Ids;
 use crate::store::memory::Memory;
 use crate::store::{Store, le};
 #[cfg(verus_keep_ghost)]
@@ -20,9 +23,10 @@ use vstd::prelude::*;
         want.wide(width),
     ensures
         match r {
-            Some(Spot::Leaf { directory, entry, leaf, index }) => {
+            Some(Spot::Leaf { directory, entry, leaf, ids, index }) => {
                 let e = entry_in(store, directory as int, entry as int);
                 &&& e.leaf == leaf
+                &&& e.ids == ids
                 &&& index < e.sorted + e.tail
                 &&& want.admits(leaf_edges(store, e, width)[index as int], target)
                 &&& exists|i: int| 0 <= i < hub_leaves(store, top as int).len() && #[trigger] hub_leaves(store, top as int)[i] == e
@@ -90,6 +94,7 @@ pub(in crate::bucket) fn find<M: Memory>(
                 directory: path.directory,
                 entry: path.leaf,
                 leaf: entry.leaf,
+                ids: entry.ids,
                 index,
             });
         }
@@ -168,8 +173,9 @@ fn find_in_leaf<M: Memory>(
 ) -> Option<u32> {
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_leaf(width, (entry.sorted + entry.tail) as int);
-        assert forall|a: nat| entry.leaf <= a < entry.leaf + 4 * (entry.sorted + entry.tail)
+        lemma_leaf(width, (entry.sorted + entry.tail) as int, entry.ids);
+        lemma_leaf(width, entry.sorted as int, entry.ids);
+        assert forall|a: nat| entry.leaf <= a < entry.leaf + entry.ids.off(entry.sorted + entry.tail)
             implies #[trigger] store.owned().dom().contains(a) by {}
     }
     if let Want::Edge(value) = want {
@@ -179,18 +185,18 @@ fn find_in_leaf<M: Memory>(
         return found;
     }
     // The last edge to the target in the sorted part: removing it moves the fewest after it.
-    let (i, before) = search_before(store, entry.leaf, entry.sorted, target);
+    let (i, before) = search_before(store, entry.run(), entry.sorted, target);
     if i > 0 && before == target {
         return Some(i - 1);
     }
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_leaf_word(store, *entry, width);
-        assert forall|k: int| 0 <= k < entry.sorted implies #[trigger] word_of(store, entry.leaf + 4 * k) != target by {
+        assert forall|k: int| 0 <= k < entry.sorted implies #[trigger] nth_of(store, entry.leaf as int, k, entry.ids) != target by {
             if k >= i {
-                assert(word_of(store, entry.leaf + 4 * i) <= word_of(store, entry.leaf + 4 * k));
+                assert(nth_of(store, entry.leaf as int, i as int, entry.ids) <= nth_of(store, entry.leaf as int, k as int, entry.ids));
             } else {
-                assert(word_of(store, entry.leaf + 4 * k) <= word_of(store, entry.leaf + 4 * (i - 1)));
+                assert(nth_of(store, entry.leaf as int, k as int, entry.ids) <= nth_of(store, entry.leaf as int, i - 1, entry.ids));
             }
         }
     }
@@ -201,19 +207,23 @@ fn find_in_leaf<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(width));
     read_tail(store, entry, &mut bytes);
-    let Some(found) = tail_position(&bytes, index(entry.tail), target) else {
+    let tail = (&bytes, entry.ids);
+    let Some(found) = tail_position(tail, index(entry.tail), target) else {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|k: int| entry.sorted <= k < entry.sorted + entry.tail
-                implies #[trigger] word_of(store, entry.leaf + 4 * k) != target by {
-                assert(key_of(bytes@, k - entry.sorted) == word_of(store, entry.leaf + 4 * entry.sorted + 4 * (k - entry.sorted)));
+                implies #[trigger] nth_of(store, entry.leaf as int, k, entry.ids) != target by {
+                let t = k - entry.sorted;
+                assert(tail.0@ == bytes@ && tail.1 == entry.ids);
+                assert(entry.ids.all(bytes@)[t] != target);
+                assert(entry.ids.all(bytes@)[t] == nth_of(store, entry.leaf as int, entry.sorted + t, entry.ids));
             }
         }
         return None;
     };
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(key_of(bytes@, found as int) == word_of(store, entry.leaf + 4 * entry.sorted + 4 * found));
+        assert(entry.ids.all(bytes@)[found as int] == nth_of(store, entry.leaf as int, entry.sorted + found, entry.ids));
     }
     Some(entry.sorted + found as u32)
 }
@@ -225,17 +235,19 @@ fn find_in_leaf<M: Memory>(
         store.wf(),
         leaf_ok(store, *entry, width),
     ensures
-        forall|k: int| 0 <= k < entry.tail ==> #[trigger] key_of(final(bytes)@, k)
-            == word_of(store, entry.leaf + 4 * entry.sorted + 4 * k),
+        entry.tail <= entry.ids.all(final(bytes)@).len(),
+        forall|k: int| 0 <= k < entry.tail ==> #[trigger] entry.ids.all(final(bytes)@)[k]
+            == nth_of(store, entry.leaf as int, entry.sorted + k, entry.ids),
 ))]
 #[inline]
 pub(super) fn read_tail<M: Memory>(store: &Store<M>, entry: &Entry, bytes: &mut [u8; TAIL_BYTES]) {
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_leaf(width, (entry.sorted + entry.tail) as int);
+        lemma_leaf(width, (entry.sorted + entry.tail) as int, entry.ids);
+        lemma_leaf(width, entry.sorted as int, entry.ids);
     }
-    let len = index(entry.tail) * 4;
-    let from = entry.leaf + u64::from(entry.sorted) * 4;
+    let len = entry.ids.span(index(entry.tail));
+    let from = entry.at(entry.sorted);
     if let Some(part) = bytes.get_mut(..len) {
         store.read(from, part);
         #[cfg(verus_keep_ghost)]
@@ -245,8 +257,10 @@ pub(super) fn read_tail<M: Memory>(store: &Store<M>, entry: &Entry, bytes: &mut 
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall|k: int| 0 <= k < entry.tail implies #[trigger] key_of(bytes@, k) == word_of(store, from + 4 * k) by {
-            lemma_read_key(bytes@, store.owned(), from as int, len as int, k);
+        lemma_read_keys(bytes@, store.owned(), from as int, entry.tail as int, entry.ids);
+        assert forall|k: int| 0 <= k < entry.tail implies #[trigger] entry.ids.all(bytes@)[k]
+            == nth_of(store, entry.leaf as int, entry.sorted + k, entry.ids) by {
+            lemma_nth_on(store.owned(), entry.leaf as int, entry.sorted as int, k, entry.ids);
         }
     }
 }
@@ -271,18 +285,23 @@ fn find_edge_in_leaf<M: Memory>(
     target: u32,
     value: &[u8],
 ) -> Option<u32> {
-    let arrays = (entry.leaf, values_of(entry.leaf, value.len()));
+    let arrays = (entry.leaf, values_of(entry.run(), value.len()));
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_leaf_arrays(store, *entry, width);
-        lemma_arrays_prefix(store, arrays, (entry.sorted + entry.tail) as int, entry.sorted as int, width);
+        lemma_arrays_prefix(store, arrays, (entry.sorted + entry.tail) as int, entry.sorted as int, width, entry.ids);
     }
-    if let Some(k) = run::find_edge(store, arrays, entry.sorted, target, value) {
+    let run = (arrays, entry.ids);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(run.0 == arrays && run.1 == entry.ids);
+    }
+    if let Some(k) = run::find_edge(store, run, entry.sorted, target, value) {
         return Some(k);
     }
     let found = run::seek_edge(
         store,
-        arrays,
+        run,
         (entry.sorted, entry.sorted + entry.tail),
         target,
         value,
@@ -292,7 +311,7 @@ fn find_edge_in_leaf<M: Memory>(
         if found.is_none() {
             assert forall|k: int| 0 <= k < entry.sorted + entry.tail
                 implies #[trigger] leaf_edges(store, *entry, width)[k] != (target, value@) by {
-                assert(leaf_edges(store, *entry, width)[k] == edge_at(store, arrays, k, width));
+                assert(leaf_edges(store, *entry, width)[k] == edge_at(store, arrays, k, width, entry.ids));
             }
         }
     }
@@ -303,25 +322,29 @@ fn find_edge_in_leaf<M: Memory>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        4 * n <= TAIL_BYTES,
+        tail.1.off(n as int) <= TAIL_BYTES,
     ensures
         match r {
-            Some(k) => k < n && key_of(bytes@, k as int) == target,
-            None => forall|k: int| 0 <= k < n ==> #[trigger] key_of(bytes@, k) != target,
+            Some(k) => k < n && tail.1.all(tail.0@)[k as int] == target,
+            None => forall|k: int| 0 <= k < n ==> #[trigger] tail.1.all(tail.0@)[k] != target,
         },
 ))]
-pub(super) fn tail_position(bytes: &[u8; TAIL_BYTES], n: usize, target: u32) -> Option<usize> {
+pub(super) fn tail_position(
+    tail: (&[u8; TAIL_BYTES], Ids),
+    n: usize,
+    target: u32,
+) -> Option<usize> {
     let mut k = 0;
     // Bound: constant: the tail lies in `TAIL_BYTES` bytes.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             k <= n,
-            4 * n <= TAIL_BYTES,
-            forall|j: int| 0 <= j < k ==> #[trigger] key_of(bytes@, j) != target,
+            tail.1.off(n as int) <= TAIL_BYTES,
+            forall|j: int| 0 <= j < k ==> #[trigger] tail.1.all(tail.0@)[j] != target,
         decreases n - k,
     ))]
     while k < n {
-        if tail_word(bytes, k) == target {
+        if tail_word(tail, k) == target {
             return Some(k);
         }
         k += 1;
@@ -333,21 +356,31 @@ pub(super) fn tail_position(bytes: &[u8; TAIL_BYTES], n: usize, target: u32) -> 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        4 * k + 4 <= TAIL_BYTES,
+        tail.1.off(k as int) + tail.1.size() <= TAIL_BYTES,
     ensures
-        r == key_of(bytes@, k as int),
+        r == tail.1.all(tail.0@)[k as int],
 ))]
 #[expect(
     clippy::indexing_slicing,
     reason = "in bounds, as Verus proves; the compiler drops the checks"
 )]
 #[inline]
-pub(super) fn tail_word(bytes: &[u8; TAIL_BYTES], k: usize) -> u32 {
+pub(super) fn tail_word(tail: (&[u8; TAIL_BYTES], Ids), k: usize) -> u32 {
+    let (bytes, ids) = tail;
+    if let Ids::Short = ids {
+        let at = k * 2;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let (a, b) = (bytes@[at as int], bytes@[at + 1]);
+            assert(((a as u16) | (b as u16) << 8) as u32 == (a as u32) | (b as u32) << 8) by (bit_vector);
+        }
+        return u32::from(bytes[at]) | u32::from(bytes[at + 1]) << 8;
+    }
     let at = k * 4;
     let word = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_key(bytes@, k as int, word@);
+        assert(word@ =~= bytes@.subrange(at as int, at + 4));
     }
     le::u32_from(word)
 }

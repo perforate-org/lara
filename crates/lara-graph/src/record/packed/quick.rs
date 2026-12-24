@@ -3,6 +3,7 @@
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{Bucket, FULL, Head, Key, List, Memory, Place, Slot, Store, short_hit};
+use crate::store::ids::Ids;
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -27,9 +28,9 @@ pub(crate) enum Peek {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Probe {
     /// The key's head, an inline one: its bytes, its entry's size and its edge count.
-    Inline([u8; FULL], u8, usize),
+    Inline([u8; FULL], u8, (usize, Ids)),
     /// The key's head, an array's: where its targets begin and its edge count.
-    Array(u64, u16),
+    Array((u64, Ids), u16),
     /// The bucket of the key, if there is one.
     Done(Option<Bucket>),
     /// The quick way does not reach the head.
@@ -65,9 +66,9 @@ pub(in crate::record) open spec fn peeked_in<M: Memory>(store: &Store<M>, list: 
 pub(in crate::record) open spec fn probed_in<M: Memory>(store: &Store<M>, list: List, heads: Seq<Head>, key: Key, probe: Probe) -> bool {
     match probe {
         Probe::Inline(bytes, size, count) => exists|j: int| 0 <= j < list.count
-            && #[trigger] list.place_at(store, j).slot_of() == Slot::Fit(size)
+            && #[trigger] list.place_at(store, j).slot_of().size() == size
             && heads[j].spec_key() == key && heads[j].fits(Slot::Fit(size)) && heads[j].written(Slot::Fit(size), bytes@)
-            && heads[j].is_inline() && count == heads[j].count_spec(),
+            && heads[j].is_inline() && count.0 == heads[j].count_spec() && count.1 == heads[j].ids_spec(),
         Probe::Array(a, c) => exists|j: int| 0 <= j < list.count && #[trigger] heads[j].arrays(a, c) && heads[j].spec_key() == key,
         Probe::Done(Some(b)) => exists|j: int| 0 <= j < list.count && b.place_of() == #[trigger] list.place_at(store, j)
             && b.head_of() == heads[j] && heads[j].spec_key() == key,
@@ -92,9 +93,9 @@ pub(crate) open spec fn peek_found<M: Memory>(store: &Store<M>, node: int, heads
 pub(crate) open spec fn probe_found<M: Memory>(store: &Store<M>, node: int, heads: Seq<Head>, key: Key, probe: Probe) -> bool {
     match probe {
         Probe::Inline(bytes, size, count) => exists|j: int| 0 <= j < heads.len()
-            && #[trigger] places(store, node)[j].slot_of() == Slot::Fit(size)
+            && #[trigger] places(store, node)[j].slot_of().size() == size
             && heads[j].spec_key() == key && heads[j].fits(Slot::Fit(size)) && heads[j].written(Slot::Fit(size), bytes@)
-            && heads[j].is_inline() && count == heads[j].count_spec(),
+            && heads[j].is_inline() && count.0 == heads[j].count_spec() && count.1 == heads[j].ids_spec(),
         Probe::Array(a, c) => exists|j: int| 0 <= j < heads.len() && #[trigger] heads[j].arrays(a, c) && heads[j].spec_key() == key,
         Probe::Done(Some(b)) => exists|j: int| 0 <= j < heads.len() && b.place_of() == #[trigger] places(store, node)[j]
             && b.head_of() == heads[j] && heads[j].spec_key() == key,
@@ -178,7 +179,7 @@ pub(crate) fn peeked(bytes: &[u8; FULL], place: Place) -> Option<Bucket> {
     };
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(place.slot_of() == Slot::Fit(size));
+        assert(place.slot_of().size() == size);
         assert(head.fits(Slot::Fit(size)) && head.written(Slot::Fit(size), bytes@));
     }
     let decoded = Head::decode(Slot::Fit(size), bytes);
@@ -229,7 +230,7 @@ pub(super) fn probe_short<M: Memory>(store: &Store<M>, list: &List, key: Key, ne
         lemma_offsets(list.ext(store), list.count as int, j as int, list.count as int);
         super::super::lemma_rank_unique(heads[j as int].spec_key(), key);
         assert(heads[j as int].fits(Slot::Fit(size)) && heads[j as int].written(Slot::Fit(size), bytes@));
-        assert(list.place_at(store, j as int).slot_of() == Slot::Fit(size));
+        assert(list.place_at(store, j as int).slot_of().size() == size);
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(heads[j as int]), Ghost(Slot::Fit(size)));

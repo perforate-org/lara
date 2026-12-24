@@ -219,8 +219,9 @@ fn emptied_buckets_leave_the_list() {
     assert_eq!(g.degree_inner(a, label(1999), Direction::Outgoing), 0);
 }
 
-/// Nodes with one valued bucket, whose second makes a list, go back to their records and give
-/// their lists back once the second empties: the extents are taken again.
+/// Nodes with one valued bucket, whose edge a second bucket moves out of the record and a third
+/// puts in a list, go back to their records and give their lists back once both empty: the
+/// extents are taken again.
 #[test]
 fn lists_of_one_go_back_to_the_record() {
     const PAIRS: u32 = 2000;
@@ -237,12 +238,20 @@ fn lists_of_one_go_back_to_the_record() {
         )
         .unwrap();
     }
+    let cycle = |g: &mut Graph, labels: core::ops::Range<u16>| {
+        for i in 0..PAIRS {
+            let (a, b) = (node(2 * i), node(2 * i + 1));
+            for l in labels.clone() {
+                g.add_edge_inner(a, label(l), b).unwrap();
+            }
+            for l in labels.clone() {
+                assert!(g.remove_edge_inner(a, label(l), b));
+            }
+        }
+    };
+    cycle(&mut g, 2..3);
     let before = g.memory().size();
-    for i in 0..PAIRS {
-        let (a, b) = (node(2 * i), node(2 * i + 1));
-        g.add_edge_inner(a, label(2), b).unwrap();
-        assert!(g.remove_edge_inner(a, label(2), b));
-    }
+    cycle(&mut g, 2..4);
     assert_eq!(g.memory().size(), before);
     for i in 0..PAIRS {
         let mut value = [0; 8];
@@ -475,7 +484,7 @@ fn a_small_hub_moves_its_directory_out_and_back() {
         g.declare_width(label(2), Width::new(width).unwrap())
             .unwrap();
         let hub = g.add_node().unwrap();
-        // A leaf holds at most 4032 / (4 + width) edges: 6000 make six leaves or more.
+        // A leaf holds at most 4032 / (2 + width) edges: 6000 make three leaves or more.
         let fan = 6000_u32;
         let targets: Vec<NodeId> = (0..fan).map(|_| g.add_node().unwrap()).collect();
         let value = vec![7; usize::from(width)];

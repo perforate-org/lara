@@ -116,14 +116,21 @@ impl Bucket {
             head::lemma_least(self.head);
         }
         self.head.tier = match self.head.tier {
-            Tier::Inline { count, data } => Tier::Inline {
+            Tier::Inline { count, ids, data } => Tier::Inline {
                 count: count - gone as u8,
+                ids: ids.of_few(count - gone as u8),
                 data,
             },
-            Tier::Array { count, class, at } => Tier::Array {
+            Tier::Array {
+                count,
+                class,
+                at,
+                ids,
+            } => Tier::Array {
                 count: count - gone as u16,
                 class,
                 at,
+                ids,
             },
             Tier::Hub { .. } => return,
         };
@@ -133,7 +140,9 @@ impl Bucket {
                 was.head.lemma_inline(slot, width);
                 self.head.lemma_inline(slot, width);
                 let n = edges.len() as int;
-                assert((n - gone) * (4 + w) <= n * (4 + w)) by (nonlinear_arith) requires 0 <= gone <= n, 0 <= w;
+                let (z, y) = (was.head_of().ids_spec().size(), self.head_of().ids_spec().size());
+                self.head.lemma_count_tier();
+                assert((n - gone) * (y + w) <= n * (z + w)) by (nonlinear_arith) requires 0 <= gone <= n, 0 <= w, 0 <= y <= z;
             } else {
                 was.head.lemma_array(slot, width);
                 self.head.lemma_array(slot, width);
@@ -149,26 +158,33 @@ impl Bucket {
             let kept = n - gone;
             lemma_saved_apart(store, old(store), node, *self, region);
             lemma_saved_in(store, old(store), node, *self, region);
-            if let (Tier::Inline { data, .. }, Tier::Inline { data: d, .. }) = (was.head.tier, self.head.tier) {
+            if let (Tier::Inline { ids, data, .. }, Tier::Inline { data: d, .. }) = (was.head.tier, self.head.tier) {
                 assert(d == data);
-                slot.lemma_room(n, w);
+                slot.lemma_room(n, w, ids);
                 assert(kept * w <= n * w) by (nonlinear_arith) requires kept <= n, 0 <= w;
-                let v = slot.values_at(w);
-                let (t0, v0) = (data@.subrange(0, 4 * n), data@.subrange(v, v + n * w));
-                let (t1, v1) = (data@.subrange(0, 4 * kept), data@.subrange(v, v + kept * w));
+                let v = slot.values_at(w, ids);
+                let (v0, v1) = (data@.subrange(v, v + n * w), data@.subrange(v, v + kept * w));
+                ids.lemma_off(0);
+                ids.lemma_off(n);
+                ids.lemma_off(kept);
+                ids.lemma_part(data@, 0, n);
+                assert(ids.size() * kept <= ids.size() * n) by (nonlinear_arith) requires kept <= n, 0 <= ids.size();
+                ids.lemma_part(data@, 0, kept);
                 assert forall|k: int| 0 <= k < kept implies #[trigger] self.edges_of(width)[k] == edges[k] by {
                     assert(0 <= w * k && w * k + w <= kept * w) by (nonlinear_arith) requires 0 <= k, k + 1 <= kept, 0 <= w;
-                    assert(t1.subrange(4 * k, 4 * k + 4) =~= t0.subrange(4 * k, 4 * k + 4));
                     assert(v1.subrange(w * k, w * k + w) =~= v0.subrange(w * k, w * k + w));
                 }
                 assert(self.edges_of(width) =~= edges.take(kept));
-            } else {
+            } else if let Tier::Array { ids, .. } = was.head.tier {
                 let arrays = arrays_of(was.head, w);
                 assert(arrays_of(self.head, w) == arrays);
                 assert(region == extent_set(was.head));
                 lemma_arrays(old(store), was.head, w, n);
                 assert(w * kept <= w * n) by (nonlinear_arith) requires kept <= n, 0 <= w;
-                assert forall|x: nat| arrays.0 <= x < arrays.0 + 4 * kept implies #[trigger] store.owned()[x] == old(store).owned()[x] by {
+                ids.lemma_off(n);
+                ids.lemma_off(kept);
+                assert(ids.size() * kept <= ids.size() * n) by (nonlinear_arith) requires kept <= n, 0 <= ids.size();
+                assert forall|x: nat| arrays.0 <= x < arrays.0 + ids.off(kept) implies #[trigger] store.owned()[x] == old(store).owned()[x] by {
                     assert(region.contains(x));
                     assert(old(store).owned().dom().contains(x));
                 }
@@ -176,7 +192,7 @@ impl Bucket {
                     assert(region.contains(x));
                     assert(old(store).owned().dom().contains(x));
                 }
-                lemma_same_edges(store, old(store), arrays, kept, w);
+                lemma_same_edges(store, old(store), arrays, kept, w, ids);
                 assert(array_edges(store, self.head, w) =~= edges.take(kept));
             }
             assert(sorted(edges));

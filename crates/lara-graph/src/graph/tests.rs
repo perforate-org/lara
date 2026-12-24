@@ -449,7 +449,7 @@ fn open_refuses_a_node_table_or_page_it_never_made() {
 fn a_hub_read_stops_once_its_fuel_is_spent() {
     let mut g = Graph::new();
     let hub = g.add_node().unwrap();
-    for _ in 0..3000 {
+    for _ in 0..6000 {
         let v = g.add_node().unwrap();
         g.add_edge_inner(hub, label(0), v).unwrap();
     }

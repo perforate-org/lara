@@ -125,7 +125,7 @@ pub(crate) fn values_to<M: Memory>(
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(out0), Ghost(done), Ghost(part));
-        let found = steps::pick_chunk(buffer.as_slice(), (chunk.len, width), target, out);
+        let found = steps::pick_chunk(buffer.as_slice(), (chunk, width), target, out);
         count += found;
     }
     #[cfg(verus_keep_ghost)]

@@ -115,6 +115,8 @@ proof fn lemma_unit_outside(offset: int, len: int, a: int)
             ==> in_tree(store.owned(), dir as int, leaves as int, a),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,

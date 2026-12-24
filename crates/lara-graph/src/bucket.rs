@@ -5,9 +5,12 @@
 //!
 //! - **inline**: in the head itself, up to 20 bytes of targets then values;
 //! - **array**: a sorted array in one slab extent, targets then values, up to [`ARRAY_MAX`]
-//!   edges;
+//!   edges, or twice as many when its targets take two bytes each;
 //! - **hub**: 4 KiB leaves `[targets; L][values; L]`, each a sorted part then an unsorted tail of
 //!   up to [`TAIL`], under a directory page of fences.
+//!
+//! Targets take two bytes each while all those of the bucket, or of a hub's leaf, are below 2^16,
+//! and four once one is not ([`Ids`]).
 //!
 //! Parallel edges are a multiset: a bucket holds a target as often as there are such edges.
 
@@ -15,6 +18,9 @@ use crate::edge::MAX_LEN;
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::{Key, Width};
+use crate::store::ids::Ids;
+#[cfg(verus_keep_ghost)]
+use crate::store::ids::Targets;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u32_bytes, u32_of, u64_bytes, u64_of, window};
@@ -70,7 +76,8 @@ use model::*;
 #[cfg(verus_keep_ghost)]
 pub(crate) use seat::{extent_len, in_extent};
 
-/// The most edges an array holds; one more makes the bucket a hub.
+/// The most edges an array holds whose targets take four bytes each; twice as many fit one whose
+/// targets take two. One more makes the bucket a hub.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const ARRAY_MAX: u32 = 512;
 
@@ -135,9 +142,14 @@ pub(crate) struct Head {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::bucket) enum Tier {
     /// In the head: targets, then values from the end of the targets' room.
-    Inline { count: u8, data: [u8; 20] },
+    Inline { count: u8, ids: Ids, data: [u8; 20] },
     /// In the extent of `class` at `at`: `[targets; cap][values; cap]`.
-    Array { count: u16, class: Class, at: u64 },
+    Array {
+        count: u16,
+        class: Class,
+        at: u64,
+        ids: Ids,
+    },
     /// Under the directory page at `directory`.
     Hub { count: u32, directory: u64 },
 }
@@ -246,10 +258,10 @@ impl Bucket {
     #[inline]
     pub(crate) fn hint<M: Memory>(&self, store: &Store<M>) {
         match self.head.tier {
-            Tier::Array { at, count, .. } => {
+            Tier::Array { at, count, ids, .. } => {
                 let _front = store.prefetch(at);
                 let _next = store.prefetch(at.wrapping_add(LINE));
-                let _end = store.prefetch(at.wrapping_add(u64::from(count) * 4));
+                let _end = store.prefetch(at.wrapping_add(ids.offset(u32::from(count))));
             }
             Tier::Hub { directory, .. } => {
                 let _top = store.prefetch(directory);
@@ -313,6 +325,8 @@ pub(crate) enum Spot {
         entry: u32,
         /// The leaf page's offset.
         leaf: u64,
+        /// How wide the leaf's targets are.
+        ids: Ids,
         /// The edge's index in the leaf.
         index: u32,
     },
@@ -326,8 +340,8 @@ impl Spot {
     pub(crate) open spec fn earlier_of(self) -> Option<Spot> {
         match self {
             Spot::Index(i) => if i > 0 { Some(Spot::Index((i - 1) as u32)) } else { None },
-            Spot::Leaf { directory, entry, leaf, index } => if index > 0 {
-                Some(Spot::Leaf { directory, entry, leaf, index: (index - 1) as u32 })
+            Spot::Leaf { directory, entry, leaf, ids, index } => if index > 0 {
+                Some(Spot::Leaf { directory, entry, leaf, ids, index: (index - 1) as u32 })
             } else {
                 None
             },
@@ -365,12 +379,14 @@ impl Spot {
                 directory,
                 entry,
                 leaf,
+                ids,
                 index,
             } => match index.checked_sub(1) {
                 Some(index) => Some(Self::Leaf {
                     directory,
                     entry,
                     leaf,
+                    ids,
                     index,
                 }),
                 None => None,
@@ -405,8 +421,8 @@ verus! {
 /// What a head holds, whichever slot holds it: an inline bucket's targets and values, or where
 /// the other tiers keep their edges.
 pub(crate) enum Held {
-    /// Edges in the head: targets (4 bytes each) and values.
-    Inline { key: Key, targets: Seq<u8>, values: Seq<u8> },
+    /// Edges in the head: targets, how wide the head keeps them, and values.
+    Inline { key: Key, ids: Ids, targets: Seq<u32>, values: Seq<u8> },
     /// An array's or hub's head, the same in every slot.
     Other { head: Head },
 }
@@ -414,7 +430,7 @@ pub(crate) enum Held {
 impl Held {
     /// An empty bucket of `key`.
     pub(crate) open spec fn empty(key: Key) -> Self {
-        Held::Inline { key, targets: Seq::empty(), values: Seq::empty() }
+        Held::Inline { key, ids: Ids::Short, targets: Seq::empty(), values: Seq::empty() }
     }
 
     /// The edges an inline bucket holds, with values of `width` bytes, in order.
@@ -426,82 +442,75 @@ impl Held {
     }
 }
 
-/// The edges whose targets (4 bytes each) are `targets` and whose values (`width` bytes each)
-/// are `values`, in order.
-pub(crate) open spec fn pairs(targets: Seq<u8>, values: Seq<u8>, width: int) -> Seq<(u32, Seq<u8>)> {
+/// The edges to `targets` whose values (`width` bytes each) are `values`, in order.
+pub(crate) open spec fn pairs(targets: Seq<u32>, values: Seq<u8>, width: int) -> Seq<(u32, Seq<u8>)> {
     Seq::new(
-        (targets.len() / 4) as nat,
-        |k: int| (u32_of(targets.subrange(4 * k, 4 * k + 4)), values.subrange(width * k, width * k + width)),
+        targets.len(),
+        |k: int| (targets[k], values.subrange(width * k, width * k + width)),
     )
 }
 
 /// The edges of a run are those of all but its last, then its last.
-pub(crate) proof fn lemma_pairs_last(targets: Seq<u8>, values: Seq<u8>, width: int, n: int)
+pub(crate) proof fn lemma_pairs_last(targets: Seq<u32>, values: Seq<u8>, width: int, n: int)
     requires
         n >= 1,
         width >= 0,
-        targets.len() == 4 * n,
+        targets.len() == n,
         values.len() == width * n,
     ensures
-        pairs(targets, values, width) == pairs(targets.subrange(0, 4 * (n - 1)), values.subrange(0, width * (n - 1)), width)
-            .insert(n - 1, (u32_of(window(targets, 4 * (n - 1), 4)), window(values, width * (n - 1), width))),
+        pairs(targets, values, width) == pairs(targets.subrange(0, n - 1), values.subrange(0, width * (n - 1)), width)
+            .insert(n - 1, (targets[n - 1], window(values, width * (n - 1), width))),
 {
     let whole = pairs(targets, values, width);
-    let first = pairs(targets.subrange(0, 4 * (n - 1)), values.subrange(0, width * (n - 1)), width);
+    let first = pairs(targets.subrange(0, n - 1), values.subrange(0, width * (n - 1)), width);
     assert(width * (n - 1) + width == width * n) by (nonlinear_arith);
     assert forall|k: int| 0 <= k < n - 1 implies #[trigger] first[k] == whole[k] by {
         assert(width * k + width <= width * (n - 1)) by (nonlinear_arith)
             requires k < n - 1, width >= 0;
-        assert(targets.subrange(0, 4 * (n - 1)).subrange(4 * k, 4 * k + 4) =~= targets.subrange(4 * k, 4 * k + 4));
         assert(values.subrange(0, width * (n - 1)).subrange(width * k, width * k + width)
             =~= values.subrange(width * k, width * k + width));
     }
-    assert(whole =~= first.insert(n - 1, (u32_of(window(targets, 4 * (n - 1), 4)), window(values, width * (n - 1), width))));
+    assert(whole =~= first.insert(n - 1, (targets[n - 1], window(values, width * (n - 1), width))));
 }
 
 /// The edges of a window of a run, `k` edges from edge `a`, are the run's from `a` to `a + k`.
-pub(crate) proof fn lemma_pairs_window(targets: Seq<u8>, values: Seq<u8>, width: int, n: int, a: int, k: int)
+pub(crate) proof fn lemma_pairs_window(targets: Seq<u32>, values: Seq<u8>, width: int, n: int, a: int, k: int)
     requires
         0 <= a,
         0 <= k,
         a + k <= n,
         width >= 0,
-        targets.len() == 4 * n,
+        targets.len() == n,
         values.len() == width * n,
     ensures
-        pairs(window(targets, 4 * a, 4 * k), window(values, width * a, width * k), width)
+        pairs(targets.subrange(a, a + k), window(values, width * a, width * k), width)
             == pairs(targets, values, width).subrange(a, a + k),
 {
     let whole = pairs(targets, values, width);
     assert(width * a + width * k <= width * n && 0 <= width * a && 0 <= width * k) by (nonlinear_arith)
         requires a + k <= n, width >= 0, a >= 0, k >= 0;
-    let (ts, vs) = (window(targets, 4 * a, 4 * k), window(values, width * a, width * k));
-    assert(ts == targets.subrange(4 * a, 4 * a + 4 * k));
+    let (ts, vs) = (targets.subrange(a, a + k), window(values, width * a, width * k));
     assert(vs == values.subrange(width * a, width * a + width * k));
     let part = pairs(ts, vs, width);
     assert forall|j: int| 0 <= j < k implies #[trigger] part[j] == whole[a + j] by {
         assert(width * j + width <= width * k && width * (a + j) == width * a + width * j && 0 <= width * j) by (nonlinear_arith)
             requires j < k, width >= 0, j >= 0;
-        assert(ts.subrange(4 * j, 4 * j + 4) =~= targets.subrange(4 * (a + j), 4 * (a + j) + 4));
         assert(vs.subrange(width * j, width * j + width) =~= values.subrange(width * (a + j), width * (a + j) + width));
     }
     assert(part =~= whole.subrange(a, a + k));
 }
 
-/// One edge's target, as its four bytes, and value are a run of just that edge.
+/// One edge's target and value are a run of just that edge.
 pub(crate) proof fn lemma_one_pair(target: u32, value: Seq<u8>, width: int)
     requires
         value.len() == width,
     ensures
-        pairs(u32_bytes(target), value, width) == seq![(target, value)],
-        pairs(u32_bytes(target), value, width).to_multiset() == vstd::multiset::Multiset::singleton((target, value)),
-        sorted(pairs(u32_bytes(target), value, width)),
+        pairs(seq![target], value, width) == seq![(target, value)],
+        pairs(seq![target], value, width).to_multiset() == vstd::multiset::Multiset::singleton((target, value)),
+        sorted(pairs(seq![target], value, width)),
 {
-    lemma_u32();
-    assert(u32_bytes(target).len() == 4);
-    assert(u32_bytes(target).subrange(0, 4) =~= u32_bytes(target));
     assert(value.subrange(0, width) =~= value);
-    assert(pairs(u32_bytes(target), value, width) =~= seq![(target, value)]);
+    assert(pairs(seq![target], value, width) =~= seq![(target, value)]);
     assert(seq![(target, value)].to_multiset() =~= vstd::multiset::Multiset::singleton((target, value))) by {
         broadcast use vstd::seq_lib::group_to_multiset_ensures;
         assert(seq![(target, value)].drop_last() =~= Seq::<(u32, Seq<u8>)>::empty());
@@ -592,11 +601,11 @@ impl Bucket {
 
     /// A bucket whose place lacks the room for `more` edges inline, though it takes them, takes
     /// any head.
-    pub(in crate::bucket) proof fn lemma_spilling(self, width: Width, more: int)
+    pub(in crate::bucket) proof fn lemma_spilling(self, width: Width, more: (int, Ids))
         requires
             self.spacious(width, more),
             self.place_of().slot_of().wf(),
-            more > self.place_of().slot_of().room() / (4 + width.size()) - self.head_of().count_spec(),
+            more.0 > self.place_of().slot_of().room() / (self.head_of().ids_spec().or_spec(more.1).size() + width.size()) - self.head_of().count_spec(),
             self.head_of().tier is Inline,
         ensures
             11 <= self.place_of().slot_of().size(),
@@ -605,13 +614,14 @@ impl Bucket {
         let c = self.head_of().count_spec() as int;
         self.head.lemma_count_tier();
         self.head.lemma_takes_more(width, more, self.place_of().slot_of().size());
-        assert((c + more) * (4 + w) > room) by (nonlinear_arith)
-            requires c + more > room / (4 + w), w >= 0, room >= 0;
+        let z = self.head_of().ids_spec().or_spec(more.1).size();
+        assert((c + more.0) * (z + w) > room) by (nonlinear_arith)
+            requires c + more.0 > room / (z + w), z >= 2, w >= 0, room >= 0;
     }
 
-    /// The bucket's place takes its head with `more` edges of `width` past those it holds: it is
-    /// as large as any head's, or the head holds them inline.
-    pub(crate) open spec fn spacious(self, width: Width, more: int) -> bool {
+    /// The bucket's place takes its head with `more` edges of `width` (how many, and how wide their
+    /// targets are) past those it holds: it is as large as any head's, or the head holds them inline.
+    pub(crate) open spec fn spacious(self, width: Width, more: (int, Ids)) -> bool {
         ||| 11 <= self.place_of().slot_of().size()
         ||| self.head_of().takes_more(width, more, self.place_of().slot_of().size())
     }
@@ -947,18 +957,18 @@ impl Bucket {
         requires
             width.size() <= MAX_WIDTH,
         ensures
-            r is None && self.place_of() is Packed ==> self.spacious(width, more as int),
+            r is None && self.place_of() is Packed ==> self.spacious(width, (more.0 as int, more.1)),
             r matches Some(s) ==> {
                 &&& self.place_of() is Packed
                 &&& s as int > self.place_of().slot_of().size()
                 &&& 3 <= s <= 23
                 &&& s >= self.head_of().least()
-                &&& s < 11 ==> self.head_of().takes_more(width, more as int, s as int)
+                &&& s < 11 ==> self.head_of().takes_more(width, (more.0 as int, more.1), s as int)
                 &&& self.head_of().laid(Slot::Full, width) ==> self.head_of().laid(Slot::Fit(s), width)
                 &&& self.head_of().fits(self.place_of().slot_of()) ==> self.head_of().is_inline()
             },
     ))]
-    pub(crate) fn wants(&self, width: Width, more: u8) -> Option<u8> {
+    pub(crate) fn wants(&self, width: Width, more: (u8, Ids)) -> Option<u8> {
         let Place::Packed { size, .. } = self.place else {
             return None;
         };
@@ -966,7 +976,7 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof! {
             if fit < 11 && fit <= size {
-                self.head.lemma_takes_more_in(width, more as int, fit as int, size as int);
+                self.head.lemma_takes_more_in(width, (more.0 as int, more.1), fit as int, size as int);
             }
             lemma_fitted(self.head, self.place.slot_of());
             head::lemma_least(self.head);
@@ -981,24 +991,33 @@ impl Bucket {
         requires
             width.size() <= MAX_WIDTH,
         ensures
-            r is None && self.place_of() is Packed ==> self.spacious(width, 1),
+            r is None && self.place_of() is Packed ==> self.spacious(width, (1, Ids::holding_spec(target))),
             r matches Some(s) ==> {
                 &&& self.place_of() is Packed
                 &&& 3 <= s <= 23
-                &&& s < 11 ==> self.head_of().takes_more(width, 1, s as int)
+                &&& s < 11 ==> self.head_of().takes_more(width, (1, Ids::holding_spec(target)), s as int)
                 &&& self.head_of().laid(Slot::Full, width) ==> self.head_of().laid(Slot::Fit(s), width)
                 &&& self.head_of().fits(self.place_of().slot_of()) ==> self.head_of().is_inline()
             },
     ))]
-    pub(crate) fn widening(&self, width: Width) -> Option<u8> {
-        let size = self.wants(width, 1)?;
-        let most = u64::from(Slot::Full.cap(width.len()));
+    pub(crate) fn widening(&self, width: Width, target: u32) -> Option<u8> {
+        let coming = match self.head.tier {
+            Tier::Inline { ids, .. } => ids.or(Ids::holding(target)),
+            Tier::Array { .. } | Tier::Hub { .. } => Ids::Long,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.head.lemma_count_tier();
+            self.head.lemma_takes_coming(width, Ids::holding_spec(target), coming);
+        }
+        let size = self.wants(width, (1, coming))?;
+        let most = u64::from(Slot::Full.cap(coming, width.len()));
         if u64::from(self.count()) + 2 <= most {
-            let roomier = self.head.fit(width, 2);
+            let roomier = self.head.fit(width, (2, coming));
             #[cfg(verus_keep_ghost)]
             proof! {
                 if roomier < 11 {
-                    self.head.lemma_takes_fewer(width, 2, 1, roomier as int);
+                    self.head.lemma_takes_fewer(width, (2, coming), (1, coming), roomier as int);
                 }
             }
             Some(roomier)
@@ -1017,18 +1036,22 @@ impl Bucket {
                 &&& self.place_of() is Packed
                 &&& self.head_of().is_inline()
                 &&& 3 <= s <= 23
-                &&& s < 11 ==> self.head_of().takes_more(width, 1, s as int)
+                &&& s < 11 ==> self.head_of().takes_more(width, (1, self.head_of().ids_spec()), s as int)
                 &&& self.head_of().laid(Slot::Full, width) ==> self.head_of().laid(Slot::Fit(s), width)
             },
     ))]
     pub(crate) fn refitting(&self, width: Width) -> Option<u8> {
-        let Tier::Inline { .. } = self.head.tier else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.head.lemma_count_tier();
+        }
+        let Tier::Inline { ids, .. } = self.head.tier else {
             return None;
         };
         let Place::Packed { size, .. } = self.place else {
             return None;
         };
-        let fit = self.head.fit(width, 1);
+        let fit = self.head.fit(width, (1, ids));
         if fit < size { Some(fit) } else { None }
     }
 
@@ -1040,7 +1063,7 @@ impl Bucket {
             value@.len() == width.size(),
             old(self).head_of().fits(old(self).place_of().slot_of()),
             old(self).head_of().holds_inline(k),
-            (k + 1) * (4 + width.size()) <= old(self).place_of().slot_of().room(),
+            old(self).head_of().takes_more(width, (1, Ids::holding_spec(target)), old(self).place_of().slot_of().size()),
         ensures
             final(self).place_of() == old(self).place_of(),
             final(self).head_of().spec_key() == old(self).head_of().spec_key(),
@@ -1050,12 +1073,18 @@ impl Bucket {
             final(self).head_of().is_inline(),
             final(self).edges_of(width).to_multiset() == old(self).edges_of(width).to_multiset().insert((target, value@)),
             sorted(old(self).edges_of(width)) ==> sorted(final(self).edges_of(width)),
+            forall|more: int, ids: Ids, size: int| ids.holds(target) && old(self).head_of().takes_more(width, (more + 1, ids), size)
+                ==> #[trigger] final(self).head_of().takes_more(width, (more, ids), size),
     ))]
     #[inline]
     pub(crate) fn add_inline(&mut self, target: u32, value: &[u8]) {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(width));
         self.put_inline(target, value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.head.lemma_took_one(old(self).head, width, target);
+        }
     }
 
     /// Writes the head into `out` for its place's slot, returning its length.
@@ -1169,7 +1198,7 @@ impl Bucket {
             value@.len() == width.size(),
             old(self).ok(old(store), node, width),
             old(self).roomy_in(old(store)),
-            old(self).spacious(width, 1),
+            old(self).spacious(width, (1, Ids::holding_spec(target))),
         ensures
             final(store).spare() + 6 >= old(store).spare(),
             final(store).id() == old(store).id(),
@@ -1483,7 +1512,7 @@ impl Bucket {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(node), Ghost(width));
                 self.read(store, spot, got);
-                same(got, value)
+                le::same(got, value)
             }
         }
     }
@@ -1780,73 +1809,6 @@ impl Bucket {
 )]
 const fn index(i: u32) -> usize {
     i as usize
-}
-
-/// Whether `a` and `b` hold the same bytes: eight at a time, then one at a time.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r == (a@ == b@),
-))]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "in bounds, as Verus proves; the compiler drops the checks"
-)]
-fn same(a: &[u8], b: &[u8]) -> bool {
-    let n = a.len();
-    if n != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    // Bound: slice: `n` is the length of `a`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            i <= n,
-            n == a@.len(),
-            n == b@.len(),
-            a@.subrange(0, i as int) == b@.subrange(0, i as int),
-        decreases n - i,
-    ))]
-    while i < n {
-        if n - i >= 8 {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                le::lemma_u64();
-                let (wa, wb) = (a@.subrange(i as int, i + 8), b@.subrange(i as int, i + 8));
-                assert(u64_bytes(u64_of(wa)) == wa && u64_bytes(u64_of(wb)) == wb);
-            }
-            if le::u64_at(a, i) != le::u64_at(b, i) {
-                return false;
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(a@.subrange(i as int, i + 8) == b@.subrange(i as int, i + 8));
-                assert(a@.subrange(0, i + 8) =~= a@.subrange(0, i as int) + a@.subrange(i as int, i + 8));
-                assert(b@.subrange(0, i + 8) =~= b@.subrange(0, i as int) + b@.subrange(i as int, i + 8));
-            }
-            i += 8;
-        } else {
-            if a[i] != b[i] {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(a@[i as int] != b@[i as int]);
-                }
-                return false;
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(a@.subrange(0, i + 1) =~= a@.subrange(0, i as int).push(a@[i as int]));
-                assert(b@.subrange(0, i + 1) =~= b@.subrange(0, i as int).push(b@[i as int]));
-            }
-            i += 1;
-        }
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(a@ =~= a@.subrange(0, i as int));
-        assert(b@ =~= b@.subrange(0, i as int));
-    }
-    true
 }
 
 /// Moves `len` bytes at `from` to `to` (they may overlap), through `buffer`.

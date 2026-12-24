@@ -2,10 +2,17 @@
 
 use super::super::sink::Until;
 #[cfg(verus_keep_ghost)]
+use super::_VERUS_VERIFIED_emit;
+#[cfg(verus_keep_ghost)]
 use super::*;
 use super::{Halt, Walk, emit};
 use crate::bucket::{Bucket, Tier};
+use crate::edge::NodeId;
+#[cfg(verus_keep_ghost)]
+use crate::edge::Width;
+use crate::neighbors::Neighbors;
 use crate::store::Store;
+use crate::store::ids::{Ids, Targets};
 use crate::store::le;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
@@ -43,11 +50,11 @@ pub(crate) enum Quick<B> {
             &&& bucket.head_of().is_inline()
             &&& bucket.edges_in(store, model) == edges
             &&& edges.len() == n
-            &&& words@.len() == 4 * n
+            &&& words@.len() == n
             &&& values@.len() == n * w
             &&& values@.len() == w * n
             &&& n * w <= 20
-            &&& n <= 5
+            &&& n <= 10
             &&& width <= 32
             &&& forall|k: int| 0 <= k < n ==> #[trigger] edges[k]
                 == (key_of(words@, k), values@.subrange(w * k, w * k + w))
@@ -63,8 +70,8 @@ pub(crate) fn inline_edges<'b, M: Memory>(
     bucket: &'b Bucket,
     store: &Store<M>,
     width: usize,
-) -> Option<(&'b [u8], &'b [u8], usize)> {
-    let Tier::Inline { count, data } = &bucket.head.tier else {
+) -> Option<(Targets<'b>, &'b [u8], usize)> {
+    let Tier::Inline { count, ids, data } = &bucket.head.tier else {
         #[cfg(verus_keep_ghost)]
         proof! {
             bucket.head_of().lemma_tier_inline();
@@ -77,29 +84,32 @@ pub(crate) fn inline_edges<'b, M: Memory>(
         bucket.lemma_model(store, node, model);
         lemma_values_wide(store, node, *bucket, model);
     }
-    let at = bucket.slot().cap_bytes(width);
+    let at = bucket.slot().cap_bytes(*ids, width);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost slot = bucket.place_of().slot_of();
         let ghost w = width as int;
         bucket.head_of().lemma_inline(slot, model);
-        slot.lemma_room(n as int, w);
+        slot.lemma_room(n as int, w, *ids);
+        ids.lemma_off(n as int);
+        let ghost z = ids.size();
         let ghost edges = bucket.edges_of(model);
         assert(n * w <= 20) by (nonlinear_arith)
-            requires n * (4 + w) <= 20, 0 <= w;
+            requires n * (z + w) <= 20, 0 <= w, 2 <= z, 0 <= n;
         assert(n * w == w * n) by (nonlinear_arith);
-        assert(n <= 5) by (nonlinear_arith)
-            requires n * (4 + w) <= 20, 0 <= w;
+        assert(n <= 10) by (nonlinear_arith)
+            requires n * (z + w) <= 20, 0 <= w, 2 <= z, 0 <= n;
     }
-    let words = le::slice(data, 0, n * 4);
+    let words = Targets::within(data, 0, n, *ids);
     let values = le::slice(data, at, n * width);
     #[cfg(verus_keep_ghost)]
     proof! {
+        ids.lemma_part(data@, 0, n as int);
         assert(edges.len() == n);
         assert forall|k: int| 0 <= k < n implies #[trigger] edges[k]
             == (key_of(words@, k), values@.subrange(w * k, w * k + w)) by {
-            lemma_key_of(words@, k);
-            assert(words@.subrange(4 * k, 4 * k + 4) =~= data@.subrange(0, 4 * n).subrange(4 * k, 4 * k + 4));
+            assert(edges[k].0 == ids.all(data@)[k]);
+            assert(words@[k] == ids.all(data@)[k]);
             assert(w * k + w <= n * w && 0 <= w * k) by (nonlinear_arith)
                 requires 0 <= k < n, 0 <= w;
             assert(values@.subrange(w * k, w * k + w)
@@ -170,10 +180,11 @@ pub(super) fn visit_inline<M: Memory, B, S: Until<B>>(
     requires
         sizes.1 <= sizes.2,
         bucket.ok(store, node, model),
-        bucket.place_of().slot_of() == crate::bucket::Slot::Fit(shape.0),
+        bucket.place_of().slot_of().size() == shape.0,
         bucket.head_of().written(crate::bucket::Slot::Fit(shape.0), bytes@),
         bucket.head_of().is_inline(),
-        shape.1 == bucket.head_of().count_spec(),
+        shape.1.0 == bucket.head_of().count_spec(),
+        shape.1.1 == bucket.head_of().ids_spec(),
         sizes.0 == model.size(),
         old(walk).noted().len() == 0,
         old(walk).ok(),
@@ -191,7 +202,7 @@ pub(super) fn visit_inline<M: Memory, B, S: Until<B>>(
 pub(crate) fn visit_head<M: Memory, B, S: Until<B>>(
     store: &Store<M>,
     bytes: &[u8; crate::bucket::FULL],
-    shape: (u8, usize),
+    shape: (u8, (usize, Ids)),
     sizes: (usize, u32, u32),
     walk: &mut Walk<S>,
 ) -> Option<Halt<B>> {
@@ -199,23 +210,24 @@ pub(crate) fn visit_head<M: Memory, B, S: Until<B>>(
     proof! {
         lemma_head_bytes(store, node, bucket, model, bytes@, shape.0);
     }
-    let (width, count) = (sizes.0, shape.1);
-    let at = 3 + crate::bucket::Slot::Fit(shape.0).cap_bytes(width);
-    let words = le::slice(bytes, 3, count * 4);
+    let (width, (count, ids)) = (sizes.0, shape.1);
+    let at = 3 + crate::bucket::Slot::Fit(shape.0).cap_bytes(ids, width);
+    let words = Targets::within(bytes, 3, count, ids);
     let values = le::slice(bytes, at, count * width);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
-        let ghost (n, w) = (count as int, width as int);
+        let ghost (n, w, z) = (count as int, width as int, ids.size());
         let ghost edges = bucket.edges_in(store, model);
         broadcast use vstd::seq_lib::group_to_multiset_ensures;
         assert(n * w <= 20) by (nonlinear_arith)
-            requires n * (4 + w) <= 20, 0 <= w;
-        assert(words@.len() == 4 * n);
+            requires n * (z + w) <= 20, 0 <= w, 2 <= z, 0 <= n;
+        assert(words@.len() == n);
         assert(values@.len() == n * w);
         assert forall|k: int| 0 <= k < n implies #[trigger] edges[k]
             == (key_of(words@, k), values@.subrange(w * k, w * k + w)) by {
-            lemma_key_of(words@, k);
-            assert(words@.subrange(4 * k, 4 * k + 4) =~= window(bytes@, 3 + 4 * k, 4));
+            ids.lemma_off(k);
+            assert(words.spelled().subrange(ids.off(k), ids.off(k) + z) =~= window(bytes@, 3 + ids.off(k), z));
+            assert(words@[k] == ids.word(window(bytes@, 3 + ids.off(k), z)));
             assert(w * k + w <= n * w && 0 <= w * k) by (nonlinear_arith)
                 requires 0 <= k < n, 0 <= w;
             assert(values@.subrange(w * k, w * k + w) =~= bytes@.subrange(at + w * k, at + w * k + w));
@@ -230,4 +242,96 @@ pub(crate) fn visit_head<M: Memory, B, S: Until<B>>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(edges), Ghost((0, u32::MAX as int)));
     emit(words, values, sizes, walk)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bucket {
+    /// Calls `f` with each node at the other end of the bucket's edges, if it holds them in its
+    /// head, returning whether it did: those need no buffer. The proofs note each in `log`.
+    #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+        requires
+            self.head_of().fits(self.place_of().slot_of()),
+            forall|t: NodeId| call_requires(*old(f), (t,)),
+        ensures
+            r == self.head_of().is_inline(),
+            r ==> final(log)@ == old(log)@ + targets(self.edges_of(width)),
+            !r ==> final(log)@ == old(log)@,
+            forall|t: NodeId| call_requires(*final(f), (t,)),
+    ))]
+    pub(crate) fn visit_inline(&self, f: &mut impl FnMut(NodeId)) -> bool {
+        let Tier::Inline { count, ids, data } = self.head.tier else {
+            return false;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost slot = self.place_of().slot_of();
+            let ghost edges = self.edges_of(width);
+            let ghost log0 = log@;
+            crate::bucket::lemma_fitted(self.head, slot);
+            self.head.lemma_inline(slot, width);
+            assert(edges.len() == count);
+            ids.lemma_part(data@, 0, count as int);
+            assert(forall|i: int| 0 <= i < count ==> #[trigger] edges[i].0 == ids.all(data@)[i]);
+        }
+        let mut k = 0;
+        // Bound: constant: an inline bucket's count, a u8.
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= count,
+            count <= ids.all(data@).len(),
+            edges == self.edges_of(width),
+            edges.len() == count,
+            forall|i: int| 0 <= i < count ==> #[trigger] edges[i].0 == ids.all(data@)[i],
+            log@ == log0 + targets(edges.take(k as int)),
+            forall|t: NodeId| call_requires(*f, (t,)),
+        decreases count - k,
+        ))]
+        while k < usize::from(count) {
+            let t = ids.key(&data, k);
+            f(NodeId::new(t));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                *log = Ghost(log@.push(t));
+                assert(targets(edges.take(k + 1)) =~= targets(edges.take(k as int)).push(t));
+            }
+            k += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(edges.take(count as int) =~= edges);
+        }
+        true
+    }
+
+    /// Appends the nodes at the other end of the bucket's edges to `out`, if it holds them in its
+    /// head, returning whether it did: those need no buffer.
+    #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>
+        requires
+            self.head_of().fits(self.place_of().slot_of()),
+        ensures
+            r == self.head_of().is_inline(),
+            r ==> final(out)@ == old(out)@ + targets(self.edges_of(width)),
+            !r ==> final(out)@ == old(out)@,
+    ))]
+    pub(crate) fn append_inline(&self, out: &mut Neighbors) -> bool {
+        let Tier::Inline { count, ids, data } = self.head.tier else {
+            return false;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place_of().slot_of();
+            crate::bucket::lemma_fitted(self.head, slot);
+            self.head.lemma_inline(slot, width);
+        }
+        let words = Targets::within(&data, 0, usize::from(count), ids);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(words@ =~= targets(self.edges_of(width)));
+            assert(words.whole());
+        }
+        out.append(words);
+        true
+    }
 }

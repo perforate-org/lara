@@ -19,6 +19,7 @@ use crate::record::{
     lemma_same_front, lemma_tidy, lemma_widened, len_of, list_base, list_ext, list_ok, made,
     made_as, packed_ok, places, prefix_of, room_of, same_front, tidy, width_for,
 };
+use crate::store::ids::Ids;
 use crate::store::le::u64_of;
 #[cfg(verus_keep_ghost)]
 use crate::store::memory::Memory;

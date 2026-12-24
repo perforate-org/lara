@@ -8,13 +8,13 @@ use super::super::model::blanked::lemma_laid_blank;
 use super::super::model::*;
 #[cfg(verus_keep_ghost)]
 use super::batch::lemma_grown;
-use super::run::saturated;
+use super::run::coming;
 use super::{Graph, Half, Source, run_end};
 #[cfg(verus_keep_ghost)]
 use super::{
-    Seen, alike, gain, in_order, lemma_keys_rise, lemma_run, lemma_run_at_rises, lemma_run_gain,
-    lemma_runs_flat, lemma_runs_rise, lemma_span_pos, lemma_total_append, node_keys, run_at,
-    runs_before, seen_all, sorts_before, span, starts, total,
+    Seen, alike, asked, gain, in_order, lemma_keys_rise, lemma_run, lemma_run_at_rises,
+    lemma_run_gain, lemma_runs_flat, lemma_runs_rise, lemma_span_pos, lemma_total_append,
+    node_keys, run_at, runs_before, seen_all, sorts_before, span, starts, total,
 };
 #[cfg(verus_keep_ghost)]
 use crate::bucket::lemma_fill_cost;
@@ -28,6 +28,7 @@ use crate::error::Error;
 use crate::record::{MOST, Record};
 #[cfg(verus_keep_ghost)]
 use crate::record::{laid_blank, places, rank_of, room_of, same_front, width_for};
+use crate::store::ids::Ids;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -35,8 +36,9 @@ use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// The key of a run of a node's halves, with how many halves the run holds, at most 255.
-type Run = (Key, u8);
+/// The key of a run of a node's halves, with how many halves the run holds, at most 255, and how
+/// wide their other ends are.
+type Run = (Key, (u8, Ids));
 
 /// Where a bucket lies in its node's list, from the list's start, and its size.
 type Spot = (usize, u8);
@@ -54,9 +56,9 @@ type Room<'a> = (
     &'a mut Vec<u8>,
 );
 
-/// The keys of the runs of `sorted` from `run.0` of the node kept there, each with how many
-/// halves its run holds, into `keys`, the first run ending at `run.1`; returns where the
-/// node's runs end.
+/// The keys of the runs of `sorted` from `run.0` of the node kept there, each with what its run
+/// asks of its bucket, into `keys`, the first run ending at `run.1`; returns where the node's
+/// runs end.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
@@ -81,7 +83,7 @@ pub(super) fn keys_of(sorted: &[Half], run: (usize, usize), keys: &mut Vec<Run>)
     }
     let node = sorted[at].node;
     keys.clear();
-    keys.push((sorted[at].key, saturated(first - at)));
+    keys.push((sorted[at].key, coming(sorted, (at, first))));
     let mut p = first;
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -103,7 +105,7 @@ pub(super) fn keys_of(sorted: &[Half], run: (usize, usize), keys: &mut Vec<Run>)
                 &&& starts(s, a)
                 &&& s[a].0 == s[at as int].0
                 &&& keys@[j].0 == s[a].1
-                &&& keys@[j].1 as int == if span(s, a) <= u8::MAX { span(s, a) } else { u8::MAX as int }
+                &&& (keys@[j].1.0 as int, keys@[j].1.1) == asked(s, a, a + span(s, a))
             },
         decreases sorted@.len() - p,
     ))]
@@ -115,7 +117,7 @@ pub(super) fn keys_of(sorted: &[Half], run: (usize, usize), keys: &mut Vec<Run>)
             assert(s[p as int] == sorted@[p as int].seen());
             lemma_run(s, p as int, end as int);
         }
-        keys.push((sorted[p].key, saturated(end - p)));
+        keys.push((sorted[p].key, coming(sorted, (p, end))));
         p = end;
     }
     #[cfg(verus_keep_ghost)]
@@ -223,7 +225,7 @@ verus! {
 impl<M: Memory> Graph<M> {
     /// Node `n`'s buckets from the `j`-th on are the empty ones laid for `keys`, in the list
     /// at `at.0` where `at.1` says.
-    spec fn pending(&self, n: int, keys: Seq<(Key, u8)>, at: (u64, Seq<(usize, u8)>), j: int) -> bool {
+    spec fn pending(&self, n: int, keys: Seq<(Key, (u8, Ids))>, at: (u64, Seq<(usize, u8)>), j: int) -> bool {
         let (base, spots) = at;
         &&& 0 <= n < self.heads@.len()
         &&& self.heads@[n].len() == keys.len()
@@ -233,7 +235,7 @@ impl<M: Memory> Graph<M> {
             &&& #[trigger] places(&self.store, n)[i] == Place::Packed { at: (base + spots[i].0) as u64, size: spots[i].1, index: i as u8 }
             &&& self.heads@[n][i].spec_key() == keys[i].0
             &&& self.heads@[n][i].blank()
-            &&& (11 <= spots[i].1 || self.heads@[n][i].takes_more(width_for(&self.labels, self.heads@[n][i]), keys[i].1 as int, spots[i].1 as int))
+            &&& (11 <= spots[i].1 || self.heads@[n][i].takes_more(width_for(&self.labels, self.heads@[n][i]), (keys[i].1.0 as int, keys[i].1.1), spots[i].1 as int))
         }
     }
 

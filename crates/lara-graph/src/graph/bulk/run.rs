@@ -3,13 +3,14 @@
 
 #[cfg(verus_keep_ghost)]
 use super::super::model::*;
+#[cfg(verus_keep_ghost)]
+use super::super::nodes::fresh::lemma_put_keys;
 use super::{Graph, Half, Source};
 #[cfg(verus_keep_ghost)]
-use super::{Seen, alike, gain, lemma_run_gain, seen_all, span, starts, total};
-#[cfg(not(verus_keep_ghost))]
+use super::{Seen, alike, asked, gain, lemma_run_gain, seen_all, span, starts, total};
 use crate::bucket::Bucket;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::{Bucket, Head, Slot, fill_cost, fill_fits, lemma_fill_cost, pairs};
+use crate::bucket::{Head, Slot, fill_cost, fill_fits, lemma_fill_cost, pairs};
 #[cfg(verus_keep_ghost)]
 use crate::edge::{Direction, Key, MAX_WIDTH};
 #[cfg(verus_keep_ghost)]
@@ -17,9 +18,8 @@ use crate::labels::Labels;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{made_as, places, room_of, same_front};
+use crate::store::ids::{Ids, Targets};
 use crate::store::le;
-#[cfg(verus_keep_ghost)]
-use crate::store::le::{lemma_u32, u32_of};
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -29,7 +29,7 @@ use vstd::prelude::*;
 
 /// Edges at most that a node's first bucket holds in the record, whatever their width.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const IN_HEAD: usize = 5;
+const IN_HEAD: usize = 10;
 
 /// Bytes of edges a node's first bucket holds in the record.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -108,7 +108,7 @@ impl<M: Memory> Graph<M> {
         &&& bucket == bucket_at(&self.store, self.heads@, at.0, at.1)
         &&& bucket.head_of().blank()
         &&& bucket.head_of().spec_key() == key
-        &&& bucket.spacious(w, if end - from <= u8::MAX { end - from } else { u8::MAX as int })
+        &&& bucket.spacious(w, asked(seen_all(s), from, end))
         &&& 0 <= from < end <= s.len()
         &&& forall|q: int| from <= q < end ==> (#[trigger] s[q]).node == at.0 && s[q].key == key && s[q].value@.len() == w.size()
         &&& forall|a: int, b: int| from <= a <= b < end ==> (#[trigger] s[a]).other <= (#[trigger] s[b]).other
@@ -135,41 +135,6 @@ impl<M: Memory> Graph<M> {
             == half(&before.store, &before.labels, before.heads@, d)
                 .add(if d == key.direction_of() { edges_from(at.0, key, run) } else { Multiset::empty() })
         &&& forall|m: int, k: Key| #[trigger] has_key(self.heads@, m, k) ==> has_key(before.heads@, m, k)
-    }
-}
-
-/// Node `n`'s heads now `later`, with one of `key`, used, at `p` and the rest those it had,
-/// are labeled and have only the keys they had and `key`.
-proof fn lemma_put_keys(labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, p: int, key: Key)
-    requires
-        labeled(labels, heads),
-        labels.used(key.label_of()),
-        0 <= n < heads.len(),
-        0 <= p < later.len(),
-        later[p].spec_key() == key,
-        forall|i: int| 0 <= i < later.len() && i != p
-            ==> is_at(heads, n, #[trigger] back_from(i, p)) && later[i].spec_key() == heads[n][back_from(i, p)].spec_key(),
-    ensures
-        labeled(labels, heads.update(n, later)),
-        forall|m: int, k: Key| has_key(heads.update(n, later), m, k) && !(m == n && k == key)
-            ==> #[trigger] has_key(heads, m, k),
-{
-    let hs = heads.update(n, later);
-    assert forall|m: int, i: int| is_at(hs, m, i) implies #[trigger] labels.used(hs[m][i].spec_key().label_of()) by {
-        if m != n {
-            assert(is_at(heads, m, i));
-        } else if i != p {
-            assert(is_at(heads, m, back_from(i, p)));
-        }
-    }
-    assert forall|m: int, k: Key| has_key(hs, m, k) && !(m == n && k == key) implies #[trigger] has_key(heads, m, k) by {
-        let j = choose|j: int| is_at(hs, m, j) && #[trigger] hs[m][j].spec_key() == k;
-        if m != n {
-            assert(is_at(heads, m, j) && heads[m][j].spec_key() == k);
-        } else {
-            assert(j != p);
-            assert(is_at(heads, n, back_from(j, p)) && heads[n][back_from(j, p)].spec_key() == k);
-        }
     }
 }
 
@@ -270,7 +235,13 @@ impl<M: Memory> Graph<M> {
             let ghost run = run_of(sorted@, at as int, end as int);
             assert(self.takes(record, sorted@, (at as int, end as int)));
         }
-        let bare = if count <= IN_HEAD && count * (4 + width) <= HEAD_ROOM {
+        let ids = Ids::holding(sorted[end - 1].other);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(count <= IN_HEAD ==> count * (ids.size() + width) <= 360) by (nonlinear_arith)
+                requires count >= 0, 0 <= ids.size() + width <= 36, IN_HEAD == 10;
+        }
+        let bare = if count <= IN_HEAD && count * (ids.len() + width) <= HEAD_ROOM {
             record.bare(key)
         } else {
             None
@@ -306,7 +277,8 @@ impl<M: Memory> Graph<M> {
         requires
             origin.holds(sorted@),
             old(self).takes(*bare.0, sorted@, (run.0 as int, run.1 as int)),
-            (run.1 - run.0) * (4 + old(self).labels.width_of(sorted@[run.0 as int].key.label_of()).size()) <= HEAD_ROOM,
+            (run.1 - run.0) * (Ids::holding_spec(sorted@[run.1 - 1].other).size()
+                + old(self).labels.width_of(sorted@[run.0 as int].key.label_of()).size()) <= HEAD_ROOM,
             bare.0.is_bare(),
             bare.1.place_of() == bare.0.place_spec(1, Slot::Full),
             bare.1.place_of().slot_of() == Slot::Full,
@@ -337,7 +309,9 @@ impl<M: Memory> Graph<M> {
             let ghost was = bucket;
             let ghost sa = self.store;
             let ghost h0 = self.heads@;
+            let ghost ids = Ids::holding_spec(sorted@[end - 1].other);
             bucket.head_of().lemma_blank(Slot::Full, width);
+            bucket.head_of().lemma_blank_takes(width, (end - at, ids), 23);
             assert(bucket.edges_of(width) =~= Seq::<(u32, Seq<u8>)>::empty());
             assert(es.take(0) =~= Seq::<(u32, Seq<u8>)>::empty());
             record.lemma_node(&sa);
@@ -349,13 +323,13 @@ impl<M: Memory> Graph<M> {
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 at <= q <= end <= sorted@.len(),
-                (end - at) * (4 + w) <= HEAD_ROOM,
                 w == width.size(),
                 size == w,
                 w <= MAX_WIDTH,
                 es == run_of(sorted@, at as int, end as int),
                 origin.holds(sorted@),
-                forall|p: int| at <= p < end ==> (#[trigger] sorted@[p]).value@.len() == w,
+                forall|p: int| at <= p < end ==> (#[trigger] sorted@[p]).value@.len() == w && ids.holds(sorted@[p].other),
+                bucket.head_of().takes_more(width, (end - q, ids), 23),
                 bucket.place_of() == was.place_of(),
                 bucket.place_of().slot_of() == Slot::Full,
                 bucket.head_of().spec_key() == key,
@@ -370,8 +344,8 @@ impl<M: Memory> Graph<M> {
         while q < end {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert((q - at + 1) * (4 + w) <= (end - at) * (4 + w)) by (nonlinear_arith)
-                    requires q < end, w >= 0, at <= q;
+                assert(ids.holds(sorted@[q as int].other));
+                bucket.head_of().lemma_takes_fewer(width, (end - q, ids), (1, Ids::holding_spec(sorted@[q as int].other)), 23);
             }
             let Some(value) = origin.value(&sorted[q], size) else {
                 return;
@@ -446,10 +420,8 @@ impl<M: Memory> Graph<M> {
             assert(node_ok(&sa, &self.labels, h0, n));
             lemma_fill_cost(end - at, self.labels.width_of(key.label_of()).size() as int);
         }
-        let of = (key, saturated(end - at));
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(h0[n]));
-        let made = record.make(&mut self.store, &mut self.scratch, &self.labels, of);
+        let of = (key, coming(sorted, (at, end)));
+        let made = self.make_bucket(record, of);
         let Some(bucket) = made else {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -459,14 +431,9 @@ impl<M: Memory> Graph<M> {
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost put = choose|put: (Seq<Head>, int)| #[trigger] made_as(&self.store, &sa, &self.labels, n, h0[n], bucket, put);
-            lemma_made(&self.store, &sa, &self.labels, h0, n, bucket, put);
-            self.heads@ = h0.update(n, put.0);
-            lemma_put_keys(&self.labels, h0, n, put.0, put.1, key);
-            lemma_key_at(&self.store, &self.labels, self.heads@, n, put.1);
             let ghost s1 = self.store;
             let ghost h1 = self.heads@;
-            let ghost i = put.1;
+            let ghost i = key_at(h1, n, key);
             self.lemma_bucket_of(n, key);
         }
         #[cfg(verus_keep_ghost)]
@@ -479,6 +446,7 @@ impl<M: Memory> Graph<M> {
             assert forall|m: int| 0 <= m < sa.nodes() && m != n implies #[trigger] self.store.record_bytes(m)
                 == sa.record_bytes(m) by {
                 assert(node_ok(&sa, &self.labels, h0, m));
+                assert(places(&s1, m) == places(&sa, m));
                 assert(s1.record_bytes(m) == sa.record_bytes(m));
                 assert(h1.len() == s1.nodes());
                 assert(places(&self.store, m) == places(&s1, m));
@@ -536,7 +504,6 @@ impl<M: Memory> Graph<M> {
             assert(width_at(&self.labels, h1, n, i) == w);
         }
         let width = self.labels.width(label).len();
-        origin.lay(sorted, (from, end), width, targets, values);
         let Ok(edges) = u32::try_from(end - from) else {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -544,15 +511,17 @@ impl<M: Memory> Graph<M> {
             }
             return;
         };
+        let ids = Ids::holding(sorted[end - 1].other);
+        origin.lay(sorted, (from, end), (width, ids), targets, values);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(pairs(targets@, values@, width as int) == es);
+            assert(pairs(ids.all(targets@), values@, width as int) == es);
             bucket.lemma_ok_slot(&self.store, n, w);
             if bucket.place_of().slot_of().size() < 11 {
                 let size = bucket.place_of().slot_of().size();
-                let more = if end - from <= u8::MAX { end - from } else { u8::MAX as int };
+                let more = asked(seen_all(sorted@), from as int, end as int);
                 bucket.head_of().lemma_takes_fewer(w, more, more, size as int);
-                assert(more == edges as int);
+                assert(more.0 == edges as int);
             }
         }
         #[cfg(verus_keep_ghost)]
@@ -560,7 +529,7 @@ impl<M: Memory> Graph<M> {
         bucket.fill(
             &mut self.store,
             &mut self.scratch,
-            (targets.as_slice(), values.as_slice()),
+            (Targets::new(targets.as_slice(), ids), values.as_slice()),
             edges,
         );
         #[cfg(verus_keep_ghost)]
@@ -585,20 +554,21 @@ impl<M: Memory> Graph<M> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Source<'_> {
     /// Lays the other ends and values of the halves of `sorted` from `run.0` to `run.1` out in
-    /// `targets` and `values`, as a bucket holds a run: the ends as `u32`s, then the values, each
-    /// `width` bytes.
+    /// `targets` and `values`, as a bucket holds a run: the ends, `sizes.1` wide each, then the
+    /// values, each `sizes.0` bytes.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             self.holds(sorted@),
-            width <= 32,
+            sizes.0 <= 32,
             run.0 < run.1 <= sorted@.len(),
-            (run.1 - run.0) * (4 + width) <= usize::MAX,
-            forall|q: int| run.0 <= q < run.1 ==> (#[trigger] sorted@[q]).value@.len() == width,
+            (run.1 - run.0) * (4 + sizes.0) <= usize::MAX,
+            forall|q: int| run.0 <= q < run.1 ==> (#[trigger] sorted@[q]).value@.len() == sizes.0
+                && sizes.1.holds(sorted@[q].other),
         ensures
-            final(targets)@.len() == 4 * (run.1 - run.0),
-            final(values)@.len() == width * (run.1 - run.0),
-            pairs(final(targets)@, final(values)@, width as int)
+            sizes.1.all(final(targets)@).len() == run.1 - run.0,
+            final(values)@.len() == sizes.0 * (run.1 - run.0),
+            pairs(sizes.1.all(final(targets)@), final(values)@, sizes.0 as int)
                 == Seq::new((run.1 - run.0) as nat, |j: int| (sorted@[run.0 + j].other, sorted@[run.0 + j].value@)),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
@@ -606,18 +576,20 @@ impl Source<'_> {
         &self,
         sorted: &[Half],
         run: (usize, usize),
-        width: usize,
+        sizes: (usize, Ids),
         targets: &mut Vec<u8>,
         values: &mut Vec<u8>,
     ) {
+        let (width, ids) = sizes;
         let n = run.1 - run.0;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(4 * n <= usize::MAX && width * n <= usize::MAX) by (nonlinear_arith)
                 requires n * (4 + width) <= usize::MAX;
+            ids.lemma_off(n as int);
         }
         targets.clear();
-        targets.resize(4 * n, 0);
+        targets.resize(ids.span(n), 0);
         values.clear();
         values.resize(width * n, 0);
         let mut k: usize = 0;
@@ -630,12 +602,12 @@ impl Source<'_> {
                 width <= 32,
                 run.1 <= sorted@.len(),
                 n * (4 + width) <= usize::MAX,
-                4 * n <= usize::MAX,
                 width * n <= usize::MAX,
-                forall|q: int| run.0 <= q < run.1 ==> (#[trigger] sorted@[q]).value@.len() == width,
-                targets@.len() == 4 * n,
+                forall|q: int| run.0 <= q < run.1 ==> (#[trigger] sorted@[q]).value@.len() == width
+                    && ids.holds(sorted@[q].other),
+                ids.all(targets@).len() == n,
                 values@.len() == width * n,
-                forall|j: int| 0 <= j < k ==> u32_of(#[trigger] targets@.subrange(4 * j, 4 * j + 4)) == sorted@[run.0 + j].other
+                forall|j: int| 0 <= j < k ==> #[trigger] ids.all(targets@)[j] == sorted@[run.0 + j].other
                     && values@.subrange(width * j, width * j + width) == sorted@[run.0 + j].value@,
             decreases n - k,
         ))]
@@ -645,26 +617,24 @@ impl Source<'_> {
             proof_decl! {
                 let ghost t0 = targets@;
                 let ghost v0 = values@;
-                assert(4 * k + 4 <= 4 * n && width * k + width <= width * n) by (nonlinear_arith)
+                assert(width * k + width <= width * n) by (nonlinear_arith)
                     requires k < n;
             }
-            le::put_u32(targets.as_mut_slice(), 4 * k, h.other);
+            ids.put(targets.as_mut_slice(), k, h.other);
             let Some(value) = self.value(h, width) else {
                 return;
             };
             le::put(values.as_mut_slice(), width * k, value);
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_u32();
-                assert forall|j: int| 0 <= j <= k implies u32_of(#[trigger] targets@.subrange(4 * j, 4 * j + 4)) == sorted@[run.0 + j].other
+                assert forall|j: int| 0 <= j <= k implies #[trigger] ids.all(targets@)[j] == sorted@[run.0 + j].other
                     && values@.subrange(width * j, width * j + width) == sorted@[run.0 + j].value@ by {
                     if j < k {
-                        assert(4 * j + 4 <= 4 * k && width * j + width <= width * k) by (nonlinear_arith)
+                        assert(width * j + width <= width * k) by (nonlinear_arith)
                             requires j < k;
-                        assert(targets@.subrange(4 * j, 4 * j + 4) =~= t0.subrange(4 * j, 4 * j + 4));
+                        assert(ids.all(targets@)[j] == ids.all(t0)[j]);
                         assert(values@.subrange(width * j, width * j + width) =~= v0.subrange(width * j, width * j + width));
                     } else {
-                        assert(targets@.subrange(4 * j, 4 * j + 4) =~= le::u32_bytes(h.other));
                         assert(values@.subrange(width * j, width * j + width) =~= h.value@);
                     }
                 }
@@ -673,7 +643,7 @@ impl Source<'_> {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(pairs(targets@, values@, width as int)
+            assert(pairs(ids.all(targets@), values@, width as int)
                 =~= Seq::new(n as nat, |j: int| (sorted@[run.0 + j].other, sorted@[run.0 + j].value@)));
         }
     }
@@ -689,9 +659,28 @@ impl Source<'_> {
     clippy::manual_unwrap_or,
     reason = "Verus knows no `Result::unwrap_or`, and the proofs trust nothing but the memory"
 )]
-pub(super) fn saturated(n: usize) -> u8 {
+fn saturated(n: usize) -> u8 {
     match u8::try_from(n) {
         Ok(b) => b,
         Err(_) => u8::MAX,
     }
+}
+
+/// How many halves the run of `sorted` from `run.0` to `run.1` holds, a `u8`'s most if more, and
+/// how wide their other ends are, the last being the largest.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        run.0 < run.1 <= sorted@.len(),
+    ensures
+        (r.0 as int, r.1) == asked(seen_all(sorted@), run.0 as int, run.1 as int),
+))]
+#[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+pub(super) fn coming(sorted: &[Half], run: (usize, usize)) -> (u8, Ids) {
+    let (at, end) = run;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(seen_all(sorted@)[end - 1] == sorted@[end - 1].seen());
+    }
+    (saturated(end - at), Ids::holding(sorted[end - 1].other))
 }

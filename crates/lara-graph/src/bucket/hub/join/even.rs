@@ -13,13 +13,14 @@ use crate::bucket::hub::*;
 use crate::bucket::hub::{Entry, Path, leaf_cap, merge_tail, value_at, values_of};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::records_kept;
-use crate::bucket::search::word;
+use crate::bucket::search::nth;
 use crate::bucket::{Scratch, index, shift};
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 #[cfg(verus_keep_ghost)]
 use crate::store::PAGE;
 use crate::store::Store;
+use crate::store::ids::Ids;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -42,7 +43,7 @@ const SPARE_SHARE: u32 = 8;
         path_ok(old(store), top, leaf.0),
         leaf.1 == entry_in(old(store), leaf.0.directory as int, leaf.0.leaf as int),
         leaf.1.tail == 0,
-        leaf.1.sorted >= leaf_cap_of(width as int),
+        leaf.1.sorted >= leaf_cap_of(width as int, leaf.1.ids),
         leaf_for(hub_fences(old(store), top), target, path_pos(old(store), top, leaf.0)),
     ensures
         final(store).wf(),
@@ -58,7 +59,8 @@ const SPARE_SHARE: u32 = 8;
             &&& hub_pages(final(store), top) == hub_pages(old(store), top)
             &&& path_ok(final(store), top, p)
             &&& e == entry_in(final(store), p.directory as int, p.leaf as int)
-            &&& e.sorted + e.tail < leaf_cap_of(width as int)
+            &&& e.ids == leaf.1.ids
+            &&& e.sorted + e.tail < leaf_cap_of(width as int, e.ids)
             &&& leaf_for(hub_fences(final(store), top), target, path_pos(final(store), top, p))
         },
 ))]
@@ -70,7 +72,7 @@ pub(in crate::bucket::hub) fn even_out<M: Memory>(
     width: usize,
 ) -> Option<(Path, Entry)> {
     let (path, entry) = leaf;
-    let cap = leaf_cap(width);
+    let shape = (leaf_cap(entry.ids, width), entry.ids);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost before = *store;
@@ -80,7 +82,7 @@ pub(in crate::bucket::hub) fn even_out<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(top), Ghost(count), Ghost(hub.2));
-    let found = spare(store, path, path.leaf + 1, cap);
+    let found = spare(store, path, path.leaf + 1, shape);
     let (left, pair) = if let Some(right) = found {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(top), Ghost(count));
@@ -108,7 +110,7 @@ pub(in crate::bucket::hub) fn even_out<M: Memory>(
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(top), Ghost(count), Ghost(hub.2));
-        let left = spare(store, path, path.leaf - 1, cap)?;
+        let left = spare(store, path, path.leaf - 1, shape)?;
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(top), Ghost(count));
         let pair = merge_and_even(
@@ -146,7 +148,7 @@ enum Side {
 }
 
 /// The entry of leaf `i` of the directory of `path`, if it is one of its leaves with a
-/// [`SPARE_SHARE`] of its `cap` slots free.
+/// [`SPARE_SHARE`] of its `shape.0` slots free and targets `shape.1` wide.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(w): Ghost<int>
     requires
@@ -157,10 +159,12 @@ enum Side {
         r matches Some(e) ==> {
             &&& i < path.leaves
             &&& e == entry_in(store, path.directory as int, i as int)
-            &&& e.sorted + e.tail + cap / SPARE_SHARE <= cap
+            &&& e.ids == shape.1
+            &&& e.sorted + e.tail + shape.0 / SPARE_SHARE <= shape.0
         },
 ))]
-fn spare<M: Memory>(store: &Store<M>, path: Path, i: u32, cap: u32) -> Option<Entry> {
+fn spare<M: Memory>(store: &Store<M>, path: Path, i: u32, shape: (u32, Ids)) -> Option<Entry> {
+    let (cap, ids) = shape;
     if i >= path.leaves {
         return None;
     }
@@ -173,7 +177,7 @@ fn spare<M: Memory>(store: &Store<M>, path: Path, i: u32, cap: u32) -> Option<En
     proof! {
         lemma_entry_in_fits(store, path.directory as int, i as int);
     }
-    if e.sorted + e.tail + cap / SPARE_SHARE <= cap {
+    if e.ids.same(ids) && e.sorted + e.tail + cap / SPARE_SHARE <= cap {
         Some(e)
     } else {
         None
@@ -184,14 +188,15 @@ fn spare<M: Memory>(store: &Store<M>, path: Path, i: u32, cap: u32) -> Option<En
 verus! {
 
 /// A [`SPARE_SHARE`] of a leaf's slots is at least two, so that evening out moves an edge.
-proof fn lemma_spare_moves(w: int)
+proof fn lemma_spare_moves(w: int, ids: Ids)
     requires
         0 <= w <= MAX_WIDTH,
     ensures
-        leaf_cap_of(w) / SPARE_SHARE as int >= 2,
+        leaf_cap_of(w, ids) / SPARE_SHARE as int >= 2,
 {
-    assert(leaf_cap_of(w) >= 112int) by (nonlinear_arith)
-        requires leaf_cap_of(w) == 4032int / (4 + w), 0 <= w <= 32;
+    let z = ids.size();
+    assert(leaf_cap_of(w, ids) >= 112int) by (nonlinear_arith)
+        requires leaf_cap_of(w, ids) == 4032int / (z + w), 2 <= z <= 4, 0 <= w <= 32;
 }
 
 } // verus!
@@ -204,17 +209,17 @@ proof fn lemma_spare_moves(w: int)
         old(store).wf(),
         old(scratch).ready(),
         pair_at(old(store), (top, count, width as int), at.0, pair),
-        at.1 is Next ==> pair.0.tail == 0 && pair.0.sorted >= leaf_cap_of(width as int)
-            && pair.1.sorted + pair.1.tail + leaf_cap_of(width as int) / SPARE_SHARE as int <= leaf_cap_of(width as int),
-        at.1 is Previous ==> pair.1.tail == 0 && pair.1.sorted >= leaf_cap_of(width as int)
-            && pair.0.sorted + pair.0.tail + leaf_cap_of(width as int) / SPARE_SHARE as int <= leaf_cap_of(width as int),
+        at.1 is Next ==> pair.0.tail == 0 && pair.0.sorted >= leaf_cap_of(width as int, pair.0.ids)
+            && pair.1.sorted + pair.1.tail + leaf_cap_of(width as int, pair.0.ids) / SPARE_SHARE as int <= leaf_cap_of(width as int, pair.0.ids),
+        at.1 is Previous ==> pair.1.tail == 0 && pair.1.sorted >= leaf_cap_of(width as int, pair.0.ids)
+            && pair.0.sorted + pair.0.tail + leaf_cap_of(width as int, pair.0.ids) / SPARE_SHARE as int <= leaf_cap_of(width as int, pair.0.ids),
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
         final(store).spare() == old(store).spare(),
         records_kept(final(store), old(store)),
         final(scratch).ready(),
-        pair_evened(final(store), old(store), (top, count, width as int), at.0, r, leaf_cap_of(width as int)),
+        pair_evened(final(store), old(store), (top, count, width as int), at.0, r, pair.0.ids),
 ))]
 fn merge_and_even<M: Memory>(
     store: &mut Store<M>,
@@ -264,7 +269,7 @@ fn merge_and_even<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_spare_moves(width as int);
+        lemma_spare_moves(width as int, pair.0.ids);
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(top), Ghost(count));
@@ -299,7 +304,7 @@ fn merge_and_even<M: Memory>(
         final(store).spare() == old(store).spare(),
         records_kept(final(store), old(store)),
         final(scratch).ready(),
-        pair_evened(final(store), old(store), (top, count, width as int), at.0, *final(entries), leaf_cap_of(width as int)),
+        pair_evened(final(store), old(store), (top, count, width as int), at.0, *final(entries), old(entries).0.ids),
 ))]
 fn even<M: Memory>(
     store: &mut Store<M>,
@@ -329,14 +334,14 @@ fn even<M: Memory>(
                 scratch,
                 (entries.0.leaf, entries.1.leaf),
                 (n, m, k),
-                width,
+                (width, entries.0.ids),
             );
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost sd = *store;
             }
             entries.1.sorted = m + k;
-            entries.1.fence = word(store, entries.1.leaf);
+            entries.1.fence = nth(store, entries.1.leaf, 0, entries.1.ids);
             entries.1.write(store, path.directory, path.leaf + 1);
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -351,7 +356,7 @@ fn even<M: Memory>(
                 scratch,
                 (entries.0.leaf, entries.1.leaf),
                 (m, k),
-                width,
+                (width, entries.0.ids),
             );
             #[cfg(verus_keep_ghost)]
             proof_decl! {
@@ -362,13 +367,19 @@ fn even<M: Memory>(
             proof_decl! {
                 let ghost sa = *store;
             }
-            move_down(store, scratch, entries.1.leaf, (n, k), width);
+            move_down(
+                store,
+                scratch,
+                entries.1.leaf,
+                (n, k),
+                (width, entries.0.ids),
+            );
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost mb = *store;
             }
             entries.1.sorted = n - k;
-            entries.1.fence = word(store, entries.1.leaf);
+            entries.1.fence = nth(store, entries.1.leaf, 0, entries.1.ids);
             entries.1.write(store, path.directory, path.leaf + 1);
             #[cfg(verus_keep_ghost)]
             proof_decl! {
@@ -385,16 +396,17 @@ fn even<M: Memory>(
 }
 
 /// Moves the `nmk.1` edges of the leaf at `leaves.1` up by `nmk.2` and copies the last `nmk.2`
-/// of the `nmk.0` edges of the leaf at `leaves.0` in front of them, values `width` bytes each.
+/// of the `nmk.0` edges of the leaf at `leaves.0` in front of them, targets `shape.1` wide and values
+/// `shape.0` bytes each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         old(store).wf(),
         old(scratch).ready(),
-        width <= MAX_WIDTH,
-        0 < nmk.2 < leaf_cap_of(width as int),
-        nmk.2 <= nmk.0 <= leaf_cap_of(width as int),
-        nmk.1 + nmk.2 <= leaf_cap_of(width as int),
+        shape.0 <= MAX_WIDTH,
+        0 < nmk.2 < leaf_cap_of(shape.0 as int, shape.1),
+        nmk.2 <= nmk.0 <= leaf_cap_of(shape.0 as int, shape.1),
+        nmk.1 + nmk.2 <= leaf_cap_of(shape.0 as int, shape.1),
         leaves.0 % PAGE == 0,
         leaves.1 % PAGE == 0,
         leaves.0 != leaves.1,
@@ -408,29 +420,30 @@ fn even<M: Memory>(
         final(store).spare() == old(store).spare(),
         records_kept(final(store), old(store)),
         final(scratch).ready(),
-        moved_right(final(store).owned(), old(store).owned(), leaves, (nmk.0 as int, nmk.1 as int, nmk.2 as int), width as int),
+        moved_right(final(store).owned(), old(store).owned(), leaves, (nmk.0 as int, nmk.1 as int, nmk.2 as int), shape.0 as int, shape.1),
 ))]
 fn move_right<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
     leaves: (u64, u64),
     nmk: (u32, u32, u32),
-    width: usize,
+    shape: (usize, Ids),
 ) {
+    let (width, ids) = shape;
     let ((from, to), (n, m, k)) = (leaves, nmk);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost w = width as int;
         let ghost s = store.owned();
-        lemma_right_owns(&*store, leaves, (n as int, m as int, k as int), w);
+        lemma_right_owns(&*store, leaves, (n as int, m as int, k as int), w, ids);
     }
     // The next leaf's targets move up to make room in front, then the leaf's last ones go there.
     shift(
         store,
         scratch.one.as_mut_slice(),
         to,
-        to + u64::from(k) * 4,
-        index(m) * 4,
+        to + ids.offset(k),
+        ids.span(index(m)),
     );
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -439,9 +452,9 @@ fn move_right<M: Memory>(
     shift(
         store,
         scratch.one.as_mut_slice(),
-        from + u64::from(n - k) * 4,
+        from + ids.offset(n - k),
         to,
-        index(k) * 4,
+        ids.span(index(k)),
     );
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -451,8 +464,8 @@ fn move_right<M: Memory>(
     shift(
         store,
         scratch.one.as_mut_slice(),
-        values_of(to, width),
-        value_at(to, k, width),
+        values_of((to, ids), width),
+        value_at((to, ids), k, width),
         index(m) * width,
     );
     #[cfg(verus_keep_ghost)]
@@ -462,13 +475,13 @@ fn move_right<M: Memory>(
     shift(
         store,
         scratch.one.as_mut_slice(),
-        value_at(from, n - k, width),
-        values_of(to, width),
+        value_at((from, ids), n - k, width),
+        values_of((to, ids), width),
         index(k) * width,
     );
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_right_bytes((s, a, b, c, store.owned()), leaves, (n as int, m as int, k as int), w);
+        lemma_right_bytes((s, a, b, c, store.owned()), leaves, (n as int, m as int, k as int), w, ids);
     }
 }
 
@@ -479,9 +492,9 @@ fn move_right<M: Memory>(
     requires
         old(store).wf(),
         old(scratch).ready(),
-        width <= MAX_WIDTH,
-        0 < nk.1 < leaf_cap_of(width as int),
-        nk.1 <= nk.0 <= leaf_cap_of(width as int),
+        shape.0 <= MAX_WIDTH,
+        0 < nk.1 < leaf_cap_of(shape.0 as int, shape.1),
+        nk.1 <= nk.0 <= leaf_cap_of(shape.0 as int, shape.1),
         leaf % PAGE == 0,
         old(store).owns(leaf as int, PAGE as int),
         leaf + PAGE <= u64::MAX,
@@ -491,28 +504,29 @@ fn move_right<M: Memory>(
         final(store).spare() == old(store).spare(),
         records_kept(final(store), old(store)),
         final(scratch).ready(),
-        moved_down(final(store).owned(), old(store).owned(), leaf, (nk.0 as int, nk.1 as int), width as int),
+        moved_down(final(store).owned(), old(store).owned(), leaf, (nk.0 as int, nk.1 as int), shape.0 as int, shape.1),
 ))]
 fn move_down<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
     leaf: u64,
     nk: (u32, u32),
-    width: usize,
+    shape: (usize, Ids),
 ) {
+    let (width, ids) = shape;
     let (n, k) = nk;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost w = width as int;
         let ghost s = store.owned();
-        lemma_down_owns(&*store, leaf, (n as int, k as int), w);
+        lemma_down_owns(&*store, leaf, (n as int, k as int), w, ids);
     }
     shift(
         store,
         scratch.one.as_mut_slice(),
-        leaf + u64::from(k) * 4,
+        leaf + ids.offset(k),
         leaf,
-        index(n - k) * 4,
+        ids.span(index(n - k)),
     );
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -521,12 +535,12 @@ fn move_down<M: Memory>(
     shift(
         store,
         scratch.one.as_mut_slice(),
-        value_at(leaf, k, width),
-        values_of(leaf, width),
+        value_at((leaf, ids), k, width),
+        values_of((leaf, ids), width),
         index(n - k) * width,
     );
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_down_bytes((s, a, store.owned()), leaf, (n as int, k as int), w);
+        lemma_down_bytes((s, a, store.owned()), leaf, (n as int, k as int), w, ids);
     }
 }

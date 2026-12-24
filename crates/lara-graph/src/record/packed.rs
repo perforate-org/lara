@@ -24,6 +24,8 @@ use crate::edge::Key;
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::labels::Labels;
+#[cfg(verus_keep_ghost)]
+use crate::store::ids::Ids;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{u64_of, window};

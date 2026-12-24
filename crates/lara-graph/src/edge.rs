@@ -480,15 +480,6 @@ impl Width {
         }
         usize::from(self.0)
     }
-
-    /// Bytes per edge in a bucket: the target and the value.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r == 4 + self.size(),
-    ))]
-    pub(crate) fn stride(self) -> usize {
-        4 + usize::from(self.0)
-    }
 }
 
 /// A bucket's key: the label and direction it lists.

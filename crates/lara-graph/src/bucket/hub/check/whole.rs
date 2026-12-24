@@ -39,6 +39,8 @@ proof fn lemma_lists<M: Memory>(store: &Store<M>, d: int)
 
 /// The shape of a right hub: its pages are its top then [`below`], those apart; its leaves are
 /// its directories', ranged, holding `count` edges; and its roots and directories are fine.
+#[verifier::spinoff_prover]
+#[verifier::rlimit(40)]
 pub(super) proof fn lemma_hub_shape<M: Memory>(store: &Store<M>, top: int, count: int, width: int)
     requires
         hub_ok(store, top, count, width),

@@ -11,11 +11,14 @@ use super::{Entry, header, merge_tail, values_of};
 use crate::bucket::model::{bucket_ok, stored, took_run};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::run::lemma_pairs_read;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::search::nth_of;
 use crate::bucket::seat::{extent_class, is_extent};
 use crate::bucket::{Bucket, Scratch, Tier};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, pairs, records_kept, sorted};
 use crate::edge::Width;
+use crate::store::ids::Ids;
 use crate::store::memory::Memory;
 use crate::store::{Class, PAGE, Store};
 
@@ -116,6 +119,7 @@ impl Bucket {
                 leaf: 0,
                 sorted: 0,
                 tail: 0,
+                ids: Ids::Long,
             };
         };
         let w = width.len();
@@ -146,19 +150,19 @@ impl Bucket {
     }
 }
 
-/// Reads the edges of the leaf of `e`, sorted whole, into `targets` and `values`, `width`
-/// bytes each.
+/// Reads the edges of the leaf of `e`, sorted whole, into `targets`, `e.ids` wide, and `values`,
+/// `width` bytes each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         store.wf(),
         leaf_ok(store, e, width as int),
         e.tail == 0,
-        old(targets)@.len() == 4 * e.sorted,
+        old(targets)@.len() == e.ids.off(e.sorted as int),
         old(values)@.len() == width * e.sorted,
     ensures
-        pairs(final(targets)@, final(values)@, width as int) == leaf_edges(store, e, width as int),
-        sorted(pairs(final(targets)@, final(values)@, width as int)),
+        pairs(e.ids.all(final(targets)@), final(values)@, width as int) == leaf_edges(store, e, width as int),
+        sorted(pairs(e.ids.all(final(targets)@), final(values)@, width as int)),
 ))]
 pub(in crate::bucket) fn read_lone<M: Memory>(
     store: &Store<M>,
@@ -170,25 +174,25 @@ pub(in crate::bucket) fn read_lone<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost (w, n) = (width as int, e.sorted as int);
-        lemma_leaf(w, n);
+        lemma_leaf(w, n, e.ids);
         assert(w * n == n * w && 0 <= w * n) by (nonlinear_arith) requires 0 <= w, 0 <= n;
     }
     store.read(e.leaf, targets);
     if width > 0 {
-        store.read(values_of(e.leaf, width), values);
+        store.read(values_of(e.run(), width), values);
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        let arrays = leaf_arrays(e.leaf, w);
+        let arrays = leaf_arrays(e.leaf, w, e.ids);
         if w == 0 {
             assert(values@ =~= bytes_of(store.owned(), arrays.1 as nat, 0));
         }
-        lemma_pairs_read(store, arrays, n, w);
+        lemma_pairs_read(store, arrays, n, w, e.ids);
         lemma_leaf_word(store, e, w);
-        let ps = pairs(targets@, values@, w);
+        let ps = pairs(e.ids.all(targets@), values@, w);
         assert forall|a: int, b: int| 0 <= a <= b < ps.len() implies #[trigger] ps[a].0 <= #[trigger] ps[b].0 by {
-            assert(ps[a].0 == word_of(store, e.leaf + 4 * a));
-            assert(ps[b].0 == word_of(store, e.leaf + 4 * b));
+            assert(ps[a].0 == nth_of(store, e.leaf as int, a, e.ids));
+            assert(ps[b].0 == nth_of(store, e.leaf as int, b, e.ids));
         }
     }
 }

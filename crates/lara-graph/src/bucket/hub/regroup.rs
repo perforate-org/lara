@@ -8,6 +8,7 @@ use super::{Entry, Path};
 use crate::bucket::fence::{fence_of, fenced, fences_ascend};
 use crate::bucket::search::word_of;
 use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX};
+use crate::store::ids::Ids;
 use crate::store::le::{lemma_u32, u32_bytes};
 #[cfg(verus_keep_ghost)]
 use crate::store::memory::Memory;
@@ -415,7 +416,7 @@ pub(super) open spec fn cut_off<M: Memory>(cut: &Store<M>, before: &Store<M>, hu
 
 /// The entry listing the directory at `page` in a root, with fence `fence`.
 pub(in crate::bucket) open spec fn listing(page: int, fence: u32) -> Entry {
-    Entry { fence, leaf: page as u64, sorted: 0, tail: 0 }
+    Entry { fence, leaf: page as u64, sorted: 0, tail: 0, ids: Ids::Short }
 }
 
 /// A page kept is still the graph's.

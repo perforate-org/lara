@@ -1,6 +1,6 @@
 //! How many edges a node's buckets hold, and what that bounds: draining a node takes away no
-//! more halves of edges than twice what its buckets hold, and they hold no more than a quarter
-//! of the memory's bytes, five for each of its heads besides.
+//! more halves of edges than twice what its buckets hold, and they hold no more than half of the
+//! memory's bytes, ten for each of its heads besides.
 
 use super::counted::{
     lemma_edges_from_counts, lemma_half_count, lemma_row_step, lemma_rows_none, terms,
@@ -32,7 +32,7 @@ pub(in crate::graph) open spec fn taken_by<M: Memory>(store: &Store<M>, heads: S
     }
 }
 
-/// Node `n`'s first `k` buckets hold at most a quarter as many edges as they take bytes, five
+/// Node `n`'s first `k` buckets hold at most half as many edges as they take bytes, ten
 /// for each besides; the bytes are the graph's, each one of a bucket's.
 proof fn lemma_stake_bytes<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, k: int)
     requires
@@ -40,7 +40,7 @@ proof fn lemma_stake_bytes<M: Memory>(store: &Store<M>, labels: &Labels, heads: 
         0 <= n < heads.len(),
         0 <= k <= heads[n].len(),
     ensures
-        4 * stake(store, labels, heads, n, k) <= taken_by(store, heads, n, k).len() + 20 * k,
+        2 * stake(store, labels, heads, n, k) <= taken_by(store, heads, n, k).len() + 20 * k,
         forall|x: nat| #[trigger] taken_by(store, heads, n, k).contains(x) ==> store.owned().contains_key(x)
             && exists|i: int| 0 <= i < k && #[trigger] set_at(store, heads, n, i).contains(x),
     decreases k,
@@ -72,7 +72,7 @@ proof fn lemma_stake_bytes<M: Memory>(store: &Store<M>, labels: &Labels, heads: 
     }
 }
 
-/// Node `n`'s buckets hold at most a quarter as many edges as the memory has bytes, five for
+/// Node `n`'s buckets hold at most half as many edges as the memory has bytes, ten for
 /// each of its heads besides.
 pub(in crate::graph) proof fn lemma_stake_most<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int)
     requires
@@ -80,7 +80,7 @@ pub(in crate::graph) proof fn lemma_stake_most<M: Memory>(store: &Store<M>, labe
         0 <= n < heads.len(),
         forall|a: nat| #[trigger] store.owned().dom().contains(a) ==> a < store.backed(),
     ensures
-        4 * stake(store, labels, heads, n, heads[n].len() as int) <= store.backed() + 20 * heads[n].len(),
+        2 * stake(store, labels, heads, n, heads[n].len() as int) <= store.backed() + 20 * heads[n].len(),
 {
     broadcast use vstd::set_lib::range_set_properties;
     let k = heads[n].len() as int;

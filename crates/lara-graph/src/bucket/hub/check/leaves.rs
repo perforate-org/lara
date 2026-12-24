@@ -6,8 +6,9 @@ use super::super::{Entry, header, leaf_cap};
 use super::take_page;
 #[cfg(verus_keep_ghost)]
 use super::*;
-use crate::bucket::search::ascends;
-use crate::bucket::search::word;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::search::nth_of;
+use crate::bucket::search::{ascends, nth};
 use crate::bucket::{BODY, MAX_TAIL};
 use crate::edge::Width;
 use crate::store::memory::Memory;
@@ -65,18 +66,17 @@ spec fn walked<M: Memory>(store: &Store<M>, leaves: Seq<Entry>, width: int, walk
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 fn leaf_checked<M: Memory>(store: &Store<M>, e: &Entry, width: Width) -> Option<u32> {
-    let cap = leaf_cap(width.len());
+    let cap = leaf_cap(e.ids, width.len());
     if e.tail > MAX_TAIL || e.sorted > cap || e.sorted + e.tail > cap {
         return None;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
         let w = width.size() as int;
-        assert(4 * cap <= BODY) by (nonlinear_arith)
-            requires cap == BODY as int / (4 + w), 0 <= w;
-        assert forall|a: nat| e.leaf <= a < e.leaf + 4 * cap implies #[trigger] store.owned().dom().contains(a) by {}
+        lemma_leaf(w, cap as int, e.ids);
+        assert forall|a: nat| e.leaf <= a < e.leaf + e.ids.off(cap as int) implies #[trigger] store.owned().dom().contains(a) by {}
     }
-    if !ascends(store, e.leaf, e.sorted) {
+    if !ascends(store, e.leaf, e.sorted, e.ids) {
         return None;
     }
     let n = e.sorted + e.tail;
@@ -87,7 +87,7 @@ fn leaf_checked<M: Memory>(store: &Store<M>, e: &Entry, width: Width) -> Option<
             && (forall|x: u32| #[trigger] targets_of(store, *e, w).contains(x) ==> e.fence <= x);
         lemma_leaf_word(store, *e, w);
         if left {
-            assert forall|j: int| 0 <= j < n implies e.fence <= #[trigger] word_of(store, e.leaf + 4 * j) by {
+            assert forall|j: int| 0 <= j < n implies e.fence <= #[trigger] nth_of(store, e.leaf as int, j, e.ids) by {
                 let ts = targets_of(store, *e, w);
                 assert(ts[j] == leaf_edges(store, *e, w)[j].0);
                 assert(ts.contains(ts[j]));
@@ -100,13 +100,13 @@ fn leaf_checked<M: Memory>(store: &Store<M>, e: &Entry, width: Width) -> Option<
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= n,
-            forall|j: int| 0 <= j < i ==> e.fence <= #[trigger] word_of(store, e.leaf + 4 * j) <= hi,
-            hi == 0 || exists|j: int| 0 <= j < i && #[trigger] word_of(store, e.leaf + 4 * j) == hi,
-            left ==> forall|j: int| 0 <= j < n ==> e.fence <= #[trigger] word_of(store, e.leaf + 4 * j),
+            forall|j: int| 0 <= j < i ==> e.fence <= #[trigger] nth_of(store, e.leaf as int, j, e.ids) <= hi,
+            hi == 0 || exists|j: int| 0 <= j < i && #[trigger] nth_of(store, e.leaf as int, j, e.ids) == hi,
+            left ==> forall|j: int| 0 <= j < n ==> e.fence <= #[trigger] nth_of(store, e.leaf as int, j, e.ids),
         decreases n - i,
     ))]
     while i < n {
-        let w = word(store, e.leaf + 4 * u64::from(i));
+        let w = nth(store, e.leaf, i, e.ids);
         if w < e.fence {
             return None;
         }
@@ -124,7 +124,7 @@ fn leaf_checked<M: Memory>(store: &Store<M>, e: &Entry, width: Width) -> Option<
             assert(ts[j] == leaf_edges(store, *e, w)[j].0);
         }
         if hi != 0 {
-            let j = choose|j: int| 0 <= j < i && #[trigger] word_of(store, e.leaf + 4 * j) == hi;
+            let j = choose|j: int| 0 <= j < i && #[trigger] nth_of(store, e.leaf as int, j, e.ids) == hi;
             assert(ts[j] == leaf_edges(store, *e, w)[j].0);
             assert(ts.contains(ts[j]));
         }

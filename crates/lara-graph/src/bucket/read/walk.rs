@@ -159,6 +159,36 @@ impl Cursor {
         }
     }
 
+    /// Entry `l` of the directory a cursor through a hub is in, which the buffer holds, is the
+    /// hub's leaf at that place, a right one.
+    proof fn lemma_listed<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, l: int)
+        requires
+            self.wf(store, node, width, buf),
+            self.bucket.head_of().tier is Hub,
+            0 <= l < self.leaves,
+        ensures
+            0 <= flat_at(tables(store, self.top()), self.at(store)) + l < hub_leaves(store, self.top()).len(),
+            0 <= ENTRY * l,
+            ENTRY * l + ENTRY <= ENTRY * self.leaves <= TARGETS,
+            entry_in(store, self.directory as int, l)
+                == hub_leaves(store, self.top())[flat_at(tables(store, self.top()), self.at(store)) + l],
+            entry_of(window(buf, ENTRY * l, ENTRY as int)) == entry_in(store, self.directory as int, l),
+            leaf_ok(store, entry_in(store, self.directory as int, l), width.size() as int),
+    {
+        self.lemma_hub(store, node, width, buf);
+        let ts = tables(store, self.top());
+        let d = self.directory as int;
+        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.at(store));
+        assert(directory_ok(store, d));
+        assert(ENTRY * l + ENTRY <= ENTRY * self.leaves <= TARGETS);
+        assert(window(buf, ENTRY * l, ENTRY as int)
+            =~= bytes_of(store.owned(), entry_spec(d, l) as nat, ENTRY as nat)) by {
+            assert(window(buf, ENTRY * l, ENTRY as int)
+                =~= buf.subrange(0, ENTRY * self.leaves).subrange(ENTRY * l, ENTRY * l + ENTRY));
+        }
+        assert(hub_leaves(store, self.top())[flat_at(ts, self.at(store)) + l] == entry_in(store, d, l));
+    }
+
     /// The entry a cursor through a hub reads next from the buffer is the hub's leaf at its
     /// position, a right one.
     pub(super) proof fn lemma_entry<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
@@ -172,19 +202,7 @@ impl Cursor {
             entry_of(window(buf, ENTRY * self.leaf, ENTRY as int)) == hub_leaves(store, self.top())[self.pos(store)],
             leaf_ok(store, hub_leaves(store, self.top())[self.pos(store)], width.size() as int),
     {
-        self.lemma_hub(store, node, width, buf);
-        let ts = tables(store, self.top());
-        let d = self.directory as int;
-        let l = self.leaf as int;
-        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.at(store));
-        assert(directory_ok(store, d));
-        assert(ENTRY * l + ENTRY <= ENTRY * self.leaves <= TARGETS);
-        assert(window(buf, ENTRY * l, ENTRY as int)
-            =~= bytes_of(store.owned(), entry_spec(d, l) as nat, ENTRY as nat)) by {
-            assert(window(buf, ENTRY * l, ENTRY as int)
-                =~= buf.subrange(0, ENTRY * self.leaves).subrange(ENTRY * l, ENTRY * l + ENTRY));
-        }
-        assert(hub_leaves(store, self.top())[flat_at(ts, self.at(store)) + l] == entry_in(store, d, l));
+        self.lemma_listed(store, node, width, buf, self.leaf as int);
     }
 
     /// The leaf a cursor through a hub handed out last is the hub's before its position, listed
@@ -204,22 +222,10 @@ impl Cursor {
             leaf_ok(store, hub_leaves(store, self.top())[self.pos(store) - 1], width.size() as int),
             leads_to(store, self.top(), self.directory, (self.leaf - 1) as u32),
     {
+        self.lemma_listed(store, node, width, buf, self.leaf - 1);
         self.lemma_hub(store, node, width, buf);
-        let (top, w) = (self.top(), width.size() as int);
-        let ts = tables(store, top);
-        let d = self.directory as int;
-        let l = self.leaf - 1;
-        lemma_directory(store, top, self.hub_count(), w, self.at(store));
-        lemma_flat(ts, self.at(store), l);
-        assert(directory_ok(store, d));
-        assert(ENTRY * l + ENTRY <= ENTRY * self.leaves);
-        assert(window(buf, ENTRY * l, ENTRY as int)
-            =~= bytes_of(store.owned(), entry_spec(d, l) as nat, ENTRY as nat)) by {
-            assert(window(buf, ENTRY * l, ENTRY as int)
-                =~= buf.subrange(0, ENTRY * self.leaves).subrange(ENTRY * l, ENTRY * l + ENTRY));
-        }
-        assert(hub_leaves(store, top)[flat_at(ts, self.at(store)) + l] == entry_in(store, d, l));
-        lemma_leads_in(store, top as u64, (self.hub_count(), w), (self.upper as int, self.root as int), self.directory, l as u32);
+        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.at(store));
+        lemma_leads_in(store, self.top() as u64, (self.hub_count(), width.size() as int), (self.upper as int, self.root as int), self.directory, (self.leaf - 1) as u32);
     }
 
     /// A cursor through a hub past its directory's last leaf but not the hub's has a next
