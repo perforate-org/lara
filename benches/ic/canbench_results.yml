@@ -212,14 +212,14 @@ benches:
   column_visit_65536:
     total:
       calls: 1
-      instructions: 3714021
+      instructions: 3820005
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   column_visit_range_65536:
     total:
       calls: 1
-      instructions: 326116
+      instructions: 327944
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
