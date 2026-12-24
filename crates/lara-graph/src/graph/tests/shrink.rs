@@ -547,8 +547,7 @@ fn parallel_rounds(
             add(&mut g, node(base + r));
         }
         assert_eq!(remove(&mut g, node(base + r)), FAN);
-        let listed = g.edge_degrees::<Label>(node(base + r));
-        assert!(listed.is_empty());
+        assert_eq!(g.edge_degrees::<Label>(node(base + r)).len(), 0);
         if r == 0 {
             first = g.memory().size();
         }
