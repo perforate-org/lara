@@ -7,9 +7,12 @@
 //! is just before. [`word`] reads the target the store holds at an offset of the graph's.
 
 use super::index;
+#[cfg(verus_keep_ghost)]
+use super::run::run_of;
 use crate::store::Store;
 #[cfg(verus_keep_ghost)]
 use crate::store::bytes_of;
+use crate::store::ids::{self, Ids};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::u32_of;
@@ -25,35 +28,62 @@ pub(super) open spec fn word_of<M: Memory>(store: &Store<M>, at: int) -> u32 {
     u32_of(bytes_of(store.owned(), at as nat, 4))
 }
 
+/// Target `k` of the run at `at`, each `ids` wide.
+pub(super) open spec fn nth_of<M: Memory>(store: &Store<M>, at: int, k: int, ids: Ids) -> u32 {
+    nth_in(store.owned(), at, k, ids)
+}
+
+/// Target `k` of the run `map` holds at `at`, each `ids` wide.
+pub(super) open spec fn nth_in(map: Map<nat, u8>, at: int, k: int, ids: Ids) -> u32 {
+    ids.word(bytes_of(map, (at + ids.off(k)) as nat, ids.size() as nat))
+}
+
 /// The `count` targets at `at` are ascending.
-pub(super) open spec fn run_ascending<M: Memory>(store: &Store<M>, at: int, count: int) -> bool {
+pub(super) open spec fn run_ascending<M: Memory>(store: &Store<M>, at: int, count: int, ids: Ids) -> bool {
     forall|a: int, b: int|
-        0 <= a <= b < count ==> #[trigger] word_of(store, at + 4 * a) <= #[trigger] word_of(
-            store,
-            at + 4 * b,
-        )
+        0 <= a <= b < count ==> #[trigger] nth_of(store, at, a, ids) <= #[trigger] nth_of(store, at, b, ids)
 }
 
-/// Target `k` of bytes read whole.
-spec fn word_at(bytes: Seq<u8>, k: int) -> u32 {
-    u32_of(seq![bytes[4 * k], bytes[4 * k + 1], bytes[4 * k + 2], bytes[4 * k + 3]])
-}
-
-/// Target `k` of bytes read whole from `at` is the one the store holds there.
-proof fn lemma_window<M: Memory>(store: &Store<M>, bytes: Seq<u8>, at: int, len: int, k: int)
+/// The first `n` targets of `bytes`, whose first bytes were read from `map` at `at`, are those
+/// `map` holds there.
+pub(super) proof fn lemma_read_keys(bytes: Seq<u8>, map: Map<nat, u8>, at: int, n: int, ids: Ids)
     requires
         0 <= at,
-        0 <= k,
-        4 * k + 4 <= len <= bytes.len(),
-        bytes.subrange(0, len) == bytes_of(store.owned(), at as nat, len as nat),
+        0 <= n,
+        ids.off(n) <= bytes.len(),
+        bytes.subrange(0, ids.off(n)) == bytes_of(map, at as nat, ids.off(n) as nat),
     ensures
-        word_at(bytes, k) == word_of(store, at + 4 * k),
+        n <= ids.all(bytes).len(),
+        forall|k: int| 0 <= k < n ==> #[trigger] ids.all(bytes)[k] == nth_in(map, at, k, ids),
 {
-    let read = bytes.subrange(0, len);
-    assert(read[4 * k] == bytes[4 * k] && read[4 * k + 1] == bytes[4 * k + 1]);
-    assert(read[4 * k + 2] == bytes[4 * k + 2] && read[4 * k + 3] == bytes[4 * k + 3]);
-    assert(bytes_of(store.owned(), (at + 4 * k) as nat, 4)
-        =~= seq![bytes[4 * k], bytes[4 * k + 1], bytes[4 * k + 2], bytes[4 * k + 3]]);
+    let read = bytes.subrange(0, ids.off(n));
+    assert forall|k: int| 0 <= k < n implies #[trigger] ids.all(bytes)[k] == nth_in(map, at, k, ids) by {
+        let (o, z) = (ids.off(k), ids.size());
+        assert(bytes.subrange(o, o + z) =~= read.subrange(o, o + z));
+        assert(read.subrange(o, o + z) =~= bytes_of(map, (at + o) as nat, z as nat));
+    }
+}
+
+/// The targets from target `low` of a run on are a run, `low` targets further.
+pub(super) proof fn lemma_nth_on(map: Map<nat, u8>, at: int, low: int, k: int, ids: Ids)
+    ensures
+        nth_in(map, at + ids.off(low), k, ids) == nth_in(map, at, low + k, ids),
+{
+    assert(at + ids.off(low) + ids.off(k) == at + ids.off(low + k));
+}
+
+/// The bytes a store holds at `at` spell its run there.
+pub(super) proof fn lemma_run_bytes(map: Map<nat, u8>, at: int, n: int, ids: Ids)
+    requires
+        0 <= at,
+        0 <= n,
+    ensures
+        ids.all(bytes_of(map, at as nat, ids.off(n) as nat)) == Seq::new(n as nat, |k: int| nth_in(map, at, k, ids)),
+{
+    let bytes = bytes_of(map, at as nat, ids.off(n) as nat);
+    assert(bytes.subrange(0, ids.off(n)) =~= bytes);
+    lemma_read_keys(bytes, map, at, n, ids);
+    assert(ids.all(bytes) =~= Seq::new(n as nat, |k: int| nth_in(map, at, k, ids)));
 }
 
 } // verus!
@@ -72,14 +102,14 @@ const WINDOW_BYTES: usize = 64;
     requires
         store.wf(),
         n <= WINDOW,
-        store.owns(at as int, 4 * n),
+        store.owns(at as int, ids.off(n as int)),
     ensures
-        forall|k: int| 0 <= k < n ==> #[trigger] word_at(r@, k) == word_of(store, at + 4 * k),
+        forall|k: int| 0 <= k < n ==> #[trigger] ids.all(r@)[k as int] == nth_of(store, at as int, k as int, ids),
 ))]
 #[inline]
-fn window<M: Memory>(store: &Store<M>, at: u64, n: u32) -> [u8; WINDOW_BYTES] {
+fn window<M: Memory>(store: &Store<M>, at: u64, n: u32, ids: Ids) -> [u8; WINDOW_BYTES] {
     let mut bytes = [0; WINDOW_BYTES];
-    let len = index(n) * 4;
+    let len = ids.span(index(n));
     if let Some(part) = bytes.get_mut(..len) {
         store.read(at, part);
         #[cfg(verus_keep_ghost)]
@@ -89,9 +119,7 @@ fn window<M: Memory>(store: &Store<M>, at: u64, n: u32) -> [u8; WINDOW_BYTES] {
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall|k: int| 0 <= k < n implies #[trigger] word_at(bytes@, k) == word_of(store, at + 4 * k) by {
-            lemma_window(store, bytes@, at as int, len as int, k);
-        }
+        lemma_read_keys(bytes@, store.owned(), at as int, n as int, ids);
     }
     bytes
 }
@@ -102,19 +130,28 @@ fn window<M: Memory>(store: &Store<M>, at: u64, n: u32) -> [u8; WINDOW_BYTES] {
     requires
         k < WINDOW,
     ensures
-        r == word_at(bytes@, k as int),
+        r == ids.all(bytes@)[k as int],
 ))]
 #[expect(
     clippy::indexing_slicing,
     reason = "in bounds, as Verus proves; the compiler drops the checks"
 )]
 #[inline]
-fn window_word(bytes: &[u8; WINDOW_BYTES], k: u32) -> u32 {
+fn window_word(bytes: &[u8; WINDOW_BYTES], k: u32, ids: Ids) -> u32 {
+    if matches!(ids, Ids::Short) {
+        let at = index(k) * 2;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let (a, b) = (bytes@[at as int], bytes@[at + 1]);
+            assert(((a as u16) | (b as u16) << 8) as u32 == (a as u32) | (b as u32) << 8) by (bit_vector);
+        }
+        return u32::from(bytes[at]) | u32::from(bytes[at + 1]) << 8;
+    }
     let at = index(k) * 4;
     let word = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(word@ =~= seq![bytes@[4 * k], bytes@[4 * k + 1], bytes@[4 * k + 2], bytes@[4 * k + 3]]);
+        assert(word@ =~= bytes@.subrange(4 * k, 4 * k + 4));
     }
     le::u32_from(word)
 }
@@ -134,23 +171,50 @@ pub(super) fn word<M: Memory>(store: &Store<M>, at: u64) -> u32 {
     le::u32_from(bytes)
 }
 
+/// Target `k` of the run at `at`, each `ids` wide.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(at as int + ids.off(k as int), ids.size()),
+        at + ids.off(k as int) <= u64::MAX,
+    ensures
+        r == nth_of(store, at as int, k as int, ids),
+        ids.holds(r),
+))]
+#[inline]
+pub(super) fn nth<M: Memory>(store: &Store<M>, at: u64, k: u32, ids: Ids) -> u32 {
+    match ids {
+        Ids::Short => {
+            let mut bytes = [0; 2];
+            store.read(at + u64::from(k) * 2, &mut bytes);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(le::window(bytes@, 0, 2) =~= bytes@);
+            }
+            u32::from(le::u16_at(bytes.as_slice(), 0))
+        }
+        Ids::Long => word(store, at + u64::from(k) * 4),
+    }
+}
+
 /// The first index of the ascending run of `count` targets at `at` whose target is above
 /// `target`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        store.owns(at as int, 4 * count),
-        at + 4 * count <= u64::MAX,
-        run_ascending(store, at as int, count as int),
+        store.owns(run.0 as int, run.1.off(count as int)),
+        run.0 + run.1.off(count as int) <= u64::MAX,
+        run_ascending(store, run.0 as int, count as int, run.1),
     ensures
         r <= count,
-        forall|k: int| 0 <= k < r ==> #[trigger] word_of(store, at + 4 * k) <= target,
-        r < count ==> word_of(store, at + 4 * r) > target,
+        forall|k: int| 0 <= k < r ==> #[trigger] nth_of(store, run.0 as int, k as int, run.1) <= target,
+        r < count ==> nth_of(store, run.0 as int, r as int, run.1) > target,
 ))]
 #[inline]
-pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
-    search_before(store, at, count, target).0
+pub(super) fn search<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) -> u32 {
+    search_before(store, run, count, target).0
 }
 
 /// The first index of the ascending run of `count` targets at `at` whose target is above
@@ -160,50 +224,52 @@ pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        store.owns(at as int, 4 * count),
-        at + 4 * count <= u64::MAX,
-        run_ascending(store, at as int, count as int),
+        store.owns(run.0 as int, run.1.off(count as int)),
+        run.0 + run.1.off(count as int) <= u64::MAX,
+        run_ascending(store, run.0 as int, count as int, run.1),
     ensures
         r.0 <= count,
-        r.0 > 0 ==> r.1 == word_of(store, at + 4 * (r.0 - 1)),
-        forall|k: int| 0 <= k < r.0 ==> #[trigger] word_of(store, at + 4 * k) <= target,
-        r.0 < count ==> word_of(store, at + 4 * r.0) > target,
+        r.0 > 0 ==> r.1 == nth_of(store, run.0 as int, r.0 - 1, run.1),
+        forall|k: int| 0 <= k < r.0 ==> #[trigger] nth_of(store, run.0 as int, k as int, run.1) <= target,
+        r.0 < count ==> nth_of(store, run.0 as int, r.0 as int, run.1) > target,
 ))]
 #[inline]
 pub(super) fn search_before<M: Memory>(
     store: &Store<M>,
-    at: u64,
+    run: (u64, Ids),
     count: u32,
     target: u32,
 ) -> (u32, u32) {
+    let (at, ids) = run;
     let (mut low, mut high) = (0, count);
     let mut before = 0;
     // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
-            store.owns(at as int, 4 * count),
+            store.owns(at as int, ids.off(count as int)),
             low <= high <= count,
-            at + 4 * count <= u64::MAX,
-            run_ascending(store, at as int, count as int),
-            forall|k: int| 0 <= k < low ==> #[trigger] word_of(store, at + 4 * k) <= target,
-            high < count ==> word_of(store, at + 4 * high) > target,
-            low > 0 ==> before == word_of(store, at + 4 * (low - 1)),
+            run == (at, ids),
+            at + ids.off(count as int) <= u64::MAX,
+            run_ascending(store, at as int, count as int, ids),
+            forall|k: int| 0 <= k < low ==> #[trigger] nth_of(store, at as int, k as int, ids) <= target,
+            high < count ==> nth_of(store, at as int, high as int, ids) > target,
+            low > 0 ==> before == nth_of(store, at as int, low - 1, ids),
         decreases high - low,
     ))]
     while high - low > WINDOW {
         let mid = low + (high - low) / 2;
         // Either half's middle is read next: hinted, it is fetched while this one is waited for,
         // whichever half it is.
-        let _left = store.prefetch(at + u64::from(low + (mid - low) / 2) * 4);
-        let _right = store.prefetch(at + u64::from(mid + (high - mid) / 2) * 4);
-        let here = word(store, at + u64::from(mid) * 4);
+        let _left = store.prefetch(at + ids.offset(low + (mid - low) / 2));
+        let _right = store.prefetch(at + ids.offset(mid + (high - mid) / 2));
+        let here = nth(store, at, mid, ids);
         if here <= target {
             before = here;
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert forall|k: int| 0 <= k <= mid implies #[trigger] word_of(store, at + 4 * k) <= target by {
-                    assert(word_of(store, at + 4 * k) <= word_of(store, at + 4 * mid));
+                assert forall|k: int| 0 <= k <= mid implies #[trigger] nth_of(store, at as int, k as int, ids) <= target by {
+                    assert(nth_of(store, at as int, k as int, ids) <= nth_of(store, at as int, mid as int, ids));
                 }
             }
             low = mid + 1;
@@ -212,14 +278,14 @@ pub(super) fn search_before<M: Memory>(
         }
     }
     let n = high - low;
-    let from = at + u64::from(low) * 4;
+    let from = at + ids.offset(low);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall|a: int| from <= a < from + 4 * n implies #[trigger] store.owned().dom().contains(a as nat) by {
-            assert(at <= a < at + 4 * count);
+        assert forall|a: int| from <= a < from + ids.off(n as int) implies #[trigger] store.owned().dom().contains(a as nat) by {
+            assert(at <= a < at + ids.off(count as int));
         }
     }
-    let bytes = window(store, from, n);
+    let bytes = window(store, from, n, ids);
     let mut k = 0;
     // Bound: constant: at most `WINDOW` words.
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -228,19 +294,20 @@ pub(super) fn search_before<M: Memory>(
             n == high - low,
             n <= WINDOW,
             low <= high <= count,
-            from == at + 4 * low,
-            forall|j: int| 0 <= j < n ==> #[trigger] word_at(bytes@, j) == word_of(store, from + 4 * j),
-            forall|j: int| 0 <= j < low + k ==> #[trigger] word_of(store, at + 4 * j) <= target,
-            high < count ==> word_of(store, at + 4 * high) > target,
-            low + k > 0 ==> before == word_of(store, at + 4 * (low + k - 1)),
+            run == (at, ids),
+            from == at + ids.off(low as int),
+            forall|j: int| 0 <= j < n ==> #[trigger] ids.all(bytes@)[j as int] == nth_of(store, from as int, j as int, ids),
+            forall|j: int| 0 <= j < low + k ==> #[trigger] nth_of(store, at as int, j as int, ids) <= target,
+            high < count ==> nth_of(store, at as int, high as int, ids) > target,
+            low + k > 0 ==> before == nth_of(store, at as int, low + k - 1, ids),
         decreases n - k,
     ))]
     while k < n {
-        let here = window_word(&bytes, k);
+        let here = window_word(&bytes, k, ids);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(word_at(bytes@, k as int) == word_of(store, from + 4 * k));
-            assert(from + 4 * k == at + 4 * (low + k));
+            assert(ids.all(bytes@)[k as int] == nth_of(store, from as int, k as int, ids));
+            lemma_nth_on(store.owned(), at as int, low as int, k as int, ids);
         }
         if here > target {
             return (low + k, before);
@@ -258,14 +325,20 @@ pub(super) fn search_before<M: Memory>(
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        store.owns(at as int, 4 * count),
-        at + 4 * count <= u64::MAX,
+        store.owns(run.0 as int, run.1.off(count as int)),
+        run.0 + run.1.off(count as int) <= u64::MAX,
     ensures
         r <= count,
 ))]
-pub(super) fn tail_slot<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
+pub(super) fn tail_slot<M: Memory>(
+    store: &Store<M>,
+    run: (u64, Ids),
+    count: u32,
+    target: u32,
+) -> u32 {
+    let (at, ids) = run;
     // At the end when no target is above, as when edges come in ascending order: one read.
-    if count == 0 || word(store, at + u64::from(count - 1) * 4) <= target {
+    if count == 0 || nth(store, at, count - 1, ids) <= target {
         return count;
     }
     let (mut low, mut high) = (0, count - 1);
@@ -273,14 +346,14 @@ pub(super) fn tail_slot<M: Memory>(store: &Store<M>, at: u64, count: u32, target
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
-            store.owns(at as int, 4 * count),
-            at + 4 * count <= u64::MAX,
+            store.owns(at as int, ids.off(count as int)),
+            at + ids.off(count as int) <= u64::MAX,
             low <= high <= count,
         decreases high - low,
     ))]
     while low < high {
         let mid = low + (high - low) / 2;
-        if word(store, at + u64::from(mid) * 4) <= target {
+        if nth(store, at, mid, ids) <= target {
             low = mid + 1;
         } else {
             high = mid;
@@ -294,43 +367,48 @@ pub(super) fn tail_slot<M: Memory>(store: &Store<M>, at: u64, count: u32, target
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        store.owns(at as int, 4 * count),
-        at + 4 * count <= u64::MAX,
+        store.owns(at as int, ids.off(count as int)),
+        at + ids.off(count as int) <= u64::MAX,
     ensures
-        r == run_ascending(store, at as int, count as int),
+        r == run_ascending(store, at as int, count as int, ids),
 ))]
-pub(in crate::bucket) fn ascends<M: Memory>(store: &Store<M>, at: u64, count: u32) -> bool {
+pub(in crate::bucket) fn ascends<M: Memory>(
+    store: &Store<M>,
+    at: u64,
+    count: u32,
+    ids: Ids,
+) -> bool {
     if count == 0 {
         return true;
     }
-    let mut prev = word(store, at);
+    let mut prev = nth(store, at, 0, ids);
     let mut k: u32 = 1;
     // Bound: constant: an array's count is a u16, and a hub leaf's sorted part a u16 of its entry.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
-            store.owns(at as int, 4 * count),
-            at + 4 * count <= u64::MAX,
+            store.owns(at as int, ids.off(count as int)),
+            at + ids.off(count as int) <= u64::MAX,
             1 <= k <= count,
-            prev == word_of(store, at + 4 * (k - 1)),
-            forall|a: int, b: int| 0 <= a <= b < k ==> #[trigger] word_of(store, at + 4 * a) <= #[trigger] word_of(store, at + 4 * b),
+            prev == nth_of(store, at as int, k - 1, ids),
+            forall|a: int, b: int| 0 <= a <= b < k ==> #[trigger] nth_of(store, at as int, a as int, ids) <= #[trigger] nth_of(store, at as int, b as int, ids),
         decreases count - k,
     ))]
     while k < count {
-        let w = word(store, at + 4 * u64::from(k));
+        let w = nth(store, at, k, ids);
         if w < prev {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let (a, b) = (k - 1, k as int);
-                assert(!(word_of(store, at + 4 * a) <= word_of(store, at + 4 * b)));
+                assert(!(nth_of(store, at as int, a as int, ids) <= nth_of(store, at as int, b as int, ids)));
             }
             return false;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|a: int, b: int| 0 <= a <= b < k + 1 implies #[trigger] word_of(store, at + 4 * a) <= #[trigger] word_of(store, at + 4 * b) by {
+            assert forall|a: int, b: int| 0 <= a <= b < k + 1 implies #[trigger] nth_of(store, at as int, a as int, ids) <= #[trigger] nth_of(store, at as int, b as int, ids) by {
                 if b == k as int && a < k {
-                    assert(word_of(store, at + 4 * a) <= word_of(store, at + 4 * (k - 1)));
+                    assert(nth_of(store, at as int, a as int, ids) <= nth_of(store, at as int, k - 1, ids));
                 }
             }
         }
@@ -338,4 +416,48 @@ pub(in crate::bucket) fn ascends<M: Memory>(store: &Store<M>, at: u64, count: u3
         k += 1;
     }
     true
+}
+
+/// Reads the run of targets at `at`, each `ids.0` wide, into `room`, which is their size at
+/// `ids.1` each: no narrower.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        store.wf(),
+        ids.0 is Short || ids.1 is Long,
+        old(room)@.len() == ids.1.off(ids.1.all(old(room)@).len() as int),
+        store.owns(at as int, ids.0.off(ids.1.all(old(room)@).len() as int)),
+    ensures
+        final(room)@.len() == old(room)@.len(),
+        ids.1.all(final(room)@) == run_of(store, at as int, ids.1.all(old(room)@).len() as int, ids.0),
+))]
+#[inline]
+pub(super) fn read_as<M: Memory>(store: &Store<M>, at: u64, ids: (Ids, Ids), room: &mut [u8]) {
+    let _len = room.len();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost n = ids.1.all(room@).len() as int;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_run_bytes(store.owned(), at as int, n, ids.0);
+    }
+    match ids {
+        (Ids::Short, Ids::Long) => {
+            let half = room.len() / 2;
+            if let Some(narrow) = room.get_mut(half..) {
+                store.read(at, narrow);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(room@.skip(half as int) =~= bytes_of(store.owned(), at as nat, (2 * n) as nat));
+            }
+            ids::widen(room);
+        }
+        _ => store.read(at, room),
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ids.1.all(room@) =~= run_of(store, at as int, n, ids.0));
+    }
 }

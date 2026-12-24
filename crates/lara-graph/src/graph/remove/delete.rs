@@ -797,7 +797,7 @@ impl<M: Memory> Graph<M> {
         }
         match NodeState::of(record.mark()) {
             NodeState::Deleting => Ok((
-                self.store.backed_len() / 2 + u64::from(record.len()) * 10 + 1,
+                self.store.backed_len() + u64::from(record.len()) * 20 + 1,
                 record,
             )),
             NodeState::Live | NodeState::Deleted => Err(Error::NotDeleting),

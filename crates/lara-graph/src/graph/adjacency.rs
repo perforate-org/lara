@@ -31,6 +31,7 @@ use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{_VERUS_VERIFIED_peeked, held, lemma_ranked, places};
 use crate::record::{Need, Peek, Probe, peeked};
+use crate::store::ids::{Ids, Targets};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, u32_of, window};
@@ -56,9 +57,9 @@ pub(crate) use labels::{LabelOf, names, triples};
 #[derive(Clone, Copy)]
 pub(super) enum Look {
     /// The head, an inline one in a short list: its bytes, its entry's size and its edge count.
-    Inline([u8; FULL], u8, usize),
+    Inline([u8; FULL], u8, (usize, Ids)),
     /// The head, an array's, when only the targets are needed: where they begin and how many.
-    Array(u64, u16),
+    Array((u64, Ids), u16),
     /// The bucket, if there is one, read the slow way.
     Found(Option<Bucket>),
 }
@@ -67,7 +68,7 @@ pub(super) enum Look {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 enum Reach {
     /// The head, an inline one in a short list: its bytes, and its entry's size and edge count.
-    Head([u8; FULL], (u8, usize)),
+    Head([u8; FULL], (u8, (usize, Ids))),
     /// The bucket, read the slow way.
     Bucket(Bucket),
     /// The node has no edges of the key.
@@ -100,10 +101,11 @@ impl<M: Memory> Graph<M> {
             },
             Look::Inline(bytes, size, count) => has_key(heads, n, key) && {
                 let b = bucket_at(&self.store, heads, n, key_at(heads, n, key));
-                &&& b.place_of().slot_of() == Slot::Fit(size)
+                &&& b.place_of().slot_of().size() == size
                 &&& b.head_of().written(Slot::Fit(size), bytes@)
                 &&& b.head_of().is_inline()
-                &&& count == b.head_of().count_spec()
+                &&& count.0 == b.head_of().count_spec()
+                &&& count.1 == b.head_of().ids_spec()
             },
             Look::Array(at, count) => has_key(heads, n, key)
                 && bucket_at(&self.store, heads, n, key_at(heads, n, key)).head_of().arrays(at, count),
@@ -132,10 +134,11 @@ impl<M: Memory> Graph<M> {
                 &&& b.ok(&self.store, n, model)
                 &&& edges == b.edges_in(&self.store, model)
                 &&& model == self.labels.width_of(label)
-                &&& b.place_of().slot_of() == Slot::Fit(shape.0)
+                &&& b.place_of().slot_of().size() == shape.0
                 &&& b.head_of().written(Slot::Fit(shape.0), bytes@)
                 &&& b.head_of().is_inline()
-                &&& shape.1 == b.head_of().count_spec()
+                &&& shape.1.0 == b.head_of().count_spec()
+                &&& shape.1.1 == b.head_of().ids_spec()
             },
             Reach::Bucket(found) => {
                 &&& found == b
@@ -156,7 +159,7 @@ impl<M: Memory> Graph<M> {
                 let b = bucket_at(&self.store, heads, n, key_at(heads, n, key));
                 &&& b.place_of() == place
                 &&& place is Packed
-                &&& place.slot_of() == Slot::Fit(size)
+                &&& place.slot_of().size() == size
                 &&& b.head_of().fits(Slot::Fit(size))
                 &&& b.head_of().written(Slot::Fit(size), bytes@)
             },
@@ -268,9 +271,9 @@ impl<M: Memory> Graph<M> {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let j = choose|j: int| 0 <= j < heads[n].len()
-                        && #[trigger] places(&self.store, n)[j].slot_of() == Slot::Fit(size)
+                        && #[trigger] places(&self.store, n)[j].slot_of().size() == size
                         && heads[n][j].spec_key() == key && heads[n][j].fits(Slot::Fit(size)) && heads[n][j].written(Slot::Fit(size), bytes@)
-                        && heads[n][j].is_inline() && count == heads[n][j].count_spec();
+                        && heads[n][j].is_inline() && count.0 == heads[n][j].count_spec() && count.1 == heads[n][j].ids_spec();
                     lemma_key_at(&self.store, &self.labels, heads, n, j);
                     Bucket::lemma_of(places(&self.store, n)[j], heads[n][j]);
                 }
@@ -431,10 +434,10 @@ impl<M: Memory> Graph<M> {
                 not(verus_keep_ghost),
                 expect(unused_variables, reason = "the size is the proof's")
             )]
-            Look::Inline(bytes, size, count) => {
+            Look::Inline(bytes, size, (count, ids)) => {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
-                    self.lemma_inline_look(node, label, direction, (bytes, size, count));
+                    self.lemma_inline_look(node, label, direction, (bytes, size, (count, ids)));
                     let ghost e = self.adjacent(node, label, direction);
                     let ghost log0 = log@;
                 }
@@ -443,16 +446,16 @@ impl<M: Memory> Graph<M> {
                 #[cfg_attr(verus_keep_ghost, verus_spec(
                 invariant
                     k <= count,
-                    count <= 5,
+                    count <= 10,
                     e.len() == count,
-                    forall|i: int| 0 <= i < count ==> #[trigger] e[i].0 == u32_of(window(bytes@, 3 + 4 * i, 4))
-                        && fits(bytes@, 3 + 4 * i, 4),
+                    forall|i: int| 0 <= i < count ==> #[trigger] e[i].0 == ids.word(window(bytes@, 3 + ids.off(i), ids.size()))
+                        && fits(bytes@, 3 + ids.off(i), ids.size()),
                     log@ == log0 + targets(e.take(k as int)),
                     forall|t: NodeId| call_requires(f, (t,)),
                 decreases count - k,
                 ))]
                 while k < count {
-                    let t = le::u32_at(&bytes, 3 + 4 * k);
+                    let t = ids.at(&bytes, 3 + ids.span(k));
                     f(NodeId::new(t));
                     #[cfg(verus_keep_ghost)]
                     proof! {
@@ -580,20 +583,15 @@ impl<M: Memory> Graph<M> {
                 not(verus_keep_ghost),
                 expect(unused_variables, reason = "the size is the proof's")
             )]
-            Look::Inline(bytes, size, count) => {
+            Look::Inline(bytes, size, (count, ids)) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    self.lemma_inline_look(node, label, direction, (bytes, size, count));
+                    self.lemma_inline_look(node, label, direction, (bytes, size, (count, ids)));
                 }
-                let words = le::slice(&bytes, 3, 4 * count);
+                let words = Targets::within(&bytes, 3, count, ids);
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    let e = self.adjacent(node, label, direction);
-                    assert(crate::neighbors::words(words@) =~= targets(e)) by {
-                        assert forall|k: int| 0 <= k < count implies #[trigger] crate::neighbors::words(words@)[k] == targets(e)[k] by {
-                            assert(words@.subrange(4 * k, 4 * k + 4) =~= window(bytes@, 3 + 4 * k, 4));
-                        }
-                    }
+                    assert(words@ == targets(self.adjacent(node, label, direction)));
                 }
                 out.append(words);
                 return;
@@ -742,27 +740,27 @@ impl<M: Memory> Graph<M> {
         let width = self.labels.width(label).len();
         let key = Key::new(label, direction);
         let found = match self.look(node, key, Need::Bucket) {
-            Look::Inline(bytes, size, count) => {
+            Look::Inline(bytes, size, (count, ids)) => {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
-                    self.lemma_inline_look(node, label, direction, (bytes, size, count));
+                    self.lemma_inline_look(node, label, direction, (bytes, size, (count, ids)));
                     let ghost e = self.adjacent(node, label, direction);
                     let ghost log0 = sink@;
                 }
-                let values = 3 + Slot::Fit(size).cap_bytes(width);
+                let values = 3 + Slot::Fit(size).cap_bytes(ids, width);
                 let mut k = 0;
                 // Bound: constant: an inline bucket's count, a u8.
                 #[cfg_attr(verus_keep_ghost, verus_spec(
                 invariant
                     sink.ok(),
                     k <= count,
-                    count <= 5,
+                    count <= 10,
                     width <= 32,
                     values + count * width <= 23,
                     e.len() == count,
                     forall|i: int| 0 <= i < count ==> #[trigger] e[i]
-                        == (u32_of(window(bytes@, 3 + 4 * i, 4)), bytes@.subrange(values + width * i, values + width * i + width))
-                        && fits(bytes@, 3 + 4 * i, 4),
+                        == (ids.word(window(bytes@, 3 + ids.off(i), ids.size())), bytes@.subrange(values + width * i, values + width * i + width))
+                        && fits(bytes@, 3 + ids.off(i), ids.size()),
                     sink@ == log0 + e.take(k as int),
                 decreases count - k,
                 ))]
@@ -774,7 +772,7 @@ impl<M: Memory> Graph<M> {
                     }
                     let value = values + k * width;
                     let v = le::slice(&bytes, value, width);
-                    let t = le::u32_at(&bytes, 3 + 4 * k);
+                    let t = ids.at(&bytes, 3 + ids.span(k));
                     sink.take(NodeId::new(t), v);
                     #[cfg(verus_keep_ghost)]
                     proof! {
@@ -1109,6 +1107,8 @@ impl<M: Memory> Graph<M> {
                     let ghost width = width_at(&self.labels, heads, n, key_at(heads, n, key));
                     b.lemma_ok(&self.store, n, width);
                     b.lemma_count(&self.store, n, width);
+                    crate::bucket::lemma_fitted(b.head_of(), b.place_of().slot_of());
+                    b.head_of().lemma_sized(b.place_of().slot_of(), Slot::Fit(size), bytes@);
                 }
                 return peek_count(&bytes);
             }
@@ -1193,24 +1193,25 @@ impl<M: Memory> Graph<M> {
     /// A quick look that found the head of node `node`'s edges of `label` in `direction`, an
     /// inline one, in `bytes`: the edges are the words after its name and the values after the
     /// room for them.
-    proof fn lemma_inline_look(&self, node: NodeId, label: Label, direction: Direction, head: ([u8; FULL], u8, usize))
+    proof fn lemma_inline_look(&self, node: NodeId, label: Label, direction: Direction, head: ([u8; FULL], u8, (usize, Ids)))
         requires
             self.inv(),
             self.looked(node, Key::of(label, direction), Look::Inline(head.0, head.1, head.2)),
         ensures
             ({
-                let (bytes, size, count) = (head.0@, head.1 as int, head.2 as int);
+                let (bytes, size, count, ids) = (head.0@, head.1 as int, head.2.0 as int, head.2.1);
                 let (e, w) = (self.adjacent(node, label, direction), self.labels.width_of(label).size() as int);
-                let at = 3 + Slot::Fit(head.1).values_at(w);
+                let at = 3 + Slot::Fit(head.1).values_at(w, ids);
                 &&& e.len() == count
                 &&& 0 <= w <= 32
-                &&& count * (4 + w) <= 20
-                &&& 3 + 4 * count <= size <= 23
-                &&& 3 + 4 * count <= at
+                &&& count <= 10
+                &&& 3 + ids.off(count) <= size <= 23
+                &&& 3 + ids.off(count) <= at
                 &&& at + count * w <= size
                 &&& forall|k: int| 0 <= k < count ==> #[trigger] e[k]
-                    == (u32_of(window(bytes, 3 + 4 * k, 4)), bytes.subrange(at + w * k, at + w * k + w))
-                    && fits(bytes, 3 + 4 * k, 4)
+                    == (ids.word(window(bytes, 3 + ids.off(k), ids.size())), bytes.subrange(at + w * k, at + w * k + w))
+                    && fits(bytes, 3 + ids.off(k), ids.size())
+                &&& ids.all(bytes.subrange(3, 3 + ids.off(count))) == targets(e)
                 &&& forall|i: int, j: int| 0 <= i <= j < count ==> #[trigger] e[i].0 <= #[trigger] e[j].0
             }),
     {
@@ -1224,7 +1225,17 @@ impl<M: Memory> Graph<M> {
         read::lemma_head_bytes(&self.store, n, b, width, head.0@, head.1);
         Key::lemma_both(label, direction);
         assert(width == self.labels.width_of(label));
-        assert(self.adjacent(node, label, direction) == b.edges_in(&self.store, width));
+        let e = b.edges_in(&self.store, width);
+        assert(self.adjacent(node, label, direction) == e);
+        let (bytes, (count, ids)) = (head.0@, head.2);
+        let (n, w) = (count as int, width.size() as int);
+        assert(n <= 10) by (nonlinear_arith)
+            requires n * (ids.size() + w) <= 20, ids.size() >= 2, w >= 0;
+        let words = bytes.subrange(3, 3 + ids.off(n));
+        assert forall|k: int| 0 <= k < n implies #[trigger] ids.all(words)[k] == targets(e)[k] by {
+            assert(words.subrange(ids.off(k), ids.off(k) + ids.size()) =~= window(bytes, 3 + ids.off(k), ids.size()));
+        }
+        assert(ids.all(words) =~= targets(e));
     }
 }
 
@@ -1248,21 +1259,15 @@ impl<M: Memory> Graph<M> {
                 not(verus_keep_ghost),
                 expect(unused_variables, reason = "the size is the proof's")
             )]
-            Look::Inline(bytes, size, count) => {
+            Look::Inline(bytes, size, (count, ids)) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    self.lemma_inline_look(node, label, direction, (bytes, size, count));
+                    self.lemma_inline_look(node, label, direction, (bytes, size, (count, ids)));
                 }
-                let r = Adjacent::head(at, bytes, count);
+                let r = Adjacent::head(at, bytes, (count, ids));
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    let e = self.adjacent(node, label, direction);
-                    let words = bytes@.subrange(3, 3 + 4 * count);
-                    assert(crate::neighbors::words(words) =~= targets(e)) by {
-                        assert forall|k: int| 0 <= k < count implies #[trigger] crate::neighbors::words(words)[k] == targets(e)[k] by {
-                            assert(words.subrange(4 * k, 4 * k + 4) =~= window(bytes@, 3 + 4 * k, 4));
-                        }
-                    }
+                    assert(r.left() =~= targets(self.adjacent(node, label, direction)));
                 }
                 r
             }

@@ -6,7 +6,9 @@ file, or Internet Computer stable memory. The core is `no_std` + `alloc`, and th
 buckets and the graph's operations are checked by Verus.
 
 Each node keeps its edges of one label and direction sorted by the node at the other end. A few
-edges fit inside the node's 32-byte record; a hub's edges are split into 4 KiB leaves. Because
+edges fit inside the node's 32-byte record; a hub's edges are split into 4 KiB leaves. A node at
+the other end takes two bytes where all those kept beside it are numbered below 65,536, and four
+elsewhere. Because
 the edges are sorted, a node's edges to a range of nodes are read as one range, and
 `contains_edge` and `common_neighbors` search instead of scanning.
 Every edge is kept at both ends, so a node's in-edges read as fast as its out-edges. Edges are
@@ -124,7 +126,7 @@ and `CowMemory` opens a graph without copying it. What still copies:
   read copies into a buffer the graph reuses, as such memories only read into one;
 - what a read collects or decodes by design: `neighbors_directed`, `edges_directed`, the typed
   values of `iter_edges`, the `Vec` of `neighbors_in_range`, `node_labels`;
-- small bookkeeping: a hub's directory entry, 12 bytes for each leaf of up to 1024 edges, the
+- small bookkeeping: a hub's directory entry, 12 bytes for each leaf of up to 2016 edges, the
   label table read when a graph is opened, and in reads in order of node the targets of a leaf's
   recent edges, which are sorted aside before they are merged in.
 
@@ -244,10 +246,10 @@ the others.
   value; a node-label write keeps every edge; declaring a label or a property keeps every other's
   width and kind; deleting a node keeps every column's width and kind and every other node's
   values);
-- deleting a node stops after at most half as many edge removals as the memory has bytes, plus
-  ten for each of the node's label-direction buckets, and a well-formed graph always finishes
-  within that: a node's buckets hold at most a quarter as many edges as the bytes they take,
-  besides five in each head. So on any memory, also one opened on trust that is not well formed,
+- deleting a node stops after at most as many edge removals as the memory has bytes, plus
+  twenty for each of the node's label-direction buckets, and a well-formed graph always finishes
+  within that: a node's buckets hold at most half as many edges as the bytes they take,
+  besides ten in each head. So on any memory, also one opened on trust that is not well formed,
   `delete_step` removes no more than that whatever its budget, and `remove_node` ends, with
   `Error::Corrupt` once the bound is spent;
 - a read of a hub steps to no more leaves than the memory has pages, and a well-formed hub,
@@ -283,7 +285,8 @@ unseen):
   `LowLevel::edge_degrees`, the `*_in_range_into` methods), are proved. Also outside: the lazy
   iterators of `node_indices` and of `edges_in_range` (which reads a batch at a time from either
   end through the proved reads in order of node), the `fold` of `Graph::iter_neighbors`'s iterator (which hands out
-  each run of bytes the memory lends as a slice and the rest through the proved `next`) and the
+  each run of bytes the memory lends as a slice and the rest through the proved `next`), that of
+  `Neighbors`'s, which walks its targets as slices, and the
   `Drop` that returns its read buffer, and `Graph::iter_edges`'s iterator, which decodes each value
   of the proved read of targets and value bytes beneath it (the `Value` trait's decoding has no
   specification) and walks each lent run as `fold` does, collecting the caller's iterator in `extend_with_edges` (the rest
@@ -320,9 +323,9 @@ unseen):
 ## Persistent layout
 
 A memory that holds a graph starts with a name and a layout version, now 1. Opening a memory of
-another version fails with `OpenError::UnsupportedVersion`, and nothing is migrated. Until a
-release, a change of layout raises the version, and memories of the old layout can no longer be
-opened.
+another version fails with `OpenError::UnsupportedVersion`, and nothing is migrated. Until the
+first release, the layout may change with the version left at 1: build the graph anew when you move
+to a later revision, as a memory of an older layout is not told apart from one of this.
 
 ## Contributing
 

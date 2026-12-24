@@ -286,7 +286,7 @@ impl HeapMemory {
         }
         let start = usize::try_from(offset).ok()?;
         let end = start.checked_add(len)?;
-        self.bytes.as_slice().get(start..end)
+        self.bytes.get(start..end)
     }
 }
 
@@ -373,7 +373,7 @@ impl Memory for HeapMemory {
         let Some(end) = start.checked_add(buf.len()) else {
             return;
         };
-        if let Some(target) = self.bytes.as_mut_slice().get_mut(start..end) {
+        if let Some(target) = self.bytes.get_mut(start..end) {
             target.copy_from_slice(buf);
         }
         #[cfg(verus_keep_ghost)]

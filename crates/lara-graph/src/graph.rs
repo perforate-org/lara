@@ -23,6 +23,7 @@ use crate::record::Record;
 use crate::record::{
     contents, held, lemma_place, lemma_ranked, made_as, places, room_of, same_front, tidy,
 };
+use crate::store::ids::Ids;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::lemma_u64_zero;
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
@@ -1751,7 +1752,7 @@ impl<M: Memory> Graph<M> {
             proof! {
                 self.lemma_bucket_of(n, key);
             }
-            if let Some(size) = b.widening(width) {
+            if let Some(size) = b.widening(width, other.id()) {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
                     let ghost j = key_at(h0, n, key);
@@ -1762,7 +1763,11 @@ impl<M: Memory> Graph<M> {
                 }
                 let mut record = at.1;
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(h0[n]), Ghost(j));
+                proof_with!(
+                    Ghost(h0[n]),
+                    Ghost(j),
+                    Ghost(Ids::holding_spec(other.number()))
+                );
                 let wide = record.widen(&mut self.store, &mut self.scratch, &self.labels, &b, size);
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -1776,23 +1781,15 @@ impl<M: Memory> Graph<M> {
                 b
             }
         } else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|i: int| 0 <= i < h0[n].len() implies #[trigger] h0[n][i].spec_key() != key by { assert(is_at(h0, n, i)); }
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(h0[n]));
-            let made =
-                at.1.make(&mut self.store, &mut self.scratch, &self.labels, (key, 1));
+            let made = self.make_bucket(at.1, (key, (1, Ids::holding(other.id()))));
             let Some(b) = made else {
                 return;
             };
             #[cfg(verus_keep_ghost)]
             proof! {
-                let put = choose|put: (Seq<Head>, int)| #[trigger] made_as(&self.store, &s0, &self.labels, n, h0[n], b, put);
-                lemma_made(&self.store, &s0, &self.labels, h0, n, b, put);
-                self.heads@ = h0.update(n, put.0);
-                lemma_key_at(&self.store, &self.labels, self.heads@, n, put.1);
+                assert(b == bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key)));
+                assert forall|m: int| 0 <= m < h0.len() && m != n implies #[trigger] places(&self.store, m) == places(&s0, m)
+                    && self.store.record_bytes(m) == s0.record_bytes(m) by {}
             }
             b
         };

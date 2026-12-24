@@ -300,7 +300,7 @@ impl<M: Memory> Graph<M> {
     fn hint_look(&self, look: Look) {
         let at = match look {
             Look::Found(Some(bucket)) => bucket.edges_at(),
-            Look::Array(at, _) => Some(at),
+            Look::Array((at, _), _) => Some(at),
             Look::Found(None) | Look::Inline(..) => None,
         };
         if let Some(at) = at {

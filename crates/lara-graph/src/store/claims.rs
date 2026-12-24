@@ -569,10 +569,6 @@ impl Marks {
         clippy::indexing_slicing,
         reason = "Verus proves every word index within the vector's length"
     )]
-    #[expect(
-        clippy::manual_is_multiple_of,
-        reason = "Verus has no specification of `is_multiple_of`"
-    )]
     fn free(&self, first: u64, last: u64) -> bool {
         let mut u = first;
         // Bound: memory: the units lie within the claims, one bit a unit of the memory.
@@ -632,10 +628,6 @@ impl Marks {
         clippy::as_conversions,
         clippy::indexing_slicing,
         reason = "Verus proves every word index within the vector's length"
-    )]
-    #[expect(
-        clippy::manual_is_multiple_of,
-        reason = "Verus has no specification of `is_multiple_of`"
     )]
     fn take(&mut self, first: u64, last: u64) {
         let mut u = first;

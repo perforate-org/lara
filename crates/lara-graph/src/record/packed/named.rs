@@ -9,6 +9,7 @@ use super::{
     peek_bare, peek_short, peek_to, place_of, prefix, probe_short, read_whole, seek, short_nth,
     splice, swap,
 };
+use crate::store::ids::Ids;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -86,9 +87,9 @@ impl Record {
                     let ps = places(store, self.node_of());
                     match r {
                         Probe::Inline(bytes, size, count) => {
-                            let j = choose|j: int| 0 <= j < list.count && #[trigger] list.place_at(store, j).slot_of() == Slot::Fit(size)
+                            let j = choose|j: int| 0 <= j < list.count && #[trigger] list.place_at(store, j).slot_of().size() == size
                                 && heads[j].spec_key() == key && heads[j].fits(Slot::Fit(size)) && heads[j].written(Slot::Fit(size), bytes@)
-                                && heads[j].is_inline() && count == heads[j].count_spec();
+                                && heads[j].is_inline() && count.0 == heads[j].count_spec() && count.1 == heads[j].ids_spec();
                             assert(ps[j] == list.place_at(store, j));
                         },
                         Probe::Done(Some(b)) => {
@@ -445,7 +446,7 @@ impl Record {
         ensures
             final(scratch).ready(),
             r matches Some(b) && b.head_of() == put.0 && made(final(store), old(store), labels, old(self).node_of(), heads, b)
-                && b.spacious(width_for(labels, put.0), put.1 as int),
+                && b.spacious(width_for(labels, put.0), (put.1.0 as int, put.1.1)),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::rlimit(100))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
@@ -455,7 +456,7 @@ impl Record {
         scratch: &mut Scratch,
         labels: &Labels,
         list: List,
-        put: (Head, u8),
+        put: (Head, (u8, Ids)),
     ) -> Option<Bucket> {
         let (fresh, more) = put;
         #[cfg(verus_keep_ghost)]
@@ -661,9 +662,9 @@ impl Record {
     }
 
     /// Gives `bucket`, an inline bucket of the record's packed list whose entry lacks the room for
-    /// an edge more, an entry of `size` bytes: the list is laid anew with the bucket's head
+    /// an edge more, a target of `ids`, an entry of `size` bytes: the list is laid anew with the bucket's head
     /// moved there, holding what it held.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>, Ghost(j): Ghost<int>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>, Ghost(j): Ghost<int>, Ghost(ids): Ghost<Ids>
         requires
             old(store).wf(),
             old(self).read_from(old(store)),
@@ -677,7 +678,7 @@ impl Record {
             width_for(labels, heads[j]).size() <= MAX_WIDTH,
             3 <= size <= 23,
             bucket.head_of().laid(Slot::Fit(size), width_for(labels, heads[j])),
-            size >= 11 || bucket.head_of().takes_more(width_for(labels, heads[j]), 1, size as int),
+            size >= 11 || bucket.head_of().takes_more(width_for(labels, heads[j]), (1, ids), size as int),
             old(scratch).ready(),
         ensures
             final(scratch).ready(),
@@ -689,7 +690,7 @@ impl Record {
                 &&& places(final(store), old(self).node_of())[j] == r.place_of()
             },
             r.head_of().spec_key() == bucket.head_of().spec_key(),
-            r.spacious(width_for(labels, heads[j]), 1),
+            r.spacious(width_for(labels, heads[j]), (1, ids)),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::rlimit(100))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
@@ -768,7 +769,7 @@ impl Record {
             self.lemma_reswapped((store, &s1, &s0), &was, labels, heads, (list, next), (j, head, size));
             assert(next.offset(store, j) == next.offset(&s1, j));
             if size < 11 {
-                bucket.head_of().lemma_takes_same(head, (bucket.place_of().slot_of(), Slot::Fit(size)), w, 1, size as int);
+                bucket.head_of().lemma_takes_same(head, (bucket.place_of().slot_of(), Slot::Fit(size)), w, (1, ids), size as int);
             }
             let later = heads.update(j, head);
             assert(later[j] == head);

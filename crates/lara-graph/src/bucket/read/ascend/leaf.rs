@@ -64,18 +64,18 @@ pub(super) fn emit_leaf<M: Memory, B, S: Until<B>>(
     proof! {
         let w = width as int;
         lemma_leaf_arrays(store, entry, w);
-        lemma_leaf(w, entry.sorted + entry.tail);
+        lemma_leaf(w, entry.sorted + entry.tail, entry.ids);
     }
     let n = index(entry.len());
     let arrays = (
         entry.leaf,
-        crate::bucket::hub::value_at(entry.leaf, 0, width),
+        crate::bucket::hub::value_at(entry.run(), 0, width),
     );
     let sorted = index(entry.sorted);
-    if let Some((words, values)) = lent(store, arrays, n, width) {
+    if let Some((words, values)) = lent(store, arrays, n, width, entry.ids) {
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_lent_pairs(store, arrays, n as int, width as int, words@, values@);
+            lemma_lent_pairs(store, arrays, n as int, width as int, words.spelled(), values@, entry.ids);
             assert forall|a: int, b: int| 0 <= a <= b < sorted implies #[trigger] key_of(words@, a) <= #[trigger] key_of(words@, b) by {
                 assert(part[a].0 == key_of(words@, a));
                 assert(part[b].0 == key_of(words@, b));
@@ -86,21 +86,30 @@ pub(super) fn emit_leaf<M: Memory, B, S: Until<B>>(
         let r = emit_part(words, values, (n, sorted), sizes, walk);
         return r;
     }
-    read_run(store, arrays, n, Values::Read(width), buffer);
+    read_run(store, (arrays, entry.ids), n, Values::Read(width), buffer);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_run_read(store, buffer@, arrays, arrays.1, n as int, width as int, Values::Read(width));
-        assert forall|a: int, b: int| 0 <= a <= b < sorted implies #[trigger] target_at(buffer@, a) <= #[trigger] target_at(buffer@, b) by {
-            assert(target_at(buffer@, a) == part[a].0);
-            assert(target_at(buffer@, b) == part[b].0);
+        lemma_run_read(store, buffer@, arrays, arrays.1, n as int, width as int, Values::Read(width), entry.ids);
+        assert forall|a: int, b: int| 0 <= a <= b < sorted implies #[trigger] target_at(buffer@, a, entry.ids) <= #[trigger] target_at(buffer@, b, entry.ids) by {
+            assert(target_at(buffer@, a, entry.ids) == part[a].0);
+            assert(target_at(buffer@, b, entry.ids) == part[b].0);
         }
-        assert forall|k: int| 0 <= k < n implies bounds.0 <= #[trigger] target_at(buffer@, k) <= bounds.1 by {
-            assert(target_at(buffer@, k) == part[k].0);
+        assert forall|k: int| 0 <= k < n implies bounds.0 <= #[trigger] target_at(buffer@, k, entry.ids) <= bounds.1 by {
+            assert(target_at(buffer@, k, entry.ids) == part[k].0);
         }
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(part), Ghost(bounds));
-    emit_chunk(buffer.as_slice(), Chunk { len: n, sorted }, sizes, walk)
+    emit_chunk(
+        buffer.as_slice(),
+        Chunk {
+            len: n,
+            sorted,
+            ids: entry.ids,
+        },
+        sizes,
+        walk,
+    )
 }
 
 #[cfg(verus_keep_ghost)]

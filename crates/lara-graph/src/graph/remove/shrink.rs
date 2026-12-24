@@ -211,7 +211,7 @@ impl<M: Memory> Graph<M> {
         }
         let mut record = record;
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(h0[n]), Ghost(j));
+        proof_with!(Ghost(h0[n]), Ghost(j), Ghost(bucket.head_of().ids_spec()));
         let _refit = record.widen(
             &mut self.store,
             &mut self.scratch,

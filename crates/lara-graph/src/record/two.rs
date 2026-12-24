@@ -3,7 +3,9 @@
 use super::{ONE, Record, TWO};
 #[cfg(verus_keep_ghost)]
 use super::{bytes_at, places, probe_found, ranked, shape_of};
-use crate::bucket::{Head, Slot};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::_VERUS_VERIFIED_peek_inline;
+use crate::bucket::{FULL, Head, Slot, peek_inline};
 use crate::edge::Key;
 use crate::record::Probe;
 use crate::store::Store;
@@ -156,6 +158,35 @@ impl Record {
                 assert(probe_found(store, node, heads, key, p));
             }
             return Probe::Array(at, count);
+        }
+        // Of a known length for each slot, so that neither copy is a call.
+        let mut head = [0; FULL];
+        let size = match slot {
+            Slot::Full => {
+                le::put(&mut head, 0, le::slice(bytes, 0, FULL));
+                23
+            }
+            Slot::Compact | Slot::Fit(_) => {
+                le::put(&mut head, 0, le::slice(bytes, 0, 11));
+                11
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(head@.subrange(0, slot.size()) =~= bytes@.subrange(0, slot.size()));
+            crate::bucket::lemma_fitted(heads[j], slot);
+            heads[j].lemma_prefix(slot, bytes@, head@);
+            heads[j].lemma_sized(slot, Slot::Fit(size), head@);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads[j]), Ghost(Slot::Fit(size)));
+        let few = peek_inline(&head, size);
+        if let Some(few) = few {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ps[j].slot_of().size() == size);
+            }
+            return Probe::Inline(head, size, few);
         }
         let found = self.any_head(store, slot, from);
         match found {

@@ -16,6 +16,7 @@ use crate::record::{
     STRIDE, entries, hint_of, lemma_offsets, lemma_offsets_same, offset_in, ordered, prefix_of,
     rank_of, width_for,
 };
+use crate::store::ids::Ids;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{u64_of, window};
@@ -498,7 +499,7 @@ impl<const N: usize> Laying<N> {
     ))]
     pub(in crate::record) fn put_full(&mut self, labels: &Labels, head: &Head) -> Option<Head> {
         let width = labels.width(head.key().label());
-        let size = head.fit(width, 0);
+        let size = head.fit(width, (0, Ids::Short));
         let packed = head.moved(Slot::Full, Slot::Fit(size), width);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));

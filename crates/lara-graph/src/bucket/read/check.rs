@@ -9,7 +9,7 @@ use crate::bucket::hub::hub_checked;
 use crate::bucket::model::bucket_set;
 use crate::bucket::search::ascends;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::search::{run_ascending, word_of};
+use crate::bucket::search::{nth_of, run_ascending};
 use crate::bucket::{Bucket, Tier};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Place, in_place, pairs, sits, sorted};
@@ -18,9 +18,6 @@ use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
 #[cfg(verus_keep_ghost)]
 use crate::store::NODE_RECORD;
-use crate::store::le;
-#[cfg(verus_keep_ghost)]
-use crate::store::le::{u32_of, window};
 use crate::store::memory::Memory;
 use crate::store::{Marks, PAGE, SLAB_CLASSES, Store};
 #[cfg(verus_keep_ghost)]
@@ -129,55 +126,48 @@ impl Bucket {
             assert(self.head_of() == self.head && self.place_of() == self.place);
             self.head.lemma_checked(self.place.slot_of(), width);
         }
-        let Tier::Inline { count, data } = self.head.tier else {
+        let Tier::Inline { count, ids, data } = self.head.tier else {
             return true;
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost edges = self.edges_of(width);
-            assert(self.head.tier == Tier::Inline { count, data });
+            assert(self.head.tier == Tier::Inline { count, ids, data });
             assert(edges == self.head.held(self.place.slot_of(), width).edges(width.size() as int));
             assert(edges.len() == count);
+            ids.lemma_off(count as int);
         }
         let count = usize::from(count);
         if count == 0 {
             return true;
         }
-        let mut prev = le::u32_at(&data, 0);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(window(data@, 0, 4) == data@.subrange(0, 4));
-        }
+        let mut prev = ids.key(&data, 0);
         let mut k: usize = 1;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 1 <= k <= count,
-                4 * count <= 20,
-                prev == u32_of(data@.subrange(4 * (k - 1), 4 * (k - 1) + 4)),
-                forall|a: int, b: int| 0 <= a <= b < k ==> #[trigger] u32_of(data@.subrange(4 * a, 4 * a + 4)) <= #[trigger] u32_of(data@.subrange(4 * b, 4 * b + 4)),
+                count <= ids.all(data@).len(),
+                prev == ids.all(data@)[k - 1],
+                forall|a: int, b: int| 0 <= a <= b < k ==> #[trigger] ids.all(data@)[a] <= #[trigger] ids.all(data@)[b],
             decreases count - k,
         ))]
         while k < count {
-            let w = le::u32_at(&data, 4 * k);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(window(data@, 4 * k as int, 4) == data@.subrange(4 * k as int, 4 * k + 4));
-            }
+            let w = ids.key(&data, k);
             if w < prev {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(edges.len() == count);
-                    assert(edges[k - 1].0 == u32_of(data@.subrange(4 * (k - 1), 4 * (k - 1) + 4)));
-                    assert(edges[k as int].0 == u32_of(data@.subrange(4 * k as int, 4 * k + 4)));
+                    assert(edges[k - 1].0 == ids.all(data@)[k - 1]);
+                    assert(edges[k as int].0 == ids.all(data@)[k as int]);
                     assert(!(edges[k - 1].0 <= edges[k as int].0));
                 }
                 return false;
             }
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert forall|a: int, b: int| 0 <= a <= b < k + 1 implies #[trigger] u32_of(data@.subrange(4 * a, 4 * a + 4)) <= #[trigger] u32_of(data@.subrange(4 * b, 4 * b + 4)) by {
+                assert forall|a: int, b: int| 0 <= a <= b < k + 1 implies #[trigger] ids.all(data@)[a] <= #[trigger] ids.all(data@)[b] by {
                     if b == k as int && a < k {
-                        assert(u32_of(data@.subrange(4 * a, 4 * a + 4)) <= u32_of(data@.subrange(4 * (k - 1), 4 * (k - 1) + 4)));
+                        assert(ids.all(data@)[a] <= ids.all(data@)[k - 1]);
                     }
                 }
             }
@@ -187,7 +177,7 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|a: int, b: int| 0 <= a <= b < edges.len() implies #[trigger] edges[a].0 <= #[trigger] edges[b].0 by {
-                assert(u32_of(data@.subrange(4 * a, 4 * a + 4)) <= u32_of(data@.subrange(4 * b, 4 * b + 4)));
+                assert(ids.all(data@)[a] <= ids.all(data@)[b]);
             }
         }
         true
@@ -221,7 +211,13 @@ impl Bucket {
         proof! {
             self.head.lemma_checked(self.place.slot_of(), width);
         }
-        let Tier::Array { count, class, at } = self.head.tier else {
+        let Tier::Array {
+            count,
+            class,
+            at,
+            ids,
+        } = self.head.tier
+        else {
             return false;
         };
         #[cfg(verus_keep_ghost)]
@@ -264,15 +260,17 @@ impl Bucket {
                     requires at % 16 == 0, size % 16 == 0, at as int / 16 <= x / 16 < (at + size) as int / 16, 0 <= x;
             }
         }
-        if u32::from(count) > cap(class, width.len()) {
+        if u32::from(count) > cap(class, width.len(), ids) {
             return false;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
             let (w, c) = (width.size() as int, count as int);
-            assert(4 * c <= size) by (nonlinear_arith)
-                requires c <= cap_of(class.id(), w), cap_of(class.id(), w) == room_of(class.id()) / (4 + w),
-                    room_of(class.id()) <= size, 0 <= w;
+            let z = ids.size();
+            ids.lemma_off(c);
+            assert(z * c <= size) by (nonlinear_arith)
+                requires c <= cap_of(class.id(), w, ids), cap_of(class.id(), w, ids) == room_of(class.id()) / (z + w),
+                    room_of(class.id()) <= size, 0 <= w, 2 <= z, 0 <= c;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -280,12 +278,12 @@ impl Bucket {
                 let w = width.size() as int;
                 let edges = array_edges(store, self.head_of(), w);
                 assert(arrays_of(self.head_of(), w).0 == at);
-                assert forall|a: int, b: int| 0 <= a <= b < count implies #[trigger] word_of(store, at + 4 * a) <= #[trigger] word_of(store, at + 4 * b) by {
-                    assert(edges[a].0 == word_of(store, at + 4 * a) && edges[b].0 == word_of(store, at + 4 * b));
+                assert forall|a: int, b: int| 0 <= a <= b < count implies #[trigger] nth_of(store, at as int, a, ids) <= #[trigger] nth_of(store, at as int, b, ids) by {
+                    assert(edges[a].0 == nth_of(store, at as int, a, ids) && edges[b].0 == nth_of(store, at as int, b, ids));
                 }
             }
         }
-        let r = ascends(store, at, u32::from(count));
+        let r = ascends(store, at, u32::from(count), ids);
         #[cfg(verus_keep_ghost)]
         proof! {
             let head = self.head_of();
@@ -294,7 +292,7 @@ impl Bucket {
             let edges = array_edges(store, head, w);
             if r {
                 assert forall|a: int, b: int| 0 <= a <= b < edges.len() implies #[trigger] edges[a].0 <= #[trigger] edges[b].0 by {
-                    assert(edges[a].0 == word_of(store, at + 4 * a) && edges[b].0 == word_of(store, at + 4 * b));
+                    assert(edges[a].0 == nth_of(store, at as int, a, ids) && edges[b].0 == nth_of(store, at as int, b, ids));
                 }
                 assert forall|x: nat| #[trigger] bucket_set(store, *self).contains(x)
                     implies !old(marks).taken(x as int / 16) && marks.taken(x as int / 16) by {

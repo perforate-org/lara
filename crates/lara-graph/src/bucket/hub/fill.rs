@@ -17,6 +17,8 @@ use super::{Path, leaf_cap};
 use crate::bucket::model::took_run;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::model::{bucket_edges, bucket_ok, bucket_set, grew, lemma_changed_sits};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::run::ascending_seq;
 use crate::bucket::{Bucket, Scratch, Tier};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{changed, kept_but, lemma_changed, lemma_saved_apart, records_kept};
@@ -25,6 +27,7 @@ use crate::bucket::{lemma_pairs_window, pairs, sorted};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
 use crate::store::Store;
+use crate::store::ids::{Ids, Targets};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
@@ -37,9 +40,10 @@ verus! {
 
 broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
 
-/// How many leaves `k` edges with values of `width` bytes fill.
+/// The most leaves `k` edges with values of `width` bytes fill: as many as when every leaf keeps
+/// its targets wide.
 pub(in crate::bucket) open spec fn leaves_for(k: int, width: int) -> int {
-    (k + leaf_cap_of(width) - 1) / leaf_cap_of(width)
+    (k + leaf_cap_of(width, Ids::Long) - 1) / leaf_cap_of(width, Ids::Long)
 }
 
 /// A hub of one leaf has room for `k` more edges, with values of `width` bytes, a leaf at a time.
@@ -48,31 +52,62 @@ pub(in crate::bucket) open spec fn hub_fits(k: int, width: int) -> bool {
     h * h + h + 1 + leaves_for(k, width) <= h * h * DIRECTORY_MAX
 }
 
-/// A run of `k` more edges takes one leaf less after a full leaf, or the last of them.
+/// A run of `k` more edges takes at least one leaf less after a leaf that took all of them, or as
+/// many as fit it wide.
 proof fn lemma_leaf_less(k: int, width: int, taken: int)
     requires
         0 <= width <= MAX_WIDTH,
         1 <= k,
-        taken == if k < leaf_cap_of(width) { k } else { leaf_cap_of(width) },
+        taken <= k,
+        taken == k || taken >= leaf_cap_of(width, Ids::Long),
     ensures
-        leaves_for(k - taken, width) + 1 == leaves_for(k, width),
+        leaves_for(k - taken, width) + 1 <= leaves_for(k, width),
         leaves_for(k, width) >= 1,
 {
-    let cap = leaf_cap_of(width);
-    lemma_leaf(width, 0);
+    let cap = leaf_cap_of(width, Ids::Long);
+    lemma_leaf(width, 0, Ids::Long);
     assert(cap >= 1);
-    if k < cap {
+    if taken == k {
         vstd::arithmetic::div_mod::lemma_basic_div(cap - 1, cap);
-        vstd::arithmetic::div_mod::lemma_basic_div(k - 1, cap);
         vstd::arithmetic::div_mod::lemma_div_plus_one(k - 1, cap);
+        vstd::arithmetic::div_mod::lemma_div_pos_is_pos(k - 1, cap);
         assert(leaves_for(k - taken, width) == 0);
-        assert(leaves_for(k, width) == 1);
+        assert(leaves_for(k, width) == 1 + (k - 1) / cap);
     } else {
         vstd::arithmetic::div_mod::lemma_div_plus_one(k - 1, cap);
-        assert(leaves_for(k - taken, width) == (k - 1) / cap);
+        vstd::arithmetic::div_mod::lemma_div_is_ordered(k - taken + cap - 1, k - 1, cap);
+        assert(leaves_for(k - taken, width) <= (k - 1) / cap);
         assert(leaves_for(k, width) == (cap + (k - 1)) / cap);
         vstd::arithmetic::div_mod::lemma_div_is_ordered(cap, k - 1 + cap, cap);
         vstd::arithmetic::div_mod::lemma_div_basics(cap);
+    }
+}
+
+/// The targets of a sorted run ascend.
+proof fn lemma_targets_ascend(targets: Seq<u32>, values: Seq<u8>, w: int)
+    requires
+        sorted(pairs(targets, values, w)),
+    ensures
+        ascending_seq(targets),
+{
+    let es = pairs(targets, values, w);
+    assert forall|a: int, b: int| 0 <= a <= b < targets.len() implies #[trigger] targets[a] <= #[trigger] targets[b] by {
+        assert(es[a].0 <= es[b].0);
+    }
+}
+
+/// What holds the last of `k` ascending targets from `at` on holds them all.
+proof fn lemma_held_to(targets: Seq<u32>, at: int, k: int, ids: Ids)
+    requires
+        ascending_seq(targets),
+        0 <= at < at + k <= targets.len(),
+        ids.holds(targets[at + k - 1]),
+    ensures
+        ids.holds_all(targets.subrange(at, at + k)),
+{
+    let part = targets.subrange(at, at + k);
+    assert forall|j: int| 0 <= j < part.len() implies ids.holds(#[trigger] part[j]) by {
+        assert(targets[at + j] <= targets[at + k - 1]);
     }
 }
 
@@ -210,7 +245,7 @@ proof fn lemma_hub_placed<M: Memory>(s: (&Store<M>, &Store<M>, &Store<M>), tops:
         level_of(word_of(old(store), hub.0 as int)) == 0,
         hub_leaves(old(store), hub.0 as int).len() == 1,
         1 <= hub.1 <= n,
-        run.0@.len() == 4 * n,
+        run.0@.len() == n,
         run.1@.len() == w * n,
         sorted(pairs(run.0@, run.1@, w)),
         hub_edges(old(store), hub.0 as int, w).to_multiset() == pairs(run.0@, run.1@, w).take(hub.1 as int).to_multiset(),
@@ -231,15 +266,19 @@ proof fn lemma_hub_placed<M: Memory>(s: (&Store<M>, &Store<M>, &Store<M>), tops:
     clippy::as_conversions,
     reason = "Verus has no `usize::from(u32)`; the run is in memory"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of the lines are the proof that the hub holds the edges appended"
+)]
 pub(in crate::bucket) fn append_run<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
     hub: (u64, u32),
-    run: (&[u8], &[u8]),
+    run: (Targets<'_>, &[u8]),
     n: u32,
 ) -> u64 {
     let (top, from) = hub;
-    let (targets, values) = (run.0.len(), run.1.len());
+    let values = run.1.len();
     let width = values / n as usize;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -258,15 +297,13 @@ pub(in crate::bucket) fn append_run<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_lone_path(store, (top0, from as int, w), path);
-        lemma_leaf(w, 0);
-        let lone = hub_leaves(store, top0);
+                let lone = hub_leaves(store, top0);
         assert(lone.map_values(|e: Entry| leaf_edges(store, e, w)) =~= seq![leaf_edges(store, lone[0], w)]);
         lemma_flat_one(leaf_edges(store, lone[0], w));
         assert(es.take(from as int).len() == from);
         assert(hub_edges(store, top0, w).len() == from);
         assert(leaf_edges(store, lone.last(), w).len() == from);
     }
-    let cap = leaf_cap(width);
     let mut top = top;
     let mut at = from;
     // Bound: slice: the run's targets lie in `run.0`.
@@ -278,10 +315,9 @@ pub(in crate::bucket) fn append_run<M: Memory>(
             scratch.ready(),
             0 <= w <= MAX_WIDTH,
             width == w,
-            cap == leaf_cap_of(w),
             from <= at <= n,
-            targets == 4 * n && values == w * n,
-            run.0@.len() == 4 * n && run.1@.len() == w * n,
+            values == w * n,
+            run.0@.len() == n && run.1@.len() == w * n,
             sorted(es),
             es == pairs(run.0@, run.1@, w),
             hub_ok(store, top as int, at as int, w),
@@ -299,8 +335,12 @@ pub(in crate::bucket) fn append_run<M: Memory>(
             l0 == leaves_for(n - from, w),
         decreases n - at,
     ))]
-    while (at as usize) * 4 < targets {
-        let k = if n - at < cap { n - at } else { cap };
+    while at < n {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_targets_ascend(run.0@, run.1@, w);
+        }
+        let (k, ids) = leaf_run(run.0, (at, n), width);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost was = *store;
@@ -314,16 +354,15 @@ pub(in crate::bucket) fn append_run<M: Memory>(
             lemma_pairs_window(run.0@, run.1@, w, n as int, at as int, k as int);
             lemma_chunk_in(n as int, at as int, k as int, w);
             lemma_below(hub_edges(store, t0, w), es, at as int, k as int);
-            assert(at * 4 + k * 4 <= run.0@.len());
             assert(at * width + k * width <= values);
         }
         let chunk = (
-            le::slice(run.0, at as usize * 4, k as usize * 4),
+            run.0.part(at as usize, k as usize),
             le::slice(run.1, at as usize * width, k as usize * width),
         );
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(at as int), Ghost(w));
-        let grown = extend_hub(store, scratch, (top, path), chunk, k);
+        let grown = extend_hub(store, scratch, (top, path), chunk, (k, ids));
         top = grown.0;
         path = grown.1;
         #[cfg(verus_keep_ghost)]
@@ -336,8 +375,62 @@ pub(in crate::bucket) fn append_run<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(es.take(n as int) =~= es);
+        lemma_leaf(w, 0, Ids::Long);
+        vstd::arithmetic::div_mod::lemma_basic_div(leaf_cap_of(w, Ids::Long) - 1, leaf_cap_of(w, Ids::Long));
     }
     top
+}
+
+/// How many of the edges `span.0..span.1` of the sorted `targets` the next leaf takes, and how
+/// wide it keeps them: as many as fit narrow if their targets do, else as many as fit wide.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        width <= MAX_WIDTH,
+        span.0 < span.1,
+        targets@.len() == span.1,
+        ascending_seq(targets@),
+    ensures
+        1 <= r.0 <= span.1 - span.0,
+        r.0 <= leaf_cap_of(width as int, r.1),
+        r.0 == span.1 - span.0 || r.0 >= leaf_cap_of(width as int, Ids::Long),
+        r.1.holds_all(targets@.subrange(span.0 as int, span.0 + r.0)),
+        targets.width_spec() == r.1 || targets.width_spec() is Long,
+))]
+#[expect(
+    clippy::as_conversions,
+    reason = "Verus has no `usize::from(u32)`; the run is in memory"
+)]
+fn leaf_run(targets: Targets<'_>, span: (u32, u32), width: usize) -> (u32, Ids) {
+    let (at, n) = span;
+    let left = n - at;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let w = width as int;
+        lemma_leaf(w, 0, Ids::Short);
+        lemma_leaf(w, 0, Ids::Long);
+        vstd::arithmetic::div_mod::lemma_div_is_ordered_by_denominator(BODY as int, 2 + w, 4 + w);
+        targets.width_spec().lemma_held(targets.spelled());
+    }
+    let cap = leaf_cap(Ids::Short, width);
+    let narrow = if left < cap { left } else { cap };
+    let last = targets.key(at as usize + narrow as usize - 1);
+    if Ids::holding(last).same(Ids::Short) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_held_to(targets@, at as int, narrow as int, Ids::Short);
+        }
+        return (narrow, Ids::Short);
+    }
+    let cap = leaf_cap(Ids::Long, width);
+    let wide = if left < cap { left } else { cap };
+    let last = targets.key(at as usize + wide as usize - 1);
+    let ids = Ids::holding(last);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_held_to(targets@, at as int, wide as int, ids);
+    }
+    (wide, ids)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -352,7 +445,7 @@ impl Bucket {
             old(self).head_of().tier matches Tier::Inline { count, .. } && count == 0,
             11 <= old(self).place_of().slot_of().size(),
             1 <= n,
-            run.0@.len() == 4 * n,
+            run.0@.len() == n,
             run.1@.len() == width.size() * n,
             sorted(pairs(run.0@, run.1@, width.size() as int)),
             hub_fits(n as int, width.size() as int),
@@ -366,13 +459,13 @@ impl Bucket {
     #[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
     #[expect(
         clippy::as_conversions,
-        reason = "Verus has no `usize::from(u32)`; a leaf holds at most 1024 edges"
+        reason = "Verus has no `usize::from(u32)`; a leaf holds at most 2016 edges"
     )]
     pub(in crate::bucket) fn fill_hub<M: Memory>(
         &mut self,
         store: &mut Store<M>,
         scratch: &mut Scratch,
-        run: (&[u8], &[u8]),
+        run: (Targets<'_>, &[u8]),
         n: u32,
     ) {
         let width_len = run.1.len() / n as usize;
@@ -389,29 +482,30 @@ impl Bucket {
             assert(w * n == n * w) by (nonlinear_arith);
             assert(width_len == w);
         }
-        let cap = leaf_cap(width_len);
-        let first = if n < cap { n } else { cap };
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_leaf(w, first as int);
+            lemma_targets_ascend(run.0@, run.1@, w);
+        }
+        let (first, ids) = leaf_run(run.0, (0, n), width_len);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_leaf(w, 0, Ids::Long);
             lemma_pairs_window(run.0@, run.1@, w, n as int, 0, first as int);
             assert(w * first <= w * n && first * width_len == w * first) by (nonlinear_arith)
                 requires first <= n, w >= 0, width_len == w;
-            assert(window(run.0@, 0, 4 * first) =~= run.0@.subrange(0, 4 * first));
             assert(es.subrange(0, first as int) =~= es.take(first as int));
-            let lead = pairs(window(run.0@, 0, 4 * first), window(run.1@, 0, w * first), w);
+            let lead = pairs(run.0@.subrange(0, first as int), window(run.1@, 0, w * first), w);
             assert(sorted(lead));
-            let cap0 = leaf_cap_of(w);
-            vstd::arithmetic::div_mod::lemma_div_is_ordered(n - first + cap0 - 1, n + cap0 - 1, cap0);
+            lemma_leaf_less(n as int, w, first as int);
         }
         let top = start_hub(
             store,
             scratch,
             (
-                le::slice(run.0, 0, first as usize * 4),
+                run.0.part(0, first as usize),
                 le::slice(run.1, 0, first as usize * width_len),
             ),
-            first,
+            (first, ids),
             width_len,
         );
         #[cfg(verus_keep_ghost)]

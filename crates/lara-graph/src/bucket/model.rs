@@ -354,7 +354,8 @@ pub(in crate::bucket) proof fn lemma_values_wide<M: Memory>(store: &Store<M>, no
         Tier::Inline { count, .. } => {
             let slot = b.place_of().slot_of();
             b.head_of().lemma_inline(slot, width);
-            slot.lemma_room(count as int, w);
+            b.head_of().lemma_count_tier();
+            slot.lemma_room(count as int, w, b.head_of().ids_spec());
             let edges = bucket_edges(store, b, width);
             assert forall|k: int| 0 <= k < edges.len() implies (#[trigger] edges[k]).1.len() == w by {
                 assert(0 <= w * k && w * k + w <= count * w) by (nonlinear_arith)
@@ -398,7 +399,7 @@ impl Spot {
     pub(crate) open spec fn nth(self, k: int) -> Spot {
         match self {
             Spot::Index(_) => Spot::Index(k as u32),
-            Spot::Leaf { directory, entry, leaf, .. } => Spot::Leaf { directory, entry, leaf, index: k as u32 },
+            Spot::Leaf { directory, entry, leaf, ids, .. } => Spot::Leaf { directory, entry, leaf, ids, index: k as u32 },
         }
     }
 }
@@ -409,13 +410,13 @@ impl Bucket {
         bucket_ok(store, node, self, width)
     }
 
-    /// A right bucket holds at most a quarter as many edges as it takes bytes beyond its head,
-    /// and five more: an inline bucket's lie in its head.
+    /// A right bucket holds at most half as many edges as it takes bytes beyond its head,
+    /// and ten more: an inline bucket's lie in its head.
     pub(crate) proof fn lemma_few<M: Memory>(self, store: &Store<M>, node: int, width: Width)
         requires
             self.ok(store, node, width),
         ensures
-            4 * self.edges_in(store, width).len() <= self.set_in(store).len() + 20,
+            2 * self.edges_in(store, width).len() <= self.set_in(store).len() + 20,
     {
         let head = self.head_of();
         match head.tier {
@@ -701,6 +702,13 @@ impl Bucket {
         ensures
             self.regrew(after, before, node, was, width),
             self.edges_in(after, width).to_multiset() == was.edges_in(before, width).to_multiset().add(run.to_multiset()),
+    {
+    }
+
+    /// A bucket that is no hub has room for an edge more: it becomes what holds it.
+    pub(in crate::bucket) proof fn lemma_unhubbed<M: Memory>(self, store: &Store<M>)
+        ensures
+            !(self.head_of().tier is Hub) ==> self.roomy_in(store),
     {
     }
 

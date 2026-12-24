@@ -27,6 +27,7 @@ use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
 use crate::labels::Labels;
 use crate::store::Store;
+use crate::store::ids::Ids;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of, window};
@@ -39,6 +40,44 @@ use crate::store::{
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Record {
+    /// The node's one bucket, if its edges lie in its head and fill it past a compact slot: moved
+    /// out, they leave the record room for a second head, where a list would have to hold both.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            self.read_from(store),
+            tidy(store, labels, self.node_of(), heads),
+        ensures
+            r matches Some(b) ==> {
+                &&& heads.len() == 1
+                &&& b.head_of() == heads[0]
+                &&& b.place_of() == places(store, self.node_of())[0]
+                &&& b.place_of() is Record
+                &&& b.place_of().slot_of() == Slot::Full
+                &&& b.head_of().is_inline()
+                &&& b.head_of().count_spec() >= 1
+            },
+    ))]
+    pub(crate) fn crowded<M: Memory>(&self, store: &Store<M>, labels: &Labels) -> Option<Bucket> {
+        if self.shape() != ONE {
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_read(store);
+            self.lemma_found(store, labels, heads, 0, 1, Slot::Full);
+        }
+        let one = self.any_head(store, Slot::Full, 1)?;
+        let width = labels.width(one.key().label());
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            one.head_of().lemma_uncompact(width);
+        }
+        if one.compacts(width) { None } else { Some(one) }
+    }
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Record {
@@ -76,7 +115,7 @@ impl Record {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
         requires
             old(store).wf(),
-            old(store).spare() >= 3,
+            old(store).spare() >= 3 || snug(old(store), labels, self.node_of(), heads),
             self.read_from(old(store)),
             tidy(old(store), labels, self.node_of(), heads),
             self.room() >= 1,
@@ -86,14 +125,15 @@ impl Record {
             final(scratch).ready(),
             r matches Some(b) && b.head_of().spec_key() == of.0 && b.head_of().blank()
                 && made(final(store), old(store), labels, self.node_of(), heads, b)
-                && b.spacious(width_for(labels, b.head_of()), of.1 as int),
+                && b.spacious(width_for(labels, b.head_of()), (of.1.0 as int, of.1.1)),
+            snug(old(store), labels, self.node_of(), heads) ==> final(store).spare() >= old(store).spare(),
     ))]
     pub(crate) fn make<M: Memory>(
         mut self,
         store: &mut Store<M>,
         scratch: &mut Scratch,
         labels: &Labels,
-        of: (Key, u8),
+        of: (Key, (u8, Ids)),
     ) -> Option<Bucket> {
         let (key, more) = of;
         let fresh = Head::empty(key);
@@ -103,6 +143,7 @@ impl Record {
             assert(self.bytes@[1] == store.record_bytes(self.node@)[1]);
             assert(self.bytes@[2] == store.record_bytes(self.node@)[2]);
             assert(window(self.bytes@, 8, 8) == window(store.record_bytes(self.node@), 8, 8));
+            self.lemma_read(store);
         }
         match self.shape() {
             EMPTY => {
@@ -204,7 +245,7 @@ impl Record {
         self,
         store: &mut Store<M>,
         labels: &Labels,
-        keys: &[(Key, u8)],
+        keys: &[(Key, (u8, Ids))],
         spots: &mut Vec<(usize, u8)>,
     ) -> Option<u64> {
         // Twenty heads, each in a full slot, and their front fit 512 bytes: 32 + 20 * 23.
@@ -233,7 +274,7 @@ impl Record {
         mut self,
         store: &mut Store<M>,
         labels: &Labels,
-        keys: &[(Key, u8)],
+        keys: &[(Key, (u8, Ids))],
         spots: &mut Vec<(usize, u8)>,
     ) -> Option<u64> {
         #[cfg(verus_keep_ghost)]
@@ -310,7 +351,7 @@ impl Record {
             lacks(heads, fresh.spec_key()),
         ensures
             r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, b)
-                && b.spacious(width_for(labels, fresh), more as int),
+                && b.spacious(width_for(labels, fresh), (more.0 as int, more.1)),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::rlimit(200))]
     #[expect(
@@ -327,7 +368,7 @@ impl Record {
         labels: &Labels,
         moved: (Head, Option<Head>),
         fresh: Head,
-        more: u8,
+        more: (u8, Ids),
     ) -> Option<Bucket> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -733,7 +774,7 @@ impl Record {
         ensures
             final(scratch).ready(),
             r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, b)
-                && b.spacious(width_for(labels, fresh), more as int),
+                && b.spacious(width_for(labels, fresh), (more.0 as int, more.1)),
     ))]
     fn push<M: Memory>(
         &mut self,
@@ -741,7 +782,7 @@ impl Record {
         scratch: &mut Scratch,
         labels: &Labels,
         fresh: Head,
-        more: u8,
+        more: (u8, Ids),
     ) -> Option<Bucket> {
         let list = self.list();
         #[cfg(verus_keep_ghost)]
@@ -948,6 +989,7 @@ impl Record {
             r.head_of() == fresh,
             made(final(store), old(store), labels, self.node_of(), heads, r),
             r.place_of().slot_of().size() >= 11,
+            final(store).spare() >= old(store).spare(),
     ))]
     #[cfg_attr(
         not(verus_keep_ghost),
@@ -1212,6 +1254,14 @@ fn lay_moved(
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// Node `node` has one bucket, in its record, and its head fits a compact slot: a second one
+/// takes no page.
+pub(crate) open spec fn snug<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>) -> bool {
+    &&& heads.len() == 1
+    &&& places(store, node)[0] is Record
+    &&& heads[0].laid(Slot::Compact, width_for(labels, heads[0]))
+}
+
 /// The store `after` node `node`, with `heads`, made the bucket `b`: only the node's record and
 /// list changed, and its heads hold what they held, then `b`'s, which is empty.
 pub(crate) open spec fn made<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket) -> bool {
@@ -1299,7 +1349,7 @@ verus! {
 /// its heads `later`: only the node's record and its new list changed, and bucket `i` lies in
 /// the list at `at.0`, `at.1[i].0` bytes in, in a slot of `at.1[i].1` bytes with room for
 /// `keys[i].1` edges.
-pub(crate) open spec fn laid_blank<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, keys: Seq<(Key, u8)>, later: Seq<Head>, at: (u64, Seq<(usize, u8)>)) -> bool {
+pub(crate) open spec fn laid_blank<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, keys: Seq<(Key, (u8, Ids))>, later: Seq<Head>, at: (u64, Seq<(usize, u8)>)) -> bool {
     let (base, spots) = at;
     &&& redone(after, before, node)
     &&& later.len() == keys.len()
@@ -1310,7 +1360,7 @@ pub(crate) open spec fn laid_blank<M: Memory>(after: &Store<M>, before: &Store<M
         &&& #[trigger] places(after, node)[i] == Place::Packed { at: (base + spots[i].0) as u64, size: spots[i].1, index: i as u8 }
         &&& later[i].spec_key() == keys[i].0
         &&& later[i].blank()
-        &&& (11 <= spots[i].1 || later[i].takes_more(width_for(labels, later[i]), keys[i].1 as int, spots[i].1 as int))
+        &&& (11 <= spots[i].1 || later[i].takes_more(width_for(labels, later[i]), (keys[i].1.0 as int, keys[i].1.1), spots[i].1 as int))
     }
 }
 
@@ -1329,7 +1379,7 @@ impl Record {
 
 /// `laying` holds `heads`, the empty buckets of `keys`, all its list is to hold: bucket `i` at
 /// `spots[i].0`, in a slot of `spots[i].1` bytes, with room for `keys[i].1` inline edges.
-pub(super) open spec fn blanks_laid<const N: usize>(laying: packed::Laying<N>, labels: &Labels, keys: Seq<(Key, u8)>, spots: Seq<(usize, u8)>, heads: Seq<Head>) -> bool {
+pub(super) open spec fn blanks_laid<const N: usize>(laying: packed::Laying<N>, labels: &Labels, keys: Seq<(Key, (u8, Ids))>, spots: Seq<(usize, u8)>, heads: Seq<Head>) -> bool {
     &&& laying.laid(heads)
     &&& laying.count_of() == keys.len()
     &&& heads.len() == keys.len()
@@ -1340,7 +1390,7 @@ pub(super) open spec fn blanks_laid<const N: usize>(laying: packed::Laying<N>, l
         &&& spots[i].0 as int == laying.offset_of(i)
         &&& spots[i].1 == laying.size_of_head(i)
         &&& heads[i].laid(Slot::Fit(spots[i].1), width_for(labels, heads[i]))
-        &&& (11 <= spots[i].1 || heads[i].takes_more(width_for(labels, heads[i]), keys[i].1 as int, spots[i].1 as int))
+        &&& (11 <= spots[i].1 || heads[i].takes_more(width_for(labels, heads[i]), (keys[i].1.0 as int, keys[i].1.1), spots[i].1 as int))
     }
 }
 
@@ -1360,7 +1410,7 @@ pub(super) open spec fn blanks_laid<const N: usize>(laying: packed::Laying<N>, l
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
 fn blanks<const N: usize>(
     labels: &Labels,
-    keys: &[(Key, u8)],
+    keys: &[(Key, (u8, Ids))],
     spots: &mut Vec<(usize, u8)>,
 ) -> packed::Laying<N> {
     let count = keys.len();
@@ -1387,7 +1437,7 @@ fn blanks<const N: usize>(
                 &&& spots@[j].0 as int == laying.offset_of(j)
                 &&& spots@[j].1 == laying.size_of_head(j)
                 &&& heads[j].laid(Slot::Fit(spots@[j].1), width_for(labels, heads[j]))
-                &&& (11 <= spots@[j].1 || heads[j].takes_more(width_for(labels, heads[j]), keys@[j].1 as int, spots@[j].1 as int))
+                &&& (11 <= spots@[j].1 || heads[j].takes_more(width_for(labels, heads[j]), (keys@[j].1.0 as int, keys@[j].1.1), spots@[j].1 as int))
             },
         decreases count - i,
     ))]

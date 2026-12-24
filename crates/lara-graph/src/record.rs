@@ -47,7 +47,7 @@ mod extent;
 pub(crate) use extent::rank;
 mod make;
 #[cfg(verus_keep_ghost)]
-pub(crate) use make::{laid_blank, made, made_as};
+pub(crate) use make::{laid_blank, made, made_as, snug};
 mod nth;
 mod packed;
 #[cfg(verus_keep_ghost)]
@@ -1634,6 +1634,29 @@ impl Record {
             node: erased!(Ghost),
         };
         Some(record)
+    }
+
+    /// The record as `store` holds it now.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(was): Ghost<&Store<M>>
+        requires
+            store.wf(),
+            self.read_from(was),
+            store.nodes() == was.nodes(),
+            store.spec_record_at(self.node_of()) == was.spec_record_at(self.node_of()),
+        ensures
+            r.read_from(store),
+            r.node_of() == self.node_of(),
+    ))]
+    pub(crate) fn again<M: Memory>(self, store: &Store<M>) -> Self {
+        let mut record = self;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            store.lemma_record_len(self.node@);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.node@ as u64));
+        store.read_record(record.at, 0, &mut record.bytes);
+        record
     }
 
     /// The bucket of `key`, if the node has one: a head of `key` held where the record names it,

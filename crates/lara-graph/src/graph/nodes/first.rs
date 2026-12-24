@@ -13,6 +13,7 @@ use crate::graph::model::*;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{made_as, room_of};
+use crate::store::ids::Ids;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
@@ -50,7 +51,7 @@ impl<M: Memory> Graph<M> {
         other: NodeId,
         value: &[u8],
     ) -> bool {
-        if 4 + value.len() > Slot::Full.data() {
+        if Ids::holding(other.id()).len() + value.len() > Slot::Full.data() {
             return false;
         }
         let Some(mut bucket) = at.1.bare(key) else {
@@ -67,6 +68,7 @@ impl<M: Memory> Graph<M> {
             assert(node_ok(&s0, &self.labels, h0, n));
             self.labels.lemma_narrow(key.label_of());
             bucket.head_of().lemma_blank(Slot::Full, width);
+            bucket.head_of().lemma_blank_takes(width, (1, Ids::holding_spec(other.number())), 23);
             assert(bucket.edges_of(width) =~= Seq::<(u32, Seq<u8>)>::empty());
         }
         #[cfg(verus_keep_ghost)]

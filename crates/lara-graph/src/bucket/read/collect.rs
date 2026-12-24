@@ -3,7 +3,7 @@
 
 #[cfg(verus_keep_ghost)]
 use super::*;
-use super::{Cursor, TARGETS, VALUES, Values};
+use super::{Chunk, Cursor, VALUES, Values};
 use crate::bucket::Bucket;
 #[cfg(verus_keep_ghost)]
 use crate::edge::{MAX_WIDTH, Width};
@@ -92,7 +92,7 @@ pub(crate) fn collect<M: Memory>(
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(start), Ghost(done), Ghost(part));
-        collect_chunk(buffer.as_slice(), chunk.len, width, pairs);
+        collect_chunk(buffer.as_slice(), chunk, width, pairs);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(after =~= done + part);
@@ -110,80 +110,81 @@ pub(crate) fn collect<M: Memory>(
     }
 }
 
-/// Appends each of the chunk's `chunk_len` targets in the read buffer `bytes`, with its value
+/// Appends each of the chunk's targets in the read buffer `bytes`, with its value
 /// of `width` bytes as a number, to `pairs`, which spells `done` from `start` on.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     with Ghost(start): Ghost<int>, Ghost(done): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>
     requires
         bytes@.len() == BUFFER,
-        chunk_len <= 1024,
-        VALUES + width * chunk_len <= BUFFER,
+        chunk.len <= 2048,
+        chunk.ids.off(chunk.len as int) <= PAGE,
+        VALUES + width * chunk.len <= BUFFER,
         width <= MAX_WIDTH,
-        part.len() == chunk_len,
-        holds_part(bytes@, part, Values::Read(width)),
+        part.len() == chunk.len,
+        holds_part(bytes@, part, Values::Read(width), chunk.ids),
         0 <= start,
         spelled(old(pairs)@, start, done, width as int),
     ensures
         final(pairs)@.take(start) == old(pairs)@.take(start),
         spelled(final(pairs)@, start, done + part, width as int),
 ))]
-fn collect_chunk(bytes: &[u8], chunk_len: usize, width: usize, pairs: &mut Vec<(u32, Number)>) {
+fn collect_chunk(bytes: &[u8], chunk: Chunk, width: usize, pairs: &mut Vec<(u32, Number)>) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost p0 = pairs@;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(width * chunk_len >= 0 && width * 0 == 0) by (nonlinear_arith)
-            requires width >= 0, chunk_len >= 0;
+        assert(width * chunk.len >= 0 && width * 0 == 0) by (nonlinear_arith)
+            requires width >= 0, chunk.len >= 0;
     }
-    let mut targets = le::slice(bytes, TARGETS, chunk_len * 4);
-    let mut values = le::slice(bytes, VALUES, width * chunk_len);
+    let mut targets = chunk.targets(bytes);
+    let mut values = le::slice(bytes, VALUES, width * chunk.len);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost mut i: int = 0;
+        assert(targets@ =~= targets@.skip(0));
     }
     // Bound: slice: the chunk's entries lie in `bytes`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
-        0 <= i <= chunk_len <= 1024,
-        VALUES + width * chunk_len <= BUFFER,
+        0 <= i <= chunk.len <= 2048,
+        VALUES + width * chunk.len <= BUFFER,
         width <= MAX_WIDTH,
         bytes@.len() == BUFFER,
-        part.len() == chunk_len,
-        holds_part(bytes@, part, Values::Read(width)),
-        targets@ == bytes@.subrange(TARGETS + 4 * i, TARGETS + 4 * chunk_len),
-        values@ == bytes@.subrange(VALUES + width * i, VALUES + width * chunk_len),
+        part.len() == chunk.len,
+        holds_part(bytes@, part, Values::Read(width), chunk.ids),
+        targets@ == chunk_targets(bytes@, chunk.len as int, chunk.ids).skip(i),
+        values@ == bytes@.subrange(VALUES + width * i, VALUES + width * chunk.len),
         0 <= start,
         pairs@.take(start) == p0.take(start),
         spelled(pairs@, start, done + part.take(i), width as int),
     ensures
-        i == chunk_len,
+        i == chunk.len,
         pairs@.take(start) == p0.take(start),
         spelled(pairs@, start, done + part.take(i), width as int),
-    decreases chunk_len - i,
+    decreases chunk.len - i,
     ))]
+    #[expect(clippy::while_let_loop, reason = "Verus has no while let")]
     loop {
-        if targets.len() < 4 {
+        let Some((t, rest)) = targets.split_first() else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                if i < chunk_len {
-                    assert(targets@.len() == 4 * (chunk_len - i));
+                if i < chunk.len {
+                    assert(targets@.len() == chunk.len - i);
                     assert(false);
                 }
             }
             break;
-        }
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(width * i + width <= width * chunk_len) by (nonlinear_arith)
-                requires i < chunk_len, width >= 0;
+            assert(width * i + width <= width * chunk.len) by (nonlinear_arith)
+                requires i < chunk.len, width >= 0;
             assert(width * (i + 1) == width * i + width) by (nonlinear_arith);
         }
-        let (word, rest) = targets.split_at(4);
         let (value, others) = le::split(values, width);
-        let t = le::u32_at(word, 0);
         let v = Number::of(value);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -193,9 +194,7 @@ fn collect_chunk(bytes: &[u8], chunk_len: usize, width: usize, pairs: &mut Vec<(
         pairs.push((t, v));
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(word@ =~= bytes@.subrange(TARGETS + 4 * i, TARGETS + 4 * i + 4));
-            assert(window(word@, 0, 4) =~= word@);
-            assert(target_at(bytes@, i) == t);
+            assert(target_at(bytes@, i, chunk.ids) == t);
             assert(value_read(bytes@, i, Values::Read(width), part[i].1));
             assert(value@ =~= value_at(bytes@, i, width as int));
             assert(part[i] == (t, value@));
@@ -214,8 +213,8 @@ fn collect_chunk(bytes: &[u8], chunk_len: usize, width: usize, pairs: &mut Vec<(
             assert(pairs@ == before.push((t, v)));
             assert forall|j: int| 0 <= j < start implies #[trigger] pairs@[j] == before[j] by {}
             assert(pairs@.take(start) =~= before.take(start));
-            assert(rest@ =~= bytes@.subrange(TARGETS + 4 * (i + 1), TARGETS + 4 * chunk_len));
-            assert(others@ =~= bytes@.subrange(VALUES + width * (i + 1), VALUES + width * chunk_len));
+            assert(rest@ =~= chunk_targets(bytes@, chunk.len as int, chunk.ids).skip(i + 1));
+            assert(others@ =~= bytes@.subrange(VALUES + width * (i + 1), VALUES + width * chunk.len));
             i = i + 1;
         }
         targets = rest;
@@ -223,6 +222,6 @@ fn collect_chunk(bytes: &[u8], chunk_len: usize, width: usize, pairs: &mut Vec<(
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(part.take(chunk_len as int) =~= part);
+        assert(part.take(chunk.len as int) =~= part);
     }
 }

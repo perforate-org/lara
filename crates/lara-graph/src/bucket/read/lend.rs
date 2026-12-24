@@ -11,10 +11,8 @@ use super::{BUFFER, Cursor, Spot, TARGETS, Values, read_run};
 use crate::bucket::head::FULL;
 use crate::bucket::{Bucket, Tier};
 use crate::edge::NodeId;
-#[cfg(verus_keep_ghost)]
-use crate::neighbors::{lemma_words_concat, words};
 use crate::store::Store;
-use crate::store::le;
+use crate::store::ids::{Ids, Targets};
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 use core::fmt;
@@ -31,11 +29,11 @@ enum Run {
     /// None, or all the memory lent.
     Done,
     /// Targets read into the read buffer: the offset of the next and the end.
-    Held(usize, usize),
+    Held(usize, usize, Ids),
     /// Targets in the head read whole: the offset of the next and the end.
-    Head(usize, usize),
+    Head(usize, usize, Ids),
     /// Targets the inline bucket keeps: the offset of the next and the end.
-    Few(usize, usize),
+    Few(usize, usize, Ids),
 }
 
 /// The graph's read buffer while a read holds it: taken from the room once it is needed, and put
@@ -98,9 +96,9 @@ impl<'g> Lease<'g> {
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(M))]
 pub struct Adjacent<'g, M: Memory> {
     store: &'g Store<M>,
-    /// The bytes the memory lent of the run being read and not yet handed out, four for each
-    /// target: read first, and on their own, so that a lent run is walked as a slice is.
-    lent: &'g [u8],
+    /// The targets the memory lent of the run being read and not yet handed out: read first, and
+    /// on their own, so that a lent run is walked as a slice is.
+    lent: Targets<'g>,
     run: Run,
     /// The head read whole, if the targets are in it.
     head: [u8; FULL],
@@ -130,24 +128,24 @@ impl<M: Memory> fmt::Debug for Adjacent<'_, M> {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// The targets of the four-byte words of `bytes` from `at` to `end`.
-spec fn held_in(bytes: Seq<u8>, at: usize, end: usize) -> Seq<u32> {
-    words(bytes.subrange(at as int, end as int))
+/// The targets that `bytes` spells in `ids` each from `at` to `end`.
+spec fn held_in(bytes: Seq<u8>, at: usize, end: usize, ids: Ids) -> Seq<u32> {
+    ids.all(bytes.subrange(at as int, end as int))
 }
 
-/// Offsets `at` and `end` bound whole targets within `len` bytes.
-spec fn bounds(at: usize, end: usize, len: int) -> bool {
+/// Offsets `at` and `end` bound whole targets of `ids` each within `len` bytes.
+spec fn bounds(at: usize, end: usize, len: int, ids: Ids) -> bool {
     &&& at <= end <= len
-    &&& (end - at) % 4 == 0
+    &&& (end - at) % ids.size() == 0
 }
 
 /// The run's offsets bound whole targets, in the buffer for one read into it.
 spec fn run_ok(run: Run, buffer: Seq<u8>) -> bool {
     match run {
         Run::Done => true,
-        Run::Held(at, end) => bounds(at, end, buffer.len() as int),
-        Run::Head(at, end) => bounds(at, end, FULL as int),
-        Run::Few(at, end) => bounds(at, end, 20),
+        Run::Held(at, end, ids) => bounds(at, end, buffer.len() as int, ids),
+        Run::Head(at, end, ids) => bounds(at, end, FULL as int, ids),
+        Run::Few(at, end, ids) => bounds(at, end, 20, ids),
     }
 }
 
@@ -156,9 +154,9 @@ spec fn run_ok(run: Run, buffer: Seq<u8>) -> bool {
 spec fn held_of(run: Run, buffer: Seq<u8>, own: ([u8; FULL], [u8; 20])) -> Seq<u32> {
     match run {
         Run::Done => Seq::empty(),
-        Run::Held(at, end) => held_in(buffer, at, end),
-        Run::Head(at, end) => held_in(own.0@, at, end),
-        Run::Few(at, end) => held_in(own.1@, at, end),
+        Run::Held(at, end, ids) => held_in(buffer, at, end, ids),
+        Run::Head(at, end, ids) => held_in(own.0@, at, end, ids),
+        Run::Few(at, end, ids) => held_in(own.1@, at, end, ids),
     }
 }
 
@@ -170,7 +168,7 @@ impl<'g, M: Memory> Adjacent<'g, M> {
 
     /// The numbers of the nodes not yet handed out.
     pub(crate) closed spec fn left(self) -> Seq<u32> {
-        words(self.lent@) + self.held() + self.unread@
+        self.lent@ + self.held() + self.unread@
     }
 
     /// The nodes not yet handed out.
@@ -189,7 +187,7 @@ impl<'g, M: Memory> Adjacent<'g, M> {
     /// unread edges' targets are those noted.
     #[verifier::type_invariant]
     closed spec fn wf(self) -> bool {
-        &&& self.lent@.len() % 4 == 0
+        &&& self.lent.whole()
         &&& run_ok(self.run, self.lease.buffer@)
         &&& match self.cursor {
             None => self.unread@ == Seq::<u32>::empty(),
@@ -203,45 +201,50 @@ impl<'g, M: Memory> Adjacent<'g, M> {
     }
 }
 
-/// Words of a whole number of targets split after the first are that target and the rest.
-proof fn lemma_first(whole: Seq<u8>, n: u32)
+/// A whole number of targets split after the first are that target and the rest.
+proof fn lemma_first(whole: Seq<u8>, n: u32, ids: Ids)
     requires
-        whole.len() >= 4,
-        whole.len() % 4 == 0,
-        n == u32_of(whole.subrange(0, 4)),
+        whole.len() >= ids.size(),
+        whole.len() as int % ids.size() == 0,
+        n == ids.word(whole.subrange(0, ids.size())),
     ensures
-        words(whole) == seq![n] + words(whole.subrange(4, whole.len() as int)),
+        ids.all(whole) == seq![n] + ids.all(whole.subrange(ids.size(), whole.len() as int)),
 {
-    let (head, tail) = (whole.subrange(0, 4), whole.subrange(4, whole.len() as int));
-    assert(whole =~= head + tail);
-    lemma_words_concat(head, tail);
-    assert(head.subrange(0, 4) =~= head);
-    assert(words(head) =~= seq![n]);
+    let tail = whole.subrange(ids.size(), whole.len() as int);
+    let all = seq![n] + ids.all(tail);
+    assert forall|k: int| 0 <= k < all.len() implies #[trigger] all[k] == ids.all(whole)[k] by {
+        if k > 0 {
+            assert(tail.subrange(ids.off(k - 1), ids.off(k - 1) + ids.size())
+                =~= whole.subrange(ids.off(k), ids.off(k) + ids.size()));
+        }
+    }
+    assert(all =~= ids.all(whole));
 }
 
 /// The targets from `at` to `end` are the one at `at` and those after it.
-proof fn lemma_popped(bytes: Seq<u8>, at: usize, end: usize, t: u32)
+proof fn lemma_popped(bytes: Seq<u8>, at: usize, end: usize, t: u32, ids: Ids)
     requires
-        bounds(at, end, bytes.len() as int),
+        bounds(at, end, bytes.len() as int, ids),
         at < end,
-        t == u32_of(window(bytes, at as int, 4)),
+        t == ids.word(window(bytes, at as int, ids.size())),
     ensures
-        held_in(bytes, at, end) == seq![t] + held_in(bytes, (at + 4) as usize, end),
+        bounds((at + ids.size()) as usize, end, bytes.len() as int, ids),
+        held_in(bytes, at, end, ids) == seq![t] + held_in(bytes, (at + ids.size()) as usize, end, ids),
 {
     let whole = bytes.subrange(at as int, end as int);
-    assert(whole.subrange(0, 4) =~= window(bytes, at as int, 4));
-    assert(whole.subrange(4, whole.len() as int) =~= bytes.subrange(at + 4, end as int));
-    lemma_first(whole, t);
+    assert(whole.subrange(0, ids.size()) =~= window(bytes, at as int, ids.size()));
+    assert(whole.subrange(ids.size(), whole.len() as int) =~= bytes.subrange(at + ids.size(), end as int));
+    lemma_first(whole, t, ids);
 }
 
 /// No targets lie between equal offsets.
-proof fn lemma_spent(bytes: Seq<u8>, at: usize)
+proof fn lemma_spent(bytes: Seq<u8>, at: usize, ids: Ids)
     requires
         at <= bytes.len(),
     ensures
-        held_in(bytes, at, at) == Seq::<u32>::empty(),
+        held_in(bytes, at, at, ids) == Seq::<u32>::empty(),
 {
-    assert(held_in(bytes, at, at) =~= Seq::<u32>::empty());
+    assert(held_in(bytes, at, at, ids) =~= Seq::<u32>::empty());
 }
 
 } // verus!
@@ -255,15 +258,14 @@ walks_ahead!(Adjacent<'g, M>, 'g, M: Memory);
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        store.owns(spot.at as int, 4 * spot.len),
-        4 * spot.len <= PAGE,
-        spot.len <= 1024,
+        store.owns(spot.at as int, spot.ids.off(spot.len as int)),
+        spot.ids.off(spot.len as int) <= PAGE,
     ensures
-        r.0@.len() % 4 == 0,
+        r.0.whole(),
         run_ok(r.1, final(lease).buffer@),
         r.1 is Done || r.1 is Held,
-        forall|own: ([u8; FULL], [u8; 20])| words(r.0@) + #[trigger] held_of(r.1, final(lease).buffer@, own)
-            == run_of(store, spot.at as int, spot.len as int),
+        forall|own: ([u8; FULL], [u8; 20])| r.0@ + #[trigger] held_of(r.1, final(lease).buffer@, own)
+            == run_of(store, spot.at as int, spot.len as int, spot.ids),
         final(lease).room == old(lease).room,
         old(lease).buffer@.len() == BUFFER ==> {
             &&& final(lease).buffer@.len() == BUFFER
@@ -274,39 +276,42 @@ fn read_spot<'g, M: Memory>(
     store: &'g Store<M>,
     spot: Spot,
     lease: &mut Lease<'g>,
-) -> (&'g [u8], Run) {
-    let lent = store.slice(spot.at, spot.len * 4);
+) -> (Targets<'g>, Run) {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        spot.ids.lemma_off(spot.len as int);
+    }
+    let lent = store.slice(spot.at, spot.ids.span(spot.len));
     if let Some(bytes) = lent {
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_lent(store, spot.at as int, spot.len as int, bytes@);
-            assert forall|own: ([u8; FULL], [u8; 20])| words(bytes@) + #[trigger] held_of(Run::Done, lease.buffer@, own) == words(bytes@) by {
-                assert(words(bytes@) + held_of(Run::Done, lease.buffer@, own) =~= words(bytes@));
+            lemma_lent(store, spot.at as int, spot.len as int, bytes@, spot.ids);
+            let all = spot.ids.all(bytes@);
+            assert forall|own: ([u8; FULL], [u8; 20])| all + #[trigger] held_of(Run::Done, lease.buffer@, own) == all by {
+                assert(all + held_of(Run::Done, lease.buffer@, own) =~= all);
             }
         }
-        return (bytes, Run::Done);
+        return (Targets::new(bytes, spot.ids), Run::Done);
     }
     lease.ready();
-    read_run(
-        store,
-        (spot.at, 0),
-        spot.len,
-        Values::Skip,
-        &mut lease.buffer,
-    );
-    let end = TARGETS + spot.len * 4;
+    let run = ((spot.at, 0), spot.ids);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(run.0.0 == spot.at && run.0.1 == 0 && run.1 == spot.ids);
+    }
+    read_run(store, run, spot.len, Values::Skip, &mut lease.buffer);
+    let end = TARGETS + spot.ids.span(spot.len);
     #[cfg(verus_keep_ghost)]
     proof! {
         let read = lease.buffer@.subrange(TARGETS as int, end as int);
-        assert(read =~= window(lease.buffer@, TARGETS as int, spot.len * 4));
-        lemma_read_words(store, lease.buffer@, spot.at as int, spot.len as int, read);
-        assert(words(Seq::<u8>::empty()) =~= Seq::<u32>::empty());
-        let none: &[u8] = &[];
-        assert forall|own: ([u8; FULL], [u8; 20])| words(none@) + #[trigger] held_of(Run::Held(TARGETS, end), lease.buffer@, own) == run_of(store, spot.at as int, spot.len as int) by {
-            assert(words(none@) + held_of(Run::Held(TARGETS, end), lease.buffer@, own) =~= run_of(store, spot.at as int, spot.len as int));
+        assert(read =~= window(lease.buffer@, TARGETS as int, spot.ids.off(spot.len as int)));
+        lemma_read_words(store, lease.buffer@, spot.at as int, spot.len as int, read, spot.ids);
+        let run = Run::Held(TARGETS, end, spot.ids);
+        assert forall|own: ([u8; FULL], [u8; 20])| Seq::<u32>::empty() + #[trigger] held_of(run, lease.buffer@, own) == run_of(store, spot.at as int, spot.len as int, spot.ids) by {
+            assert(Seq::<u32>::empty() + held_of(run, lease.buffer@, own) =~= run_of(store, spot.at as int, spot.len as int, spot.ids));
         }
     }
-    (&[], Run::Held(TARGETS, end))
+    (Targets::none(), Run::Held(TARGETS, end, spot.ids))
 }
 
 /// The target at `at` of those from `at` to `end` in `bytes`, and the offset of the next; none
@@ -314,30 +319,30 @@ fn read_spot<'g, M: Memory>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        bounds(at, end, bytes@.len() as int),
+        bounds(at, end, bytes@.len() as int, ids),
     ensures
-        r is None ==> held_in(bytes@, at, end) == Seq::<u32>::empty(),
+        r is None ==> held_in(bytes@, at, end, ids) == Seq::<u32>::empty(),
         r matches Some((t, next)) ==> {
-            &&& next == at + 4
-            &&& bounds(next, end, bytes@.len() as int)
-            &&& held_in(bytes@, at, end) == seq![t] + held_in(bytes@, next, end)
+            &&& next == at + ids.size()
+            &&& bounds(next, end, bytes@.len() as int, ids)
+            &&& held_in(bytes@, at, end, ids) == seq![t] + held_in(bytes@, next, end, ids)
         },
 ))]
 #[inline]
-fn popped(bytes: &[u8], at: usize, end: usize) -> Option<(u32, usize)> {
+fn popped(bytes: &[u8], at: usize, end: usize, ids: Ids) -> Option<(u32, usize)> {
     if at >= end {
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_spent(bytes@, at);
+            lemma_spent(bytes@, at, ids);
         }
         return None;
     }
-    let t = le::u32_at(bytes, at);
+    let t = ids.at(bytes, at);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_popped(bytes@, at, end, t);
+        lemma_popped(bytes@, at, end, t, ids);
     }
-    Some((t, at + 4))
+    Some((t, at + ids.len()))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -345,14 +350,14 @@ impl<'g, M: Memory> Adjacent<'g, M> {
     /// The targets `lent` and `run` hold, the run read into `lease`'s buffer or held in `own`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            part.0@.len() % 4 == 0,
+            part.0.whole(),
             run_ok(part.1, lease.buffer@),
         ensures
-            r.left() == words(part.0@) + held_of(part.1, lease.buffer@, own),
+            r.left() == part.0@ + held_of(part.1, lease.buffer@, own),
     ))]
     fn plain(
         store: &'g Store<M>,
-        part: (&'g [u8], Run),
+        part: (Targets<'g>, Run),
         lease: Lease<'g>,
         own: ([u8; FULL], [u8; 20]),
     ) -> Self {
@@ -380,7 +385,7 @@ impl<'g, M: Memory> Adjacent<'g, M> {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(r.left() =~= words(lent@) + held_of(run, buffer, own));
+            assert(r.left() =~= lent@ + held_of(run, buffer, own));
         }
         r
     }
@@ -391,13 +396,9 @@ impl<'g, M: Memory> Adjacent<'g, M> {
             r.left() == Seq::<u32>::empty(),
     ))]
     pub(crate) fn none(store: &'g Store<M>, room: &'g Buffer) -> Self {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(words(Seq::<u8>::empty()) =~= Seq::<u32>::empty());
-        }
         let r = Self::plain(
             store,
-            (&[], Run::Done),
+            (Targets::none(), Run::Done),
             Lease::of(room),
             ([0; FULL], [0; 20]),
         );
@@ -408,32 +409,31 @@ impl<'g, M: Memory> Adjacent<'g, M> {
         r
     }
 
-    /// The `count` targets of four bytes each in a head read whole, `bytes`, from byte 3 on.
+    /// The `count.0` targets of `count.1` each in a head read whole, `bytes`, from byte 3 on.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            3 + 4 * count <= FULL,
+            3 + count.1.off(count.0 as int) <= FULL,
         ensures
-            r.left() == words(bytes@.subrange(3, 3 + 4 * count)),
+            r.left() == count.1.all(bytes@.subrange(3, 3 + count.1.off(count.0 as int))),
     ))]
     pub(crate) fn head(
         at_room: (&'g Store<M>, &'g Buffer),
         bytes: [u8; FULL],
-        count: usize,
+        count: (usize, Ids),
     ) -> Self {
         let (store, room) = at_room;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(words(Seq::<u8>::empty()) =~= Seq::<u32>::empty());
-        }
         let r = Self::plain(
             store,
-            (&[], Run::Head(3, 3 + 4 * count)),
+            (
+                Targets::none(),
+                Run::Head(3, 3 + count.1.span(count.0), count.1),
+            ),
             Lease::of(room),
             (bytes, [0; 20]),
         );
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(r.left() =~= words(bytes@.subrange(3, 3 + 4 * count)));
+            assert(r.left() =~= count.1.all(bytes@.subrange(3, 3 + count.1.off(count.0 as int))));
         }
         r
     }
@@ -442,15 +442,23 @@ impl<'g, M: Memory> Adjacent<'g, M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             at_room.0.wf(),
-            at_room.0.owns(at as int, 4 * len),
-            4 * len <= PAGE,
+            at_room.0.owns(at.0 as int, at.1.off(len as int)),
+            at.1.off(len as int) <= PAGE,
         ensures
-            r.left() == run_of(at_room.0, at as int, len as int),
+            r.left() == run_of(at_room.0, at.0 as int, len as int, at.1),
     ))]
-    fn run(at_room: (&'g Store<M>, &'g Buffer), at: u64, len: usize) -> Self {
+    fn run(at_room: (&'g Store<M>, &'g Buffer), at: (u64, Ids), len: usize) -> Self {
         let (store, room) = at_room;
         let mut lease = Lease::of(room);
-        let (lent, run) = read_spot(store, Spot { at, len }, &mut lease);
+        let (lent, run) = read_spot(
+            store,
+            Spot {
+                at: at.0,
+                len,
+                ids: at.1,
+            },
+            &mut lease,
+        );
         Self::plain(store, (lent, run), lease, ([0; FULL], [0; 20]))
     }
 
@@ -463,7 +471,7 @@ impl<'g, M: Memory> Adjacent<'g, M> {
         ensures
             r.left() == targets(bucket.edges_in(at_room.0, width)),
     ))]
-    pub(crate) fn array(at_room: (&'g Store<M>, &'g Buffer), at: u64, count: u16) -> Self {
+    pub(crate) fn array(at_room: (&'g Store<M>, &'g Buffer), at: (u64, Ids), count: u16) -> Self {
         #[cfg(verus_keep_ghost)]
         proof! {
             bucket.head_of().lemma_arrays(at, count);
@@ -487,7 +495,7 @@ impl<'g, M: Memory> Adjacent<'g, M> {
             bucket.lemma_ok(store, node, width);
             bucket.lemma_model(store, node, width);
         }
-        if let Tier::Inline { count, data } = bucket.head.tier {
+        if let Tier::Inline { count, ids, data } = bucket.head.tier {
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost slot = bucket.place_of().slot_of();
@@ -496,26 +504,20 @@ impl<'g, M: Memory> Adjacent<'g, M> {
                 bucket.head.lemma_inline(slot, width);
                 bucket.lemma_inline_edges(store, width);
                 assert(edges.len() == count);
-                assert(4 * count <= 20);
-                assert forall|i: int| 0 <= i < count implies #[trigger] edges[i].0 == u32_of(window(data@, 4 * i, 4)) by {
-                    assert(window(data@, 4 * i, 4) =~= data@.subrange(0, 4 * count).subrange(4 * i, 4 * i + 4));
-                }
-                assert(words(Seq::<u8>::empty()) =~= Seq::<u32>::empty());
+                bucket.place_of().slot_of().lemma_room(count as int, width.size() as int, ids);
+                ids.lemma_off(count as int);
+                ids.lemma_part(data@, 0, count as int);
             }
-            let end = 4 * usize::from(count);
+            let end = ids.span(usize::from(count));
             let r = Self::plain(
                 store,
-                (&[], Run::Few(0, end)),
+                (Targets::none(), Run::Few(0, end, ids)),
                 Lease::of(room),
                 ([0; FULL], data),
             );
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(words(data@.subrange(0, end as int)) =~= targets(edges)) by {
-                    assert forall|i: int| 0 <= i < count implies #[trigger] words(data@.subrange(0, end as int))[i] == targets(edges)[i] by {
-                        assert(window(data@, 4 * i, 4) =~= data@.subrange(0, end as int).subrange(4 * i, 4 * i + 4));
-                    }
-                }
+                assert(ids.all(data@.subrange(0, end as int)) =~= targets(edges));
                 assert(r.left() =~= targets(edges));
             }
             return r;
@@ -524,7 +526,7 @@ impl<'g, M: Memory> Adjacent<'g, M> {
         proof_with!(Ghost(node), Ghost(width));
         let array = array_spot(&bucket, store);
         if let Some(spot) = array {
-            return Self::run(at_room, spot.at, spot.len);
+            return Self::run(at_room, (spot.at, spot.ids), spot.len);
         }
         let mut lease = Lease::of(room);
         lease.buffer = room.take();
@@ -535,7 +537,7 @@ impl<'g, M: Memory> Adjacent<'g, M> {
         proof_with! {node: Ghost(node), width: Ghost(width), unread: Ghost(targets(bucket.edges_in(store, width)))}
         let r = Self {
             store,
-            lent: &[],
+            lent: Targets::none(),
             run: Run::Done,
             head: [0; FULL],
             few: [0; 20],
@@ -550,31 +552,29 @@ impl<'g, M: Memory> Adjacent<'g, M> {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(words(Seq::<u8>::empty()) =~= Seq::<u32>::empty());
             assert(targets(Seq::<(u32, Seq<u8>)>::empty()) =~= Seq::<u32>::empty());
             assert(r.left() =~= targets(bucket.edges_in(store, width)));
         }
         r
     }
 
-    /// The lent bytes not yet handed out, given up to the caller: four for each target.
+    /// The lent targets not yet handed out, given up to the caller.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r@.len() % 4 == 0,
-            old(self).left() == words(r@) + final(self).left(),
+            r.whole(),
+            old(self).left() == r@ + final(self).left(),
     ))]
     #[inline]
-    fn take_lent(&mut self) -> &'g [u8] {
+    fn take_lent(&mut self) -> Targets<'g> {
         #[cfg(verus_keep_ghost)]
         proof! {
             use_type_invariant(&*self);
         }
         let lent = self.lent;
-        self.lent = &[];
+        self.lent = Targets::none();
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(words(Seq::<u8>::empty()) =~= Seq::<u32>::empty());
-            assert(old(self).left() =~= words(lent@) + self.left());
+            assert(old(self).left() =~= lent@ + self.left());
         }
         lent
     }
@@ -593,19 +593,16 @@ impl<'g, M: Memory> Adjacent<'g, M> {
         proof! {
             use_type_invariant(&*self);
         }
-        let (first, rest) = self.lent.split_at_checked(4)?;
+        let (n, rest) = self.lent.split_first()?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost whole = self.lent@;
-            assert(first@ =~= whole.subrange(0, 4));
-            assert(rest@ =~= whole.subrange(4, whole.len() as int));
+            self.lent.width_spec().lemma_off(whole.len() as int);
         }
         self.lent = rest;
-        let n = le::u32_at(first, 0);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(window(first@, 0, 4) =~= first@);
-            lemma_first(whole, n);
+            assert(whole =~= seq![n] + rest@);
             assert(old(self).left() =~= seq![n] + self.left());
         }
         Some(n)
@@ -627,22 +624,22 @@ impl<'g, M: Memory> Adjacent<'g, M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             use_type_invariant(&*self);
-            assert(words(self.lent@) =~= Seq::<u32>::empty());
+            assert(self.lent@ =~= Seq::<u32>::empty());
         }
         let run = self.run;
         let (t, next) = match run {
             Run::Done => return None,
-            Run::Held(at, end) => {
-                let (t, at) = popped(&self.lease.buffer, at, end)?;
-                (t, Run::Held(at, end))
+            Run::Held(at, end, ids) => {
+                let (t, at) = popped(&self.lease.buffer, at, end, ids)?;
+                (t, Run::Held(at, end, ids))
             }
-            Run::Head(at, end) => {
-                let (t, at) = popped(&self.head, at, end)?;
-                (t, Run::Head(at, end))
+            Run::Head(at, end, ids) => {
+                let (t, at) = popped(&self.head, at, end, ids)?;
+                (t, Run::Head(at, end, ids))
             }
-            Run::Few(at, end) => {
-                let (t, at) = popped(&self.few, at, end)?;
-                (t, Run::Few(at, end))
+            Run::Few(at, end, ids) => {
+                let (t, at) = popped(&self.few, at, end, ids)?;
+                (t, Run::Few(at, end, ids))
             }
         };
         self.run = next;
@@ -670,7 +667,7 @@ impl<'g, M: Memory> Adjacent<'g, M> {
         proof_decl! {
             use_type_invariant(&self);
             let ghost was = self.left();
-            assert(words(self.lent@) =~= Seq::<u32>::empty());
+            assert(self.lent@ =~= Seq::<u32>::empty());
             assert(was =~= self.unread@);
             let ghost node = self.node@;
             let ghost width = self.width@;
@@ -721,11 +718,11 @@ impl<'g, M: Memory> Adjacent<'g, M> {
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 cursor.lemma_kept(store, node, width, before, lease.buffer@);
-                lemma_spotted(store, spot.at as int, done, cursor.done(store, width), spot.len as int);
+                lemma_spotted(store, spot.at as int, done, cursor.done(store, width), spot.len as int, spot.ids);
                 cursor.lemma_done_bounded(store, node, width, lease.buffer@);
                 let ghost edges = bucket_edges(store, bucket, width);
                 let ghost after = cursor.done(store, width);
-                let ghost now = run_of(store, spot.at as int, spot.len as int);
+                let ghost now = run_of(store, spot.at as int, spot.len as int, spot.ids);
                 let ghost rest = all.skip(after.len() as int);
                 assert(targets(edges.take(after.len() as int)) =~= all.take(after.len() as int));
                 assert(all =~= targets(after) + rest);
@@ -839,9 +836,9 @@ impl<M: Memory> Iterator for Adjacent<'_, M> {
         // Bound: fuel: each turn hands out a target or ends, as `next` does.
         loop {
             // Bound: slice: the lent bytes.
-            for word in self.take_lent().as_chunks::<4>().0 {
-                acc = f(acc, NodeId::new(u32::from_le_bytes(*word)));
-            }
+            acc = self
+                .take_lent()
+                .fold(acc, |acc, number| f(acc, NodeId::new(number)));
             match self.next() {
                 Some(n) => acc = f(acc, n),
                 None => return acc,

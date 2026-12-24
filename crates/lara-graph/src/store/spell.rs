@@ -10,7 +10,8 @@
 //! `lemma_key64`, against the expressions of its source). Turning a float into its bits and back
 //! is the standard library's.
 //!
-//! [`le`] holds the plain little-endian codecs the store's own fields use, which need no order.
+//! [`le`] holds the plain little-endian codecs the store's own fields use, which need no order, and
+//! [`ids`] the runs of node numbers of two bytes or four that buckets keep their targets in.
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -778,6 +779,7 @@ impl Spelled for bool {
     }
 }
 
+pub(crate) mod ids;
 pub(crate) mod le;
 mod numbers;
 mod wide;

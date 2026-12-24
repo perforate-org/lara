@@ -5,6 +5,7 @@ use super::super::model::{Edge, edge_of, edges_from};
 use super::total::total;
 use crate::edge::{Direction, Key};
 use crate::record::{lemma_rank_unique, rank_of};
+use crate::store::ids::Ids;
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
 
@@ -201,9 +202,15 @@ pub(super) open spec fn run_at(s: Seq<Seen>, at: int, j: int) -> int
     }
 }
 
-/// `keys` are those of the runs of `s` from `at`, each with as many halves as its run holds,
-/// 255 at most: all the runs there are from `at` of the node `s[at]` is kept at.
-pub(super) open spec fn node_keys(s: Seq<Seen>, at: int, keys: Seq<(Key, u8)>) -> bool {
+/// How many halves of `s` lie from `at` to `end`, 255 at most, and how wide their other ends are,
+/// the last being the largest.
+pub(super) open spec fn asked(s: Seq<Seen>, at: int, end: int) -> (int, Ids) {
+    (if end - at <= u8::MAX { end - at } else { u8::MAX as int }, Ids::holding_spec(s[end - 1].2))
+}
+
+/// `keys` are those of the runs of `s` from `at`, each with what its run asks of its bucket
+/// ([`asked`]): all the runs there are from `at` of the node `s[at]` is kept at.
+pub(super) open spec fn node_keys(s: Seq<Seen>, at: int, keys: Seq<(Key, (u8, Ids))>) -> bool {
     &&& 0 <= at < s.len()
     &&& forall|j: int| 0 <= j < keys.len() ==> {
         let a = #[trigger] run_at(s, at, j);
@@ -211,7 +218,7 @@ pub(super) open spec fn node_keys(s: Seq<Seen>, at: int, keys: Seq<(Key, u8)>) -
         &&& starts(s, a)
         &&& s[a].0 == s[at].0
         &&& keys[j].0 == s[a].1
-        &&& keys[j].1 as int == if span(s, a) <= u8::MAX { span(s, a) } else { u8::MAX as int }
+        &&& (keys[j].1.0 as int, keys[j].1.1) == asked(s, a, a + span(s, a))
     }
     &&& at <= run_at(s, at, keys.len() as int) <= s.len()
     &&& run_at(s, at, keys.len() as int) < s.len() ==> s[run_at(s, at, keys.len() as int)].0 != s[at].0
@@ -232,7 +239,7 @@ pub(super) proof fn lemma_run_at_rises(s: Seq<Seen>, at: int, i: int, j: int)
 }
 
 /// In order, the keys of a node's runs rise.
-pub(super) proof fn lemma_keys_rise(s: Seq<Seen>, at: int, keys: Seq<(Key, u8)>)
+pub(super) proof fn lemma_keys_rise(s: Seq<Seen>, at: int, keys: Seq<(Key, (u8, Ids))>)
     requires
         in_order(s),
         node_keys(s, at, keys),

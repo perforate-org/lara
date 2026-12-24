@@ -7,7 +7,7 @@
 
 use core::hash::{Hash, Hasher};
 use lara_graph::low_level::LowLevel;
-use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId, Property};
+use lara_graph::{Direction, EdgeLabel, Error, Graph, Neighbors, NodeId, Property};
 use proptest::prelude::*;
 use std::hash::DefaultHasher;
 
@@ -186,6 +186,38 @@ fn neighbors_walk_each_once_and_say_how_many_are_left() {
     // Bounded, so that a walk that never ends fails instead of hanging.
     assert_eq!(walk.by_ref().take(3).count(), 2);
     assert_eq!((walk.next(), walk.len()), (None, 0));
+}
+
+/// The list keeps the first nodes in two bytes each and the rest, from the first past them, in
+/// four: skipping lands on the same node in either, and past both.
+#[test]
+fn a_run_of_neighbors_is_reached_by_skipping_to_it() {
+    let mut graph = Graph::new();
+    graph.add_nodes(70_000).unwrap();
+    for v in 10..15 {
+        graph.add_edge(n(0), n(v), ROAD).unwrap();
+        graph.add_edge(n(1), n(v + 65_530), ROAD).unwrap();
+    }
+    let (mut nodes, mut ends) = (Neighbors::new(), Vec::new());
+    LowLevel::new(&graph).neighbors_each(
+        &[n(0), n(1), n(0)],
+        ROAD,
+        Direction::Outgoing,
+        &mut nodes,
+        &mut ends,
+    );
+    assert_eq!(ends, [5, 10, 15]);
+    let all: Vec<NodeId> = nodes.iter().collect();
+    assert_eq!(all.len(), 15);
+    for from in 0..17 {
+        let rest: Vec<NodeId> = nodes.iter().skip(from).collect();
+        assert_eq!(rest, all.get(from..).unwrap_or_default());
+        assert_eq!(nodes.iter().nth(from), all.get(from).copied());
+        let mut walk = nodes.iter();
+        assert_eq!(walk.nth(2), all.get(2).copied());
+        assert_eq!(walk.nth(from), all.get(3 + from).copied());
+        assert_eq!(walk.len(), 11_usize.saturating_sub(from));
+    }
 }
 
 #[test]

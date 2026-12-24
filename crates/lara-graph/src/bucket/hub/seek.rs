@@ -8,9 +8,12 @@ use super::find::{find, read_tail, tail_position};
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{Entry, Path, TAIL_BYTES, entry_at};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::search::lemma_nth_on;
 use crate::bucket::search::search_before;
 use crate::bucket::{Bucket, Tier, Want, index};
 use crate::store::Store;
+use crate::store::ids::Ids;
 use crate::store::le;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
@@ -49,10 +52,11 @@ impl Seek {
         &&& self.entry.fence <= self.last
         &&& self.next != 0 ==> pos + 1 < hub_leaves(store, top).len() && hub_fences(store, top)[pos + 1] == self.next
         &&& self.low <= self.entry.sorted
-        &&& forall|k: int| 0 <= k < self.low ==> #[trigger] word_of(store, self.entry.leaf + 4 * k) <= self.last
+        &&& forall|k: int| 0 <= k < self.low ==> #[trigger] nth_of(store, self.entry.leaf as int, k, self.entry.ids) <= self.last
         &&& self.held == 0 || self.held == self.entry.tail
-        &&& forall|k: int| 0 <= k < self.held ==> #[trigger] key_of(self.tail@, k)
-            == word_of(store, self.entry.leaf + 4 * self.entry.sorted + 4 * k)
+        &&& self.held <= self.entry.ids.all(self.tail@).len()
+        &&& forall|k: int| 0 <= k < self.held ==> #[trigger] self.entry.ids.all(self.tail@)[k]
+            == nth_of(store, self.entry.leaf as int, self.entry.sorted + k, self.entry.ids)
     }
 
     /// No leaf is kept, or what is known of it is so in the hub of `head`.
@@ -140,6 +144,7 @@ impl Seek {
                 leaf: 0,
                 sorted: 0,
                 tail: 0,
+                ids: Ids::Long,
             },
             next: 0,
             last: 0,
@@ -306,40 +311,43 @@ impl Seek {
             let ghost es = leaf_edges(store, entry, width);
             let ghost (leaf, low0) = (entry.leaf as int, self.low as int);
             assert(leaf_ok(store, hub_leaves(store, hub.0)[pos], width));
-            lemma_leaf(width, (entry.sorted + entry.tail) as int);
+            lemma_leaf(width, (entry.sorted + entry.tail) as int, entry.ids);
+            lemma_leaf(width, entry.sorted as int, entry.ids);
             lemma_leaf_word(store, entry, width);
-            assert forall|a: nat| leaf <= a < leaf + 4 * (entry.sorted + entry.tail)
+            assert forall|a: nat| leaf <= a < leaf + entry.ids.off(entry.sorted + entry.tail)
                 implies #[trigger] store.owned().dom().contains(a) by {}
         }
-        let from = entry.leaf + u64::from(self.low) * 4;
+        let from = entry.at(self.low);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|a: int, b: int| 0 <= a <= b < entry.sorted - low0
-                implies #[trigger] word_of(store, from + 4 * a) <= #[trigger] word_of(store, from + 4 * b) by {
-                assert(from + 4 * a == leaf + 4 * (low0 + a) && from + 4 * b == leaf + 4 * (low0 + b));
-                assert(word_of(store, leaf + 4 * (low0 + a)) <= word_of(store, leaf + 4 * (low0 + b)));
+                implies #[trigger] nth_of(store, from as int, a, entry.ids) <= #[trigger] nth_of(store, from as int, b, entry.ids) by {
+                lemma_nth_on(store.owned(), leaf, low0, a, entry.ids);
+                lemma_nth_on(store.owned(), leaf, low0, b, entry.ids);
+                assert(nth_of(store, leaf, low0 + a, entry.ids) <= nth_of(store, leaf, low0 + b, entry.ids));
             }
         }
-        let (i, before) = search_before(store, from, entry.sorted - self.low, x);
+        let (i, before) = search_before(store, (from, entry.ids), entry.sorted - self.low, x);
         let met = i > 0 && before == x;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|k: int| 0 <= k < low0 + i implies #[trigger] word_of(store, leaf + 4 * k) <= x by {
+            assert forall|k: int| 0 <= k < low0 + i implies #[trigger] nth_of(store, leaf, k, entry.ids) <= x by {
                 if k >= low0 {
-                    assert(leaf + 4 * k == from + 4 * (k - low0));
+                    lemma_nth_on(store.owned(), leaf, low0, k - low0, entry.ids);
+                    assert(nth_of(store, from as int, k - low0, entry.ids) <= x);
                 }
             }
             if met {
-                assert(from + 4 * (i - 1) == leaf + 4 * (low0 + i - 1));
+                lemma_nth_on(store.owned(), leaf, low0, i - 1, entry.ids);
                 assert(Want::Target.admits(es[low0 + i - 1], x));
             } else {
-                assert forall|k: int| 0 <= k < entry.sorted implies #[trigger] word_of(store, leaf + 4 * k) != x by {
+                assert forall|k: int| 0 <= k < entry.sorted implies #[trigger] nth_of(store, leaf, k, entry.ids) != x by {
                     if k >= low0 + i {
-                        assert(from + 4 * i == leaf + 4 * (low0 + i));
-                        assert(word_of(store, leaf + 4 * (low0 + i)) <= word_of(store, leaf + 4 * k));
+                        lemma_nth_on(store.owned(), leaf, low0, i as int, entry.ids);
+                        assert(nth_of(store, leaf, low0 + i, entry.ids) <= nth_of(store, leaf, k, entry.ids));
                     } else if k >= low0 {
-                        assert(from + 4 * (i - 1) == leaf + 4 * (low0 + i - 1));
-                        assert(word_of(store, leaf + 4 * k) <= word_of(store, leaf + 4 * (low0 + i - 1)));
+                        lemma_nth_on(store.owned(), leaf, low0, i - 1, entry.ids);
+                        assert(nth_of(store, leaf, k, entry.ids) <= nth_of(store, leaf, low0 + i - 1, entry.ids));
                     }
                 }
             }
@@ -355,20 +363,22 @@ impl Seek {
             read_tail(store, &entry, &mut self.tail);
             self.held = entry.tail;
         }
-        let found = tail_position(&self.tail, index(self.held), x);
+        let tail = (&self.tail, entry.ids);
+        let found = tail_position(tail, index(self.held), x);
         #[cfg(verus_keep_ghost)]
         proof! {
             match found {
                 Some(k) => {
-                    assert(key_of(self.tail@, k as int) == word_of(store, leaf + 4 * entry.sorted + 4 * k));
-                    assert(leaf + 4 * entry.sorted + 4 * k == leaf + 4 * (entry.sorted + k));
+                    assert(entry.ids.all(self.tail@)[k as int] == nth_of(store, leaf, entry.sorted + k, entry.ids));
                     assert(Want::Target.admits(es[entry.sorted + k], x));
                 }
                 None => {
                     assert forall|k: int| 0 <= k < entry.sorted + entry.tail implies !Want::Target.admits(#[trigger] es[k], x) by {
                         if k >= entry.sorted {
-                            assert(key_of(self.tail@, k - entry.sorted) == word_of(store, leaf + 4 * entry.sorted + 4 * (k - entry.sorted)));
-                            assert(leaf + 4 * entry.sorted + 4 * (k - entry.sorted) == leaf + 4 * k);
+                            let t = k - entry.sorted;
+                            assert(tail.0@ == self.tail@ && tail.1 == entry.ids);
+                            assert(entry.ids.all(self.tail@)[t] != x);
+                            assert(entry.ids.all(self.tail@)[t] == nth_of(store, leaf, entry.sorted + t, entry.ids));
                         }
                     }
                 }

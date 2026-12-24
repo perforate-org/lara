@@ -32,6 +32,8 @@ pub(in crate::bucket) open spec fn pages_set(pages: Seq<int>) -> Set<nat>
 }
 
 /// The bytes of `pages` are those in one of them.
+#[verifier::spinoff_prover]
+#[verifier::rlimit(30)]
 pub(in crate::bucket) proof fn lemma_pages_set(pages: Seq<int>)
     requires
         forall|i: int| 0 <= i < pages.len() ==> 0 <= #[trigger] pages[i],
@@ -165,10 +167,11 @@ pub(in crate::bucket) open spec fn hub_roomy<M: Memory>(store: &Store<M>, head: 
 
 /// A spot in a hub head's hub: an edge of a leaf some path leads to.
 pub(in crate::bucket) open spec fn hub_spot<M: Memory>(store: &Store<M>, head: Head, spot: Spot) -> bool {
-    head.tier matches Tier::Hub { directory: top, .. } && spot matches Spot::Leaf { directory, entry, leaf, index } && {
+    head.tier matches Tier::Hub { directory: top, .. } && spot matches Spot::Leaf { directory, entry, leaf, index, ids } && {
         let e = entry_in(store, directory as int, entry as int);
         &&& leads_to(store, top as int, directory, entry)
         &&& e.leaf == leaf
+        &&& e.ids == ids
         &&& index < e.sorted + e.tail
     }
 }
@@ -368,26 +371,28 @@ pub(super) proof fn lemma_spot_leaf<M: Memory>(store: &Store<M>, head: Head, spo
         hub_held(store, head, width),
         hub_spot(store, head, spot),
     ensures
-        head.tier matches Tier::Hub { directory: top, .. } && spot matches Spot::Leaf { directory, entry, leaf, index } && {
+        head.tier matches Tier::Hub { directory: top, .. } && spot matches Spot::Leaf { directory, entry, leaf, index, ids } && {
             let e = entry_in(store, directory as int, entry as int);
             &&& path_ok(store, top as int, path)
             &&& path.directory == directory
             &&& path.leaf == entry
             &&& leaf_ok(store, e, width)
-            &&& index < leaf_cap_of(width)
+            &&& leaf == e.leaf
+            &&& ids == e.ids
+            &&& index < leaf_cap_of(width, ids)
             &&& leaf + PAGE <= u64::MAX
-            &&& store.owns((leaf_arrays(leaf, width).1 + width * index) as int, width)
-            &&& spot_edge(store, spot, width).1 == bytes_of(store.owned(), (leaf_arrays(leaf, width).1 + width * index) as nat, width as nat)
+            &&& store.owns((leaf_arrays(leaf, width, ids).1 + width * index) as int, width)
+            &&& spot_edge(store, spot, width).1 == bytes_of(store.owned(), (leaf_arrays(leaf, width, ids).1 + width * index) as nat, width as nat)
         },
 {
-    if let (Tier::Hub { count, directory: top }, Spot::Leaf { directory, entry, leaf, index }) = (head.tier, spot) {
+    if let (Tier::Hub { count, directory: top }, Spot::Leaf { directory, entry, leaf, index, ids }) = (head.tier, spot) {
         let path = lemma_path_of(store, top as int, directory, entry);
         lemma_path(store, top as int, count as int, width, path);
         let e = entry_in(store, directory as int, entry as int);
         let n = e.sorted + e.tail;
-        lemma_leaf(width, n);
-        crate::bucket::run::lemma_item_bounds(leaf_arrays(leaf, width), n, width, index as int);
-        let at = leaf_arrays(leaf, width).1 + width * index;
+        lemma_leaf(width, n, ids);
+        crate::bucket::run::lemma_item_bounds(leaf_arrays(leaf, width, ids), n, width, index as int);
+        let at = leaf_arrays(leaf, width, ids).1 + width * index;
         assert forall|x: nat| at <= x < at + width implies #[trigger] store.owned().dom().contains(x) by {
             assert(leaf <= x < leaf + PAGE);
         }
@@ -685,13 +690,13 @@ pub(in crate::bucket) proof fn lemma_flat_most<A>(seqs: Seq<Seq<A>>, most: int)
     }
 }
 
-/// A right hub holds at most a quarter as many edges as its pages have bytes: a leaf holds at
-/// most a page's quarter, and the leaves are pages of their own.
+/// A right hub holds at most half as many edges as its pages have bytes: a leaf holds at
+/// most half a page's, and the leaves are pages of their own.
 pub(in crate::bucket) proof fn lemma_hub_few<M: Memory>(store: &Store<M>, head: Head, width: int)
     requires
         hub_held(store, head, width),
     ensures
-        4 * hub_edges_of(store, head, width).len() <= hub_set(store, head).len(),
+        2 * hub_edges_of(store, head, width).len() <= hub_set(store, head).len(),
 {
     if let Tier::Hub { count, directory } = head.tier {
         let top = directory as int;
@@ -717,19 +722,21 @@ pub(in crate::bucket) proof fn lemma_hub_few<M: Memory>(store: &Store<M>, head: 
         }
         vstd::set_lib::lemma_len_subset(pages_set(ls), hub_set(store, head));
         let es = leaves.map_values(|e: Entry| leaf_edges(store, e, width));
-        assert forall|i: int| 0 <= i < es.len() implies #[trigger] es[i].len() <= 1024 by {
+        assert forall|i: int| 0 <= i < es.len() implies #[trigger] es[i].len() <= 2048 by {
             let e = leaves[i];
             assert(leaf_ok(store, e, width));
-            let cap = leaf_cap_of(width);
-            assert(cap == 4032int / (4 + width));
-            assert(cap <= 1008) by (nonlinear_arith)
+            let cap = leaf_cap_of(width, e.ids);
+            let z = e.ids.size();
+            assert(cap == 4032int / (z + width));
+            assert(cap <= 2016) by (nonlinear_arith)
                 requires
                     0 <= width,
-                    cap == 4032int / (4 + width);
+                    z >= 2,
+                    cap == 4032int / (z + width);
             assert(es[i] == leaf_edges(store, e, width));
             assert(es[i].len() == e.sorted + e.tail);
         }
-        lemma_flat_most(es, 1024);
+        lemma_flat_most(es, 2048);
     }
 }
 
@@ -754,7 +761,7 @@ pub(in crate::bucket) proof fn lemma_spot_run<M: Memory>(store: &Store<M>, head:
         lemma_path(store, top as int, count as int, width, path);
         let e = entry_in(store, directory as int, entry as int);
         let i = path_pos(store, top as int, path);
-        lemma_leaf(width, e.sorted + e.tail);
+        lemma_leaf(width, e.sorted + e.tail, e.ids);
         let ls = hub_leaves(store, top as int).map_values(|e: Entry| leaf_edges(store, e, width));
         let run = spot_run(store, spot, width);
         assert(ls[i] == run);

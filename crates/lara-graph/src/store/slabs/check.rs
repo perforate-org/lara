@@ -772,10 +772,6 @@ impl Slabs {
         )
     )]
     #[expect(
-        clippy::manual_is_multiple_of,
-        reason = "Verus has no specification of `is_multiple_of`"
-    )]
-    #[expect(
         clippy::too_many_lines,
         reason = "most of the lines are the proof that a free list left whole is taken back as it was"
     )]

@@ -276,6 +276,18 @@ pub(crate) open spec fn u16_bytes(x: u16) -> Seq<u8> {
     seq![(x & 0xff) as u8, ((x >> 8) & 0xff) as u8]
 }
 
+/// The first two of the four bytes of a `u32` below 2^16 are its two as a `u16`.
+pub(crate) proof fn lemma_u32_low(x: u32)
+    requires
+        x < 0x1_0000,
+    ensures
+        u32_bytes(x).subrange(0, 2) == u16_bytes(x as u16),
+{
+    assert((x & 0xff) as u8 == ((x as u16) & 0xff) as u8 && ((x >> 8) & 0xff) as u8 == (((x as u16) >> 8) & 0xff) as u8) by (bit_vector)
+        requires x < 0x1_0000u32;
+    assert(u32_bytes(x).subrange(0, 2) =~= u16_bytes(x as u16));
+}
+
 /// A `u16`'s bytes spell it back, and two bytes are those of what they spell.
 pub(crate) proof fn lemma_u16()
     ensures
@@ -515,6 +527,276 @@ pub(crate) fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
 ))]
 pub(crate) fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
     put(bytes, at, &u64_to(value));
+}
+
+/// `x`'s first `n` bytes, least significant first, the rest cleared.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        forall|k: int| 0 <= k < 8 ==> #[trigger] ((r >> (8 * k) as u64) & 0xff)
+            == if k < n { (x >> (8 * k) as u64) & 0xff } else { 0 },
+))]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "a mask and an and; out of line, the call costs more than they do"
+)]
+#[expect(clippy::as_conversions, reason = "a count of bytes below 8 widens")]
+const fn low_bytes(x: u64, n: usize) -> u64 {
+    let mask = if n >= 8 {
+        u64::MAX
+    } else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = n as u64;
+            assert(t < 8 ==> 1u64 << (8 * t) >= 1) by (bit_vector);
+        }
+        (1u64 << (8 * n as u64)) - 1
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_low_bytes(x, mask, if n >= 8 { 8 } else { n as u64 });
+    }
+    x & mask
+}
+
+/// `raw`'s first `room` bytes, the rest cleared: masked a word at a time.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        forall|i: int| 0 <= i < 20 ==> #[trigger] r@[i] == if i < room { raw@[i] } else { 0u8 },
+))]
+#[expect(
+    clippy::implicit_saturating_sub,
+    reason = "Verus has no specification of `usize::saturating_sub`"
+)]
+pub(crate) fn kept(raw: [u8; 20], room: usize) -> [u8; 20] {
+    let [
+        a0,
+        a1,
+        a2,
+        a3,
+        a4,
+        a5,
+        a6,
+        a7,
+        a8,
+        a9,
+        a10,
+        a11,
+        a12,
+        a13,
+        a14,
+        a15,
+        a16,
+        a17,
+        a18,
+        a19,
+    ] = raw;
+    let (s0, s1, s2) = (
+        [a0, a1, a2, a3, a4, a5, a6, a7],
+        [a8, a9, a10, a11, a12, a13, a14, a15],
+        [a16, a17, a18, a19, 0, 0, 0, 0],
+    );
+    let n1 = if room > 8 { room - 8 } else { 0 };
+    let n2 = if room > 16 { room - 16 } else { 0 };
+    let (w0, w1, w2) = (u64_from(s0), u64_from(s1), u64_from(s2));
+    let (x0, x1, x2) = (low_bytes(w0, room), low_bytes(w1, n1), low_bytes(w2, n2));
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = u64_to(x0);
+    let [b8, b9, b10, b11, b12, b13, b14, b15] = u64_to(x1);
+    let [b16, b17, b18, b19, _, _, _, _] = u64_to(x2);
+    let r = [
+        b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19,
+    ];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_words_kept(raw@, r@, (s0@, s1@, s2@), (x0, x1, x2), room as int);
+    }
+    r
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Byte `k` of `x` masked by `mask`, its first `n` bytes, is byte `k` of `x` below `n`, else 0.
+proof fn lemma_low_bytes(x: u64, mask: u64, n: u64)
+    requires
+        n <= 8,
+        mask == if n >= 8 { 0xffff_ffff_ffff_ffffu64 } else { ((1u64 << (8 * n)) - 1) as u64 },
+    ensures
+        forall|k: int| 0 <= k < 8 ==> #[trigger] (((x & mask) >> (8 * k) as u64) & 0xff)
+            == if k < n { (x >> (8 * k) as u64) & 0xff } else { 0 },
+{
+    if n == 0 {
+        assert(1u64 << 0u64 == 0x1u64) by (bit_vector);
+        assert((8 * n) as u64 == 0u64);
+        assert(mask == 0x0u64);
+        assert(((x & 0x0u64) >> 0u64) & 0xff == 0 && ((x & 0x0u64) >> 8u64) & 0xff == 0 && ((x & 0x0u64) >> 16u64) & 0xff == 0 && ((x & 0x0u64) >> 24u64) & 0xff == 0 && ((x & 0x0u64) >> 32u64) & 0xff == 0 && ((x & 0x0u64) >> 40u64) & 0xff == 0 && ((x & 0x0u64) >> 48u64) & 0xff == 0 && ((x & 0x0u64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 1 {
+        assert(1u64 << 8u64 == 0x100u64) by (bit_vector);
+        assert((8 * n) as u64 == 8u64);
+        assert(mask == 0xffu64);
+        assert(((x & 0xffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffu64) >> 8u64) & 0xff == 0 && ((x & 0xffu64) >> 16u64) & 0xff == 0 && ((x & 0xffu64) >> 24u64) & 0xff == 0 && ((x & 0xffu64) >> 32u64) & 0xff == 0 && ((x & 0xffu64) >> 40u64) & 0xff == 0 && ((x & 0xffu64) >> 48u64) & 0xff == 0 && ((x & 0xffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 2 {
+        assert(1u64 << 16u64 == 0x10000u64) by (bit_vector);
+        assert((8 * n) as u64 == 16u64);
+        assert(mask == 0xffffu64);
+        assert(((x & 0xffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffu64) >> 16u64) & 0xff == 0 && ((x & 0xffffu64) >> 24u64) & 0xff == 0 && ((x & 0xffffu64) >> 32u64) & 0xff == 0 && ((x & 0xffffu64) >> 40u64) & 0xff == 0 && ((x & 0xffffu64) >> 48u64) & 0xff == 0 && ((x & 0xffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 3 {
+        assert(1u64 << 24u64 == 0x1000000u64) by (bit_vector);
+        assert((8 * n) as u64 == 24u64);
+        assert(mask == 0xffffffu64);
+        assert(((x & 0xffffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffffffu64) >> 24u64) & 0xff == 0 && ((x & 0xffffffu64) >> 32u64) & 0xff == 0 && ((x & 0xffffffu64) >> 40u64) & 0xff == 0 && ((x & 0xffffffu64) >> 48u64) & 0xff == 0 && ((x & 0xffffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 4 {
+        assert(1u64 << 32u64 == 0x100000000u64) by (bit_vector);
+        assert((8 * n) as u64 == 32u64);
+        assert(mask == 0xffffffffu64);
+        assert(((x & 0xffffffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffffffffu64) >> 24u64) & 0xff == (x >> 24u64) & 0xff && ((x & 0xffffffffu64) >> 32u64) & 0xff == 0 && ((x & 0xffffffffu64) >> 40u64) & 0xff == 0 && ((x & 0xffffffffu64) >> 48u64) & 0xff == 0 && ((x & 0xffffffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 5 {
+        assert(1u64 << 40u64 == 0x10000000000u64) by (bit_vector);
+        assert((8 * n) as u64 == 40u64);
+        assert(mask == 0xffffffffffu64);
+        assert(((x & 0xffffffffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffffffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffffffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffffffffffu64) >> 24u64) & 0xff == (x >> 24u64) & 0xff && ((x & 0xffffffffffu64) >> 32u64) & 0xff == (x >> 32u64) & 0xff && ((x & 0xffffffffffu64) >> 40u64) & 0xff == 0 && ((x & 0xffffffffffu64) >> 48u64) & 0xff == 0 && ((x & 0xffffffffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 6 {
+        assert(1u64 << 48u64 == 0x1000000000000u64) by (bit_vector);
+        assert((8 * n) as u64 == 48u64);
+        assert(mask == 0xffffffffffffu64);
+        assert(((x & 0xffffffffffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffffffffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffffffffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffffffffffffu64) >> 24u64) & 0xff == (x >> 24u64) & 0xff && ((x & 0xffffffffffffu64) >> 32u64) & 0xff == (x >> 32u64) & 0xff && ((x & 0xffffffffffffu64) >> 40u64) & 0xff == (x >> 40u64) & 0xff && ((x & 0xffffffffffffu64) >> 48u64) & 0xff == 0 && ((x & 0xffffffffffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 7 {
+        assert(1u64 << 56u64 == 0x100000000000000u64) by (bit_vector);
+        assert((8 * n) as u64 == 56u64);
+        assert(mask == 0xffffffffffffffu64);
+        assert(((x & 0xffffffffffffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffffffffffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffffffffffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffffffffffffffu64) >> 24u64) & 0xff == (x >> 24u64) & 0xff && ((x & 0xffffffffffffffu64) >> 32u64) & 0xff == (x >> 32u64) & 0xff && ((x & 0xffffffffffffffu64) >> 40u64) & 0xff == (x >> 40u64) & 0xff && ((x & 0xffffffffffffffu64) >> 48u64) & 0xff == (x >> 48u64) & 0xff && ((x & 0xffffffffffffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 8 {
+        assert(mask == 0xffff_ffff_ffff_ffffu64);
+        assert(((x & 0xffff_ffff_ffff_ffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 24u64) & 0xff == (x >> 24u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 32u64) & 0xff == (x >> 32u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 40u64) & 0xff == (x >> 40u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 48u64) & 0xff == (x >> 48u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 56u64) & 0xff == (x >> 56u64) & 0xff) by (bit_vector);
+    }
+    assert forall|k: int| 0 <= k < 8 implies #[trigger] (((x & mask) >> (8 * k) as u64) & 0xff)
+        == if k < n { (x >> (8 * k) as u64) & 0xff } else { 0 } by {
+        assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7);
+    }
+}
+
+/// Twenty bytes from three words: each of `raw`'s words (the third padded) masked to its share
+/// of `room` and spelled back into `r` keep `raw`'s first `room` bytes and clear the rest.
+proof fn lemma_words_kept(raw: Seq<u8>, r: Seq<u8>, s: (Seq<u8>, Seq<u8>, Seq<u8>), x: (u64, u64, u64), room: int)
+    requires
+        raw.len() == 20,
+        r.len() == 20,
+        s.0.len() == 8 && s.1.len() == 8 && s.2.len() == 8,
+        forall|k: int| 0 <= k < 8 ==> #[trigger] s.0[k] == raw[k],
+        forall|k: int| 0 <= k < 8 ==> #[trigger] s.1[k] == raw[8 + k],
+        forall|k: int| 0 <= k < 4 ==> #[trigger] s.2[k] == raw[16 + k],
+        forall|k: int| 0 <= k < 8 ==> #[trigger] ((x.0 >> (8 * k) as u64) & 0xff)
+            == if k < room { (u64_of(s.0) >> (8 * k) as u64) & 0xff } else { 0 },
+        forall|k: int| 0 <= k < 8 ==> #[trigger] ((x.1 >> (8 * k) as u64) & 0xff)
+            == if k < room - 8 { (u64_of(s.1) >> (8 * k) as u64) & 0xff } else { 0 },
+        forall|k: int| 0 <= k < 8 ==> #[trigger] ((x.2 >> (8 * k) as u64) & 0xff)
+            == if k < room - 16 { (u64_of(s.2) >> (8 * k) as u64) & 0xff } else { 0 },
+        forall|k: int| 0 <= k < 8 ==> r[k] == #[trigger] u64_bytes(x.0)[k],
+        forall|k: int| 0 <= k < 8 ==> r[8 + k] == #[trigger] u64_bytes(x.1)[k],
+        forall|k: int| 0 <= k < 4 ==> r[16 + k] == #[trigger] u64_bytes(x.2)[k],
+    ensures
+        forall|i: int| 0 <= i < 20 ==> #[trigger] r[i] == if i < room { raw[i] } else { 0u8 },
+{
+    lemma_u64();
+    lemma_u64_byte(s.0);
+    lemma_u64_byte(s.1);
+    lemma_u64_byte(s.2);
+    lemma_u64_byte(u64_bytes(x.0));
+    lemma_u64_byte(u64_bytes(x.1));
+    lemma_u64_byte(u64_bytes(x.2));
+    assert forall|i: int| 0 <= i < 20 implies #[trigger] r[i] == if i < room { raw[i] } else { 0u8 } by {
+        if i < 8 {
+            assert(r[i] == u64_bytes(x.0)[i]);
+            assert(s.0[i] == raw[i]);
+        } else if i < 16 {
+            let k = i - 8;
+            assert(r[8 + k] == u64_bytes(x.1)[k]);
+            assert(s.1[k] == raw[8 + k]);
+        } else {
+            let k = i - 16;
+            assert(r[16 + k] == u64_bytes(x.2)[k]);
+            assert(s.2[k] == raw[16 + k]);
+        }
+    }
+}
+
+} // verus!
+
+/// Whether `a` and `b` hold the same bytes: eight at a time, then one at a time.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (a@ == b@),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "in bounds, as Verus proves; the compiler drops the checks"
+)]
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    // Bound: slice: `n` is the length of `a`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= n,
+            n == a@.len(),
+            n == b@.len(),
+            a@.subrange(0, i as int) == b@.subrange(0, i as int),
+        decreases n - i,
+    ))]
+    while i < n {
+        if n - i >= 8 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_u64();
+                let (wa, wb) = (a@.subrange(i as int, i + 8), b@.subrange(i as int, i + 8));
+                assert(u64_bytes(u64_of(wa)) == wa && u64_bytes(u64_of(wb)) == wb);
+            }
+            if u64_at(a, i) != u64_at(b, i) {
+                return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(a@.subrange(i as int, i + 8) == b@.subrange(i as int, i + 8));
+                assert(a@.subrange(0, i + 8) =~= a@.subrange(0, i as int) + a@.subrange(i as int, i + 8));
+                assert(b@.subrange(0, i + 8) =~= b@.subrange(0, i as int) + b@.subrange(i as int, i + 8));
+            }
+            i += 8;
+        } else {
+            if a[i] != b[i] {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(a@[i as int] != b@[i as int]);
+                }
+                return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(a@.subrange(0, i + 1) =~= a@.subrange(0, i as int).push(a@[i as int]));
+                assert(b@.subrange(0, i + 1) =~= b@.subrange(0, i as int).push(b@[i as int]));
+            }
+            i += 1;
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(a@ =~= a@.subrange(0, i as int));
+        assert(b@ =~= b@.subrange(0, i as int));
+    }
+    true
 }
 
 #[cfg(test)]
