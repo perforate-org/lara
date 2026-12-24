@@ -1,30 +1,12 @@
 //! A hub's directory through every place it takes as the hub grows: the nook at the end of its
 //! first leaf's page, slab extents of 128 to 2048 bytes, then a page of its own, and back down as
-//! its edges go. Built without the library's test configuration, so the directory sizes are the
-//! real ones.
-#![expect(
-    clippy::unwrap_used,
-    reason = "a test stops at the first thing it did not expect"
-)]
+//! its edges go.
 
-extern crate alloc;
-
+use crate::Rng;
 use alloc::collections::BTreeMap;
 use lara_graph::low_level::LowLevelMut;
 use lara_graph::low_level::Width;
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
-
-/// A small deterministic generator (xorshift).
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % n
-    }
-}
 
 /// How many times each target is an edge of the hub's node.
 type Model = BTreeMap<u32, u32>;

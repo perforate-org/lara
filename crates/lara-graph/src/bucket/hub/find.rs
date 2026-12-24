@@ -342,7 +342,7 @@ pub(super) fn tail_position(bytes: &[u8; TAIL_BYTES], n: usize, target: u32) -> 
     reason = "in bounds, as Verus proves; the compiler drops the checks"
 )]
 #[inline]
-fn tail_word(bytes: &[u8; TAIL_BYTES], k: usize) -> u32 {
+pub(super) fn tail_word(bytes: &[u8; TAIL_BYTES], k: usize) -> u32 {
     let at = k * 4;
     let word = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
     #[cfg(verus_keep_ghost)]
