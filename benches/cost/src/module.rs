@@ -7,9 +7,12 @@ use std::ops::{AddAssign, Div};
 use lara_graph_cost::{Count, Op};
 use wasmtime::{Config, Engine, Instance, Store, TypedFunc};
 
+/// Why a command stopped.
+pub(crate) type Failure = Box<dyn Error + Send + Sync>;
+
 /// More fuel than any one call burns. wasmtime burns one for almost every instruction, and by the
 /// byte for a bulk copy.
-const TANK: u64 = 1 << 62;
+pub(crate) const TANK: u64 = 1 << 62;
 
 /// What an operation took.
 #[derive(Clone, Copy, Debug, Default)]
@@ -53,6 +56,31 @@ impl fmt::Display for Cost {
     }
 }
 
+/// The module, compiled to count the instructions it runs.
+pub(crate) struct Program {
+    module: wasmtime::Module,
+}
+
+impl Program {
+    /// The module at `path`.
+    pub(crate) fn load(path: &str) -> Result<Self, Failure> {
+        let mut config = Config::new();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config)?;
+        let module = wasmtime::Module::from_file(&engine, path)?;
+        Ok(Self { module })
+    }
+
+    /// The module with a memory of its own, and a full tank.
+    pub(crate) fn instance(&self) -> wasmtime::Result<(Store<()>, Instance)> {
+        let mut store = Store::new(self.module.engine(), ());
+        store.set_fuel(TANK)?;
+        let instance = Instance::new(&mut store, &self.module, &[])?;
+        Ok((store, instance))
+    }
+}
+
+/// The module with a hub and its peers.
 pub(crate) struct Module {
     store: Store<()>,
     run: TypedFunc<(u32, u32), u32>,
@@ -61,14 +89,8 @@ pub(crate) struct Module {
 
 impl Module {
     /// The module at `path`, with a graph of `nodes` nodes.
-    pub(crate) fn load(path: &str, nodes: u32) -> Result<Self, Box<dyn Error>> {
-        let mut config = Config::new();
-        config.consume_fuel(true);
-        let engine = Engine::new(&config)?;
-        let module = wasmtime::Module::from_file(&engine, path)?;
-        let mut store = Store::new(&engine, ());
-        store.set_fuel(TANK)?;
-        let instance = Instance::new(&mut store, &module, &[])?;
+    pub(crate) fn load(path: &str, nodes: u32) -> Result<Self, Failure> {
+        let (mut store, instance) = Program::load(path)?.instance()?;
         let run = instance.get_typed_func(&mut store, "run")?;
         let count = instance.get_typed_func(&mut store, "count")?;
         let start: TypedFunc<u32, ()> = instance.get_typed_func(&mut store, "start")?;
@@ -76,7 +98,7 @@ impl Module {
         Ok(Self { store, run, count })
     }
 
-    fn counts(&mut self) -> Result<[u64; Count::ALL.len()], Box<dyn Error>> {
+    fn counts(&mut self) -> Result<[u64; Count::ALL.len()], Failure> {
         let mut counts = [0; Count::ALL.len()];
         for (slot, of) in counts.iter_mut().zip(Count::ALL) {
             *slot = self.count.call(&mut self.store, of.code())?;
@@ -85,7 +107,7 @@ impl Module {
     }
 
     /// What `op` takes on the edge from the hub to `peer`.
-    pub(crate) fn run(&mut self, op: Op, peer: u32) -> Result<Cost, Box<dyn Error>> {
+    pub(crate) fn run(&mut self, op: Op, peer: u32) -> Result<Cost, Failure> {
         let before = self.counts()?;
         self.store.set_fuel(TANK)?;
         let met = self.run.call(&mut self.store, (op.code(), peer))?;

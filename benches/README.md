@@ -118,11 +118,23 @@ those.
 - `degrees`: every operation at degrees from 1 to 60,000, with its instructions, reads, bytes read,
   writes and bytes written;
 - `worst`: the mean and the worst insertion and removal in each band of degrees, with edges added in
-  ascending, descending and random order.
+  ascending, descending and random order;
+- `search`: the sequences of steps that make a step dearest. The tables above hold what someone
+  thought to measure; this looks for what nobody did.
 
 ```sh
 cd benches/cost
 rustup target add wasm32-unknown-unknown
 ./run.sh                             # both tables, in target/cost: seconds, once wasmtime is built
 ./run.sh target/after target/cost    # again after a change, and the lines that differ
+target/runner/lara-graph-cost search \
+  target/wasm32-unknown-unknown/release/lara_graph_cost.wasm 6000 1    # 6,000 sequences, seed 1: a minute
 ```
+
+`search` changes sequences at random and keeps, for each step, width of value and band of degrees,
+the one that made it dearest, to change further (as
+[PerfFuzz](https://wcventure.github.io/FuzzingPaper/Paper/ISSTA18_PerfFuzz.pdf) does with inputs). It
+prints those furthest above what the same step takes in graphs of random edges, each cut down to
+what matters. One seed always prints the same. A line is a lead, not a fault: a node of 60 labels
+has more to look through than one of a single label. What to look for is work that grows faster
+than the graph's shape explains, or that stays after the edges behind it are gone.

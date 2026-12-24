@@ -69,6 +69,20 @@ impl Left {
         }
     }
 
+    /// What taking away `removed` edges of `width`, or none, left of `bucket`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            width.size() <= crate::edge::MAX_WIDTH,
+    ))]
+    #[inline]
+    pub(in crate::graph) fn after(bucket: &Bucket, width: Width, removed: u32) -> Self {
+        if removed > 0 {
+            Self::of(bucket, width)
+        } else {
+            Self::kept(bucket)
+        }
+    }
+
     /// Whether the removal left a bucket of no edges in the record.
     #[inline]
     pub(in crate::graph) const fn is_empty(self) -> bool {
@@ -135,7 +149,9 @@ impl<M: Memory> Graph<M> {
     #[inline]
     pub(in crate::graph) fn tidy_end(&mut self, node: NodeId, key: Key, left: Left) {
         match left {
-            Left::Empty => self.drop_empty(node, key),
+            Left::Empty => {
+                self.drop_empty(node, key);
+            }
             Left::Roomy => self.refit(node, key),
             Left::Gone | Left::Held => {}
         }
@@ -208,22 +224,25 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Drops `node`'s bucket of `key` from its record if removals left it empty and in its head,
-    /// the graph's edges as they were.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
+    /// the graph's edges as they were, and returns whether it did.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
         ensures
             final(self).tidied(old(self)),
+            r ==> node.number() < old(self).nodes()
+                && final(self).heads@[node.number() as int].len() + 1 == old(self).heads@[node.number() as int].len(),
+            !r ==> *final(self) == *old(self),
     ))]
-    fn drop_empty(&mut self, node: NodeId, key: Key) {
+    pub(super) fn drop_empty(&mut self, node: NodeId, key: Key) -> bool {
         let Some(record) = Record::read(&self.store, node.id()) else {
-            return;
+            return false;
         };
         let Some(bucket) = self.find_key(&record, key) else {
-            return;
+            return false;
         };
         if !bucket.in_head() || bucket.count() != 0 {
-            return;
+            return false;
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -248,12 +267,13 @@ impl<M: Memory> Graph<M> {
                 self.lemma_settled(old(self));
             }
         }
+        dropped
     }
 
     /// Moves `bucket`, node `node`'s of `key`, to a smaller place if removals left it far from
-    /// full, the graph's edges as they were; a hub checks the leaf where the edge `hint.1` was
-    /// removed.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>, Ghost(keep): Ghost<(int, Key, Spot)>
+    /// full, the graph's edges as they were, and gives it back; a hub checks the leaf where the
+    /// edge `hint.1` was removed.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>, Ghost(keep): Ghost<(int, Key, Spot)>
         requires
             sound(&old(self).store, &old(self).labels, old(self).heads@),
             old(self).scratch.ready(),
@@ -277,9 +297,11 @@ impl<M: Memory> Graph<M> {
             marks_kept(&final(self).store, &old(self).store),
             final(self).store.nodes() == old(self).store.nodes(),
             has_key(final(self).heads@, node, key),
+            r == bucket_at(&final(self).store, final(self).heads@, node, key_at(final(self).heads@, node, key)),
+            r.edges_in(&final(self).store, hint.0).to_multiset() == bucket.edges_in(&old(self).store, hint.0).to_multiset(),
             kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]
-    pub(in crate::graph) fn settle_at(&mut self, bucket: Bucket, hint: (Width, Removed)) {
+    pub(in crate::graph) fn settle_at(&mut self, bucket: Bucket, hint: (Width, Removed)) -> Bucket {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_bucket_of(node, key);
@@ -290,13 +312,14 @@ impl<M: Memory> Graph<M> {
             proof! {
                 lemma_kept_all(&self.store, &self.labels, self.heads@, (node, key), keep);
             }
-            return;
+            return bucket;
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s0 = self.store;
             let ghost h0 = self.heads@;
             let ghost i = key_at(h0, node, key);
+            let ghost was = bucket;
             self.lemma_bucket_of(node, key);
         }
         let mut bucket = bucket;
@@ -305,6 +328,13 @@ impl<M: Memory> Graph<M> {
         bucket.shrink(&mut self.store, &mut self.scratch, hint);
         #[cfg(verus_keep_ghost)]
         proof! {
+            bucket.lemma_took_all_parts(&self.store, &s0, node, was, hint.0, Seq::empty());
+            assert(bucket.edges_in(&self.store, hint.0).to_multiset() =~= was.edges_in(&s0, hint.0).to_multiset()) by {
+                broadcast use vstd::seq_lib::group_to_multiset_ensures;
+                broadcast use vstd::multiset::group_multiset_axioms;
+                assert(Seq::<(u32, Seq<u8>)>::empty().to_multiset().len() == 0);
+                assert(Seq::<(u32, Seq<u8>)>::empty().to_multiset() =~= vstd::multiset::Multiset::empty());
+            }
             lemma_took_all(&self.store, &s0, &self.labels, h0, (node, i), bucket, Seq::empty());
             self.heads@ = edit(h0, node, i, bucket.head_of());
             lemma_edit_keys(&self.labels, h0, node, i, bucket.head_of());
@@ -318,6 +348,7 @@ impl<M: Memory> Graph<M> {
             }
             lemma_kept_spot(&self.store, &s0, &self.labels, h0, (node, i), bucket, keep);
         }
+        bucket
     }
 }
 
@@ -345,6 +376,21 @@ impl<M: Memory> Graph<M> {
         &&& forall|l: Label| #[trigger] self.width_of(l) == before.width_of(l)
         &&& self.keeps_nodes(before)
         &&& self.nodes() == before.nodes()
+    }
+
+    /// Nodes kept twice are kept.
+    pub(in crate::graph) proof fn lemma_nodes_kept(&self, mid: &Self, before: &Self)
+        requires
+            self.keeps_nodes(mid),
+            mid.keeps_nodes(before),
+            mid.nodes() == before.nodes(),
+        ensures
+            self.keeps_nodes(before),
+    {
+        assert forall|n: NodeId| n.number() < before.nodes()
+            implies #[trigger] self.state(n) == before.state(n) && self.labels_of(n) == before.labels_of(n) by {
+            assert(mid.state(n) == before.state(n) && mid.labels_of(n) == before.labels_of(n));
+        }
     }
 
     /// The graph is right again once its store changed but for the edges.

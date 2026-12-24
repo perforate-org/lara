@@ -19,9 +19,7 @@ use super::{
 use super::{LIST, MOST};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::NAME;
-#[cfg(verus_keep_ghost)]
-use crate::bucket::{_VERUS_VERIFIED_peek_count, _VERUS_VERIFIED_peek_key};
-use crate::bucket::{Bucket, FULL, Head, Place, Slot, key_in, peek_count, peek_key};
+use crate::bucket::{Bucket, FULL, Head, Place, Slot, key_in, peek_count};
 use crate::edge::Key;
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
@@ -1542,10 +1540,6 @@ const FRONT: usize = 2 * MOST as usize + FULL + 1;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const WIDE: usize = 176;
 
-/// Bytes copied at once when entries move.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-const PART: usize = 256;
-
 /// The bytes before the heads of a list of `count`: their sizes, and the hints the record lacks.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1749,6 +1743,7 @@ fn head_bytes<M: Memory>(
     ensures
         final(buf)@.len() == old(buf)@.len(),
         r matches Some(len) && front_read(store, *list, final(buf)@, len as int),
+        want + FULL <= old(buf)@.len() && want <= size_of(list.class.id()) ==> want <= r.unwrap(),
 ))]
 #[expect(clippy::as_conversions, reason = "a list's bytes fit a page")]
 fn peek_to<M: Memory>(store: &Store<M>, list: &List, buf: &mut [u8], want: usize) -> Option<usize> {
@@ -1849,6 +1844,10 @@ const SMALLEST: usize = 16;
 #[expect(clippy::as_conversions, reason = "a byte widens")]
 const KEPT: usize = 2 * MOST as usize - HINTS + FULL;
 
+/// Bytes copied at once when entries move.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const PART: usize = 256;
+
 /// A started walk's list and its first bytes.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 struct Started {
@@ -1860,11 +1859,18 @@ struct Started {
     len: usize,
 }
 
-/// The heads of a short packed list, read one by one, each from its bytes alone.
+/// Bytes of a list of as many heads as the record hints at, each full, and a full head.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const SHORT: usize = HINTS + (HINTS + 1) * FULL;
+
+/// The heads of a short packed list, its bytes read at once: given one by one, each from its
+/// bytes alone.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct ShortHeads {
     /// The list.
     list: List,
+    /// Its bytes, read at once.
+    bytes: [u8; SHORT],
     /// The index of the next head.
     index: usize,
     /// Its offset.
@@ -1877,6 +1883,8 @@ pub(crate) struct ShortHeads {
 pub(crate) struct Walk {
     /// The walk, once started.
     started: Option<Started>,
+    /// The bytes read last past the list's first.
+    further: Option<walk::Further>,
     /// The index of the head after the last one stepped to.
     index: usize,
     /// Its offset.
@@ -1892,6 +1900,11 @@ impl Walk {
         self.started is None
     }
 
+    /// The list the walk is of, once started.
+    pub(super) closed spec fn list_of(self) -> List {
+        self.started.unwrap().list
+    }
+
     /// The walk, once started, is of the list a record's `bytes` name, right in `store`: it keeps
     /// the list's first bytes as `store` holds them and where its next head is.
     pub(crate) closed spec fn on<M: Memory>(self, store: &Store<M>, bytes: Seq<u8>) -> bool {
@@ -1904,6 +1917,7 @@ impl Walk {
                 &&& front_read(store, list, w.bytes@, w.len as int)
                 &&& self.index <= list.count
                 &&& self.offset == offset_in(ext, list.count as int, self.index as int)
+                &&& self.further matches Some(f) ==> f.on(ext)
             },
         }
     }
@@ -1922,6 +1936,14 @@ impl ShortHeads {
         &&& self.list.count <= HINTS
         &&& self.index <= self.list.count
         &&& self.offset == self.list.offset(store, self.index as int)
+        &&& self.whole(store)
+    }
+
+    /// The list's bytes in hand are all it uses.
+    closed spec fn whole<M: Memory>(self, store: &Store<M>) -> bool {
+        &&& self.list.used + FULL <= self.bytes@.len()
+        &&& self.list.used <= self.list.ext(store).len()
+        &&& forall|k: int| 0 <= k < self.list.used ==> #[trigger] self.bytes@[k] == self.list.ext(store)[k]
     }
 
     /// The next head's index.
@@ -1934,8 +1956,9 @@ impl ShortHeads {
         self.list.count as int
     }
 
-    /// The heads of a list the record's `bytes` name, yet to be read.
-    pub(crate) closed spec fn from(self, bytes: Seq<u8>) -> bool {
+    /// The heads of a list the record's `bytes` name, its bytes read from `store`, none yet given.
+    pub(crate) closed spec fn from<M: Memory>(self, store: &Store<M>, bytes: Seq<u8>) -> bool {
+        &&& self.whole(store)
         &&& super::is_packed(bytes)
         &&& self.list.named(bytes)
         &&& self.list.count <= HINTS
@@ -1951,7 +1974,7 @@ impl super::Record {
             self.read_from(store),
             self.lists_owned(store),
             ranked(store, self.node_of(), heads),
-            short.from(self.front()),
+            short.from(store, self.front()),
         ensures
             short.wf(store, heads),
             short.index_of() == 0,

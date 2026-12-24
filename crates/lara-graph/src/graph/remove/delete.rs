@@ -10,6 +10,8 @@ use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::lemma_in_state_has;
 #[cfg(verus_keep_ghost)]
+use crate::graph::model::blanked::lemma_wiped;
+#[cfg(verus_keep_ghost)]
 use crate::graph::model::stake::{lemma_drain_most, lemma_stake_most, stake};
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::*;
@@ -19,7 +21,7 @@ use crate::node::columns::Column;
 use crate::node::{NodeState, Progress};
 use crate::record::{MARK, Record};
 #[cfg(verus_keep_ghost)]
-use crate::record::{places, same_front};
+use crate::record::{held, places, same_front};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
@@ -79,6 +81,11 @@ impl<M: Memory> Graph<M> {
 }
 
 } // verus!
+
+/// How many of a list's first heads are looked at again each time the next to drain is sought: a
+/// pass over so few is cheaper than one more to see that all are empty.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const REPEATED: u32 = 8;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
@@ -196,7 +203,7 @@ impl<M: Memory> Graph<M> {
         // Each step takes away as many halves of edges as the fuel it burns, and a right graph
         // has fewer to take than there is fuel: bytes it did not write (opened on trust) that
         // would keep the deletion going run it out.
-        let fuel0 = self.deleting(v)?;
+        let (fuel0, mut record) = self.deleting(v)?;
         let mut fuel = fuel0;
         // Bound: fuel: set from the memory's size by `deleting`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -217,6 +224,8 @@ impl<M: Memory> Graph<M> {
             forall|c: Column| #[trigger] self.column_kind_of(c) == old(self).column_kind_of(c),
             v.number() < self.nodes(),
             self.state(v) == NodeState::Deleting,
+            record.read_from(&self.store),
+            record.node_of() == v.number(),
         decreases fuel,
         ))]
         loop {
@@ -232,7 +241,7 @@ impl<M: Memory> Graph<M> {
             proof_decl! {
                 let ghost before = *self;
             }
-            let step = self.drain_node(v, budget)?;
+            let step = self.drain_node(v, budget, record)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 self.lemma_drained_then(&before, old(self), v);
@@ -243,6 +252,8 @@ impl<M: Memory> Graph<M> {
                 Progress::Remaining => {}
             }
             fuel -= u64::from(budget);
+            let (_, now) = self.deleting(v)?;
+            record = now;
         }
     }
 
@@ -285,12 +296,12 @@ impl<M: Memory> Graph<M> {
                 ==> r == Err::<Progress, Error>(Error::NotDeleting),
     ))]
     pub(crate) fn delete_step(&mut self, v: NodeId, budget: u32) -> Result<Progress, Error> {
-        let fuel = self.deleting(v)?;
+        let (fuel, record) = self.deleting(v)?;
         // A right graph runs out of edges before it runs out of fuel, so the fuel caps the
         // budget only for bytes the graph did not write (opened on trust), which could otherwise
         // keep a step going for as long as any budget lasts.
         let capped = capped(fuel, budget);
-        let step = self.drain_node(v, capped);
+        let step = self.drain_node(v, capped, record);
         #[cfg(verus_keep_ghost)]
         proof! {
             if step == Ok::<Progress, Error>(Progress::Remaining) && capped < budget {
@@ -311,6 +322,8 @@ impl<M: Memory> Graph<M> {
             old(self).inv(),
             v.number() < old(self).nodes(),
             old(self).state(v) == NodeState::Deleting,
+            record.read_from(&old(self).store),
+            record.node_of() == v.number(),
         ensures
             forall|c: Column| #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
             forall|c: Column| #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
@@ -331,9 +344,18 @@ impl<M: Memory> Graph<M> {
                 ==> final(self).held_halves() + budget <= old(self).held_halves(),
             r is Err ==> final(self).edges() == old(self).edges() && final(self).state(v) == old(self).state(v),
     ))]
-    fn drain_node(&mut self, v: NodeId, budget: u32) -> Result<Progress, Error> {
+    fn drain_node(
+        &mut self,
+        v: NodeId,
+        budget: u32,
+        mut record: Record,
+    ) -> Result<Progress, Error> {
         self.stain();
-        let mut left = budget;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            record.lemma_read_kept(&self.store, &old(self).store);
+        }
+        let (mut left, mut from) = (budget, 0);
         let mut others = Neighbors::new();
         // Bound: argument: the caller's budget, which `delete_step` caps by the fuel.
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -351,11 +373,13 @@ impl<M: Memory> Graph<M> {
             old(self).state(v) == NodeState::Deleting,
             old(self).inv(),
             left <= budget,
+            record.read_from(&self.store),
+            record.node_of() == v.number(),
             self.held_halves() + (budget - left) <= old(self).held_halves(),
         decreases left,
         ))]
         loop {
-            let Some(bucket) = self.first_full(v) else {
+            let Some(bucket) = self.next_full(v, record, &mut from) else {
                 self.unlabel(v);
                 self.mark(v, NodeState::Deleting, NodeState::Deleted);
                 #[cfg(verus_keep_ghost)]
@@ -420,6 +444,14 @@ impl<M: Memory> Graph<M> {
             proof! {
                 self.lemma_drained_then(&mid, old(self), v);
             }
+            let Some(now) = Record::read(&self.store, v.id()) else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(false);
+                }
+                return Err(Error::Corrupt);
+            };
+            record = now;
         }
     }
 
@@ -503,39 +535,189 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// The first of `v`'s buckets holding an edge, if one does.
+    /// The next of `v`'s buckets to drain, `record` being the node's as it is now, or none when no
+    /// bucket holds an edge, the heads of a list then given up.
+    ///
+    /// The heads of a tree are drained from the last on, the empty ones past it leaving the
+    /// record: no head is looked at again once it is empty, and none moves to close a gap. Those
+    /// of a list stay as they empty and go at once with the last, `from` being where to look from:
+    /// past heads found empty before.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            self.inv(),
-            v.number() < self.nodes(),
+            old(self).inv(),
+            v.number() < old(self).nodes(),
+            record.read_from(&old(self).store),
+            record.node_of() == v.number(),
         ensures
-            r matches Some(b) ==> exists|j: int| is_at(self.heads@, v.number() as int, j)
-                && b == bucket_at(&self.store, self.heads@, v.number() as int, j)
-                && #[trigger] bucket_at(&self.store, self.heads@, v.number() as int, j)
-                    .edges_in(&self.store, width_at(&self.labels, self.heads@, v.number() as int, j)).len() > 0,
-            r is None ==> self.bare(v),
+            final(self).tidied(old(self)),
+            r matches Some(b) ==> exists|j: int| is_at(final(self).heads@, v.number() as int, j)
+                && b == bucket_at(&final(self).store, final(self).heads@, v.number() as int, j)
+                && #[trigger] bucket_at(&final(self).store, final(self).heads@, v.number() as int, j)
+                    .edges_in(&final(self).store, width_at(&final(self).labels, final(self).heads@, v.number() as int, j)).len() > 0,
+            r is None ==> final(self).bare(v),
     ))]
-    fn first_full(&self, v: NodeId) -> Option<Bucket> {
+    #[inline]
+    fn next_full(&mut self, v: NodeId, mut record: Record, from: &mut u32) -> Option<Bucket> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost n = v.number() as int;
-            let ghost heads = self.heads@;
         }
-        let Some(record) = Record::read(&self.store, v.id()) else {
+        if let Some(bucket) = self.last_full(v, &mut record) {
+            return Some(bucket);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost heads = self.heads@;
+            assert(node_ok(&self.store, &self.labels, heads, n));
+        }
+        // Bound: constant: two rounds, the second from the first head on.
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.tidied(old(self)),
+            heads == self.heads@,
+            n == v.number(),
+            0 <= n < heads.len(),
+            record.read_from(&self.store),
+            record.node_of() == n,
+        ensures
+            forall|j: int| 0 <= j < heads[n].len() ==> #[trigger] bucket_at(&self.store, heads, n, j)
+                .edges_in(&self.store, width_at(&self.labels, heads, n, j)).len() == 0,
+        decreases *from,
+        ))]
+        loop {
             #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(false);
+            proof_with!(Ghost(n));
+            let found = self.first_full(&record, *from);
+            if let Some((bucket, i)) = found {
+                *from = if i < REPEATED { 0 } else { i };
+                return Some(bucket);
             }
-            return None;
-        };
+            if *from == 0 {
+                break;
+            }
+            *from = 0;
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
+            self.lemma_bare_of(v);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads[n]));
+        let _wiped = record.wipe(&mut self.store, &self.labels);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if _wiped {
+                lemma_wiped(&self.store, &before.store, &self.labels, heads, n);
+                self.heads@ = heads.update(n, Seq::empty());
+                self.lemma_settled(&before);
+            }
+        }
+        None
+    }
+
+    /// The bucket of the last head of `v` if `record`, the node's, names a tree, the empty ones
+    /// past it dropped: `record` is then the node's as they left it. None when the record names no
+    /// tree, or no longer does.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+            v.number() < old(self).nodes(),
+            old(record).read_from(&old(self).store),
+            old(record).node_of() == v.number(),
+        ensures
+            final(self).tidied(old(self)),
+            final(record).read_from(&final(self).store),
+            final(record).node_of() == v.number(),
+            r matches Some(b) ==> exists|j: int| is_at(final(self).heads@, v.number() as int, j)
+                && b == bucket_at(&final(self).store, final(self).heads@, v.number() as int, j)
+                && #[trigger] bucket_at(&final(self).store, final(self).heads@, v.number() as int, j)
+                    .edges_in(&final(self).store, width_at(&final(self).labels, final(self).heads@, v.number() as int, j)).len() > 0,
+    ))]
+    #[inline]
+    fn last_full(&mut self, v: NodeId, record: &mut Record) -> Option<Bucket> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost n = v.number() as int;
+        }
+        // Bound: argument: each round but the last drops one of the node's heads.
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            old(self).inv(),
+            self.tidied(old(self)),
+            n == v.number(),
+            v.number() < self.nodes(),
+            record.read_from(&self.store),
+            record.node_of() == n,
+        decreases self.heads@[n].len(),
+        ))]
+        while record.is_tree() {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost heads = self.heads@;
+                let ghost i = heads[n].len() - 1;
+                assert(node_ok(&self.store, &self.labels, heads, n));
+                record.lemma_node(&self.store);
+                record.lemma_heads(&self.store, &self.labels, heads[n]);
+                record.lemma_count(&self.store);
+                record.lemma_tree_held(&self.store);
+                Bucket::lemma_of(places(&self.store, n)[i], heads[n][i]);
+                assert(held(&self.store, n, bucket_at(&self.store, heads, n, i)));
+            }
+            let last = record.last(&self.store);
+            let last = last?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_full(n, i, last);
+            }
+            if last.count() > 0 {
+                return Some(last);
+            }
+            if !self.drop_empty(v, last.key()) {
+                break;
+            }
+            let Some(now) = Record::read(&self.store, v.id()) else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(false);
+                }
+                return None;
+            };
+            *record = now;
+        }
+        None
+    }
+
+    /// The first bucket holding an edge from `from` on of the node whose record `record` is, if one
+    /// does, and where among the node's it is.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<int>
+        requires
+            self.inv(),
+            0 <= n < self.heads@.len(),
+            record.read_from(&self.store),
+            record.node_of() == n,
+        ensures
+            r matches Some((b, j)) ==> is_at(self.heads@, n, j as int)
+                && b == bucket_at(&self.store, self.heads@, n, j as int)
+                && b.edges_in(&self.store, width_at(&self.labels, self.heads@, n, j as int)).len() > 0,
+            r is None ==> forall|j: int| from <= j < self.heads@[n].len() ==> #[trigger] bucket_at(&self.store, self.heads@, n, j)
+                .edges_in(&self.store, width_at(&self.labels, self.heads@, n, j)).len() == 0,
+    ))]
+    #[inline]
+    fn first_full(&self, record: &Record, from: u32) -> Option<(Bucket, u32)> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost heads = self.heads@;
             assert(node_ok(&self.store, &self.labels, heads, n));
+            record.lemma_node(&self.store);
             record.lemma_heads(&self.store, &self.labels, heads[n]);
             record.lemma_count(&self.store);
         }
         let len = record.len();
-        let mut i: u32 = 0;
+        let mut i: u32 = from;
         let mut walk = crate::record::Walk::new();
         // Bound: constant: as in `edge_labels_inner`, `nth_on` finds no head past a record's u16
         // leaves.
@@ -546,13 +728,11 @@ impl<M: Memory> Graph<M> {
             record.lists_owned(&self.store),
             walk.unstarted() || walk.on(&self.store, record.front()),
             record.node_of() == n,
-            n == v.number(),
             heads == self.heads@,
             0 <= n < heads.len(),
             len == heads[n].len(),
             len == record.count(),
-            i <= len,
-            forall|j: int| 0 <= j < i ==> #[trigger] bucket_at(&self.store, heads, n, j)
+            forall|j: int| from <= j < i && j < len ==> #[trigger] bucket_at(&self.store, heads, n, j)
                 .edges_in(&self.store, width_at(&self.labels, heads, n, j)).len() == 0,
         decreases len - i,
         ))]
@@ -562,7 +742,7 @@ impl<M: Memory> Graph<M> {
                 assert(node_ok(&self.store, &self.labels, heads, n));
                 record.lemma_heads(&self.store, &self.labels, heads[n]);
                 Bucket::lemma_of(places(&self.store, n)[i as int], heads[n][i as int]);
-                assert(crate::record::held(&self.store, n, bucket_at(&self.store, heads, n, i as int)));
+                assert(held(&self.store, n, bucket_at(&self.store, heads, n, i as int)));
             }
             let Some(b) = record.nth_on(&self.store, i, &mut walk) else {
                 #[cfg(verus_keep_ghost)]
@@ -573,26 +753,12 @@ impl<M: Memory> Graph<M> {
             };
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_held_at(&self.store, &self.labels, heads, n, i as int, b);
-                lemma_key_at(&self.store, &self.labels, heads, n, i as int);
-                self.lemma_bucket_of(n, heads[n][i as int].spec_key());
-                b.lemma_count(&self.store, n, width_at(&self.labels, heads, n, i as int));
+                self.lemma_full(n, i as int, b);
             }
             if b.count() > 0 {
-                return Some(b);
+                return Some((b, i));
             }
             i += 1;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] self.edges().count(x) > 0
-                implies x.0 != v.number() && x.2 != v.number() by {
-                lemma_bare(&self.store, &self.labels, heads, n, x);
-            }
-            assert forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] self.undirected().count(x) > 0
-                implies x.0 != v.number() && x.2 != v.number() by {
-                lemma_bare_undirected(&self.store, &self.labels, heads, n, x);
-            }
         }
         None
     }
@@ -609,12 +775,13 @@ impl<M: Memory> Graph<M> {
             self.inv(),
         ensures
             r is Ok ==> v.number() < self.nodes() && self.state(v) == NodeState::Deleting,
-            r matches Ok(fuel) ==> 2 * self.stake_of(v) < fuel,
-            v.number() >= self.nodes() ==> r == Err::<u64, Error>(Error::UnknownNode),
+            r matches Ok((fuel, record)) ==> 2 * self.stake_of(v) < fuel && record.read_from(&self.store)
+                && record.node_of() == v.number(),
+            v.number() >= self.nodes() ==> r == Err::<(u64, Record), Error>(Error::UnknownNode),
             v.number() < self.nodes() && self.state(v) != NodeState::Deleting
-                ==> r == Err::<u64, Error>(Error::NotDeleting),
+                ==> r == Err::<(u64, Record), Error>(Error::NotDeleting),
     ))]
-    fn deleting(&self, v: NodeId) -> Result<u64, Error> {
+    fn deleting(&self, v: NodeId) -> Result<(u64, Record), Error> {
         let Some(record) = Record::read(&self.store, v.id()) else {
             return Err(Error::UnknownNode);
         };
@@ -629,9 +796,10 @@ impl<M: Memory> Graph<M> {
             lemma_stake_most(&self.store, &self.labels, self.heads@, n);
         }
         match NodeState::of(record.mark()) {
-            NodeState::Deleting => {
-                Ok(self.store.backed_len() / 2 + u64::from(record.len()) * 10 + 1)
-            }
+            NodeState::Deleting => Ok((
+                self.store.backed_len() / 2 + u64::from(record.len()) * 10 + 1,
+                record,
+            )),
             NodeState::Live | NodeState::Deleted => Err(Error::NotDeleting),
         }
     }
@@ -670,6 +838,45 @@ impl<M: Memory> Graph<M> {
             before.held_halves() <= self.held_halves() + 2 * before.stake_of(v),
     {
         lemma_drain_most(&before.store, &before.labels, before.heads@, v.number() as int, (self.edges(), self.undirected()));
+    }
+
+    /// Bucket `b`, held at node `n`'s place `j`, is the node's there and counts its edges.
+    proof fn lemma_full(&self, n: int, j: int, b: Bucket)
+        requires
+            self.inv(),
+            is_at(self.heads@, n, j),
+            b.place_of() == places(&self.store, n)[j],
+            held(&self.store, n, b),
+        ensures
+            b == bucket_at(&self.store, self.heads@, n, j),
+            b.head_of().count_spec() == b.edges_in(&self.store, width_at(&self.labels, self.heads@, n, j)).len(),
+    {
+        lemma_held_at(&self.store, &self.labels, self.heads@, n, j, b);
+        lemma_key_at(&self.store, &self.labels, self.heads@, n, j);
+        self.lemma_bucket_of(n, self.heads@[n][j].spec_key());
+        b.lemma_count(&self.store, n, width_at(&self.labels, self.heads@, n, j));
+    }
+
+    /// A node whose buckets are all empty has no edges.
+    proof fn lemma_bare_of(&self, v: NodeId)
+        requires
+            self.inv(),
+            v.number() < self.nodes(),
+            forall|j: int| 0 <= j < self.heads@[v.number() as int].len() ==> #[trigger] bucket_at(&self.store, self.heads@, v.number() as int, j)
+                .edges_in(&self.store, width_at(&self.labels, self.heads@, v.number() as int, j)).len() == 0,
+        ensures
+            self.bare(v),
+    {
+        let n = v.number() as int;
+        let heads = self.heads@;
+        assert forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] self.edges().count(x) > 0
+            implies x.0 != v.number() && x.2 != v.number() by {
+            lemma_bare(&self.store, &self.labels, heads, n, x);
+        }
+        assert forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] self.undirected().count(x) > 0
+            implies x.0 != v.number() && x.2 != v.number() by {
+            lemma_bare_undirected(&self.store, &self.labels, heads, n, x);
+        }
     }
 
     /// A graph drains any node from itself.

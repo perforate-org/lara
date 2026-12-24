@@ -75,3 +75,68 @@ fn all_labels_by_label_8() -> BenchResult {
 fn all_labels_by_label_1() -> BenchResult {
     by_labels(1)
 }
+
+/// Lists the labels of `listed` nodes, each with one out-edge of each of `labels` labels.
+fn list_labels(labels: u16, listed: u32) -> BenchResult {
+    let mut g = graph();
+    let all = spread(&mut g, labels, listed);
+    bench_fn(|| {
+        for &v in &all {
+            black_box(g.edge_labels(v, Direction::Outgoing));
+        }
+    })
+}
+
+/// `count` nodes, each with one out-edge of each of `labels` labels.
+fn spread(g: &mut Bench, labels: u16, count: u32) -> Vec<NodeId> {
+    let all = nodes(g, count);
+    let others = nodes(g, NODES);
+    for &from in &all {
+        for (label, &to) in (0..labels).zip(others.iter().cycle()) {
+            g.add_edge(from, to, EdgeLabel::new(label))
+                .unwrap_or_else(|e| panic!("insert: {e}"));
+        }
+    }
+    all
+}
+
+/// Deletes `gone` nodes, each with one out-edge of each of `labels` labels.
+fn delete_spread(labels: u16, gone: u32) -> BenchResult {
+    let mut g = graph();
+    let all = spread(&mut g, labels, gone);
+    bench_fn(|| {
+        for &v in &all {
+            g.remove_node(v).unwrap_or_else(|e| panic!("delete: {e}"));
+        }
+    })
+}
+
+#[bench(raw)]
+fn edge_labels_4() -> BenchResult {
+    list_labels(4, 256)
+}
+
+#[bench(raw)]
+fn edge_labels_64() -> BenchResult {
+    list_labels(64, 16)
+}
+
+#[bench(raw)]
+fn edge_labels_1024() -> BenchResult {
+    list_labels(1024, 1)
+}
+
+#[bench(raw)]
+fn detach_labels_4() -> BenchResult {
+    delete_spread(4, 256)
+}
+
+#[bench(raw)]
+fn detach_labels_64() -> BenchResult {
+    delete_spread(64, 16)
+}
+
+#[bench(raw)]
+fn detach_labels_1024() -> BenchResult {
+    delete_spread(1024, 1)
+}

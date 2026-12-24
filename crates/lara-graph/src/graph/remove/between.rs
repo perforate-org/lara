@@ -1,15 +1,16 @@
 //! Removing every edge of a label between two nodes at once: each end's bucket drained of the
 //! other end, without looking the bucket up again for each edge.
 
+use crate::bucket::{Bucket, Removed, Want};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, Spot};
-use crate::bucket::{Removed, Want};
-use crate::edge::{Direction, Key, Label, NodeId};
+use crate::edge::{Direction, Key, Label, NodeId, Width};
 use crate::graph::count::Counts;
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_remove, loops};
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::*;
+use crate::graph::remove::shrink::Left;
 use crate::graph::{Change, Graph};
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
@@ -188,7 +189,8 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(ends));
-        let removed = self.drain((source, Key::new(label, Direction::Outgoing)), target);
+        let (removed, out_left) =
+            self.drain((source, Key::new(label, Direction::Outgoing)), target);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s1 = self.store;
@@ -196,7 +198,7 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(ends));
-        self.drain((target, Key::new(label, Direction::Incoming)), source);
+        let (_, into_left) = self.drain((target, Key::new(label, Direction::Incoming)), source);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(g0.counts()));
         let shrunk = tally.shrunk(Counts::new(u64::from(removed), 0, 0));
@@ -228,13 +230,33 @@ impl<M: Memory> Graph<M> {
             self.lemma_census_same(&g0);
         }
         #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|n: NodeId| n.number() < old(self).nodes()
-                implies #[trigger] self.state(n) == old(self).state(n) && self.labels_of(n) == old(self).labels_of(n) by {
-                assert(g0.state(n) == old(self).state(n) && g0.labels_of(n) == old(self).labels_of(n));
-            }
-        }
+        proof_with!(Ghost(*old(self)));
+        self.drop_drained(
+            (source, label, target),
+            Direction::Outgoing,
+            (out_left, into_left),
+        );
         removed
+    }
+
+    /// [`Self::drop_ends`] once the edges between the ends are gone, whose nodes are still as
+    /// `before` them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(before): Ghost<Self>
+        requires
+            old(self).inv(),
+            old(self).keeps_nodes(&before),
+            old(self).nodes() == before.nodes(),
+        ensures
+            final(self).tidied(old(self)),
+            final(self).keeps_nodes(&before),
+    ))]
+    #[inline]
+    fn drop_drained(&mut self, ends: (NodeId, Label, NodeId), d: Direction, left: (Left, Left)) {
+        self.drop_ends(ends, d, left);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_nodes_kept(old(self), &before);
+        }
     }
 
     /// Removes every undirected edge of `label` between `a` and `b`, at both of their ends,
@@ -259,6 +281,29 @@ impl<M: Memory> Graph<M> {
         b: NodeId,
     ) -> u32 {
         self.stain();
+        let (removed, left) = self.drain_joined(a, label, b);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(*old(self)));
+        self.drop_drained((a, label, b), Direction::Undirected, left);
+        removed
+    }
+
+    /// [`Self::remove_undirected_edges_between_inner`], but that emptied buckets stay in the
+    /// nodes' records: also gives what it left of the two buckets.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).keeps_columns(old(self)),
+            final(self).inv(),
+            unjoined(final(self).undirected(), old(self).undirected(), (a, label, b)),
+            r.0 == 0 <==> !old(self).joins(a, label, b),
+            final(self).edges() == old(self).edges(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(self).nodes() == old(self).nodes(),
+    ))]
+    fn drain_joined(&mut self, a: NodeId, label: Label, b: NodeId) -> (u32, (Left, Left)) {
         let tally = self.tally;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -275,19 +320,19 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(ends));
-        let removed = self.drain((a, key), b);
+        let (removed, left) = self.drain((a, key), b);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s1 = self.store;
             let ghost h1 = self.heads@;
         }
-        let (ends_gone, loops_gone) = if a.id() == b.id() {
-            (u64::from(removed), u64::from(removed))
+        let (ends_gone, loops_gone, far_left) = if a.id() == b.id() {
+            (u64::from(removed), u64::from(removed), Left::Gone)
         } else {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost((b, label, a)));
-            let mirrored = self.drain((b, key), a);
-            (u64::from(removed) + u64::from(mirrored), 0)
+            let (mirrored, far_left) = self.drain((b, key), a);
+            (u64::from(removed) + u64::from(mirrored), 0, far_left)
         };
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(g0.counts()));
@@ -318,20 +363,14 @@ impl<M: Memory> Graph<M> {
             }
             self.lemma_census_same(&g0);
         }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|n: NodeId| n.number() < old(self).nodes()
-                implies #[trigger] self.state(n) == old(self).state(n) && self.labels_of(n) == old(self).labels_of(n) by {
-                assert(g0.state(n) == old(self).state(n) && g0.labels_of(n) == old(self).labels_of(n));
-            }
-        }
-        removed
+        (removed, (left, far_left))
     }
 
     /// Removes from `at.0`'s bucket of key `at.1` every edge with `other` at the other end,
-    /// returning how many there were: the half of the key's direction loses the edges of
-    /// `ends.1` from `ends.0` to `ends.2`, which those are. The bucket then moves to a smaller
-    /// place if that left it far from full.
+    /// returning how many there were
+    /// and what that left of the bucket: the half of the key's direction loses the edges of
+    /// `ends.1` from `ends.0` to `ends.2`, which those are. The bucket moves to a smaller
+    /// place if that leaves it far from full, a hub as each of its leaves goes.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(ends): Ghost<(NodeId, Label, NodeId)>
         requires
             sound(&old(self).store, &old(self).labels, old(self).heads@),
@@ -350,10 +389,10 @@ impl<M: Memory> Graph<M> {
             without(half(&final(self).store, &final(self).labels, final(self).heads@, at.1.direction_of()),
                 half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()), ends),
             rest_kept(&final(self).store, &old(self).store, &old(self).labels, final(self).heads@, old(self).heads@, at.1.direction_of()),
-            r == 0 <==> forall|x: Edge| between(x, ends.0, ends.1, ends.2)
+            r.0 == 0 <==> forall|x: Edge| between(x, ends.0, ends.1, ends.2)
                 ==> #[trigger] half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()).count(x) == 0,
             fewer(half(&final(self).store, &final(self).labels, final(self).heads@, at.1.direction_of()),
-                half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()), r as nat, ends),
+                half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()), r.0 as nat, ends),
             marks_kept(&final(self).store, &old(self).store),
             final(self).store.nodes() == old(self).store.nodes(),
     ))]
@@ -361,7 +400,7 @@ impl<M: Memory> Graph<M> {
         clippy::too_many_lines,
         reason = "most of the lines are the proof that the fuel lasts and the edges go"
     )]
-    fn drain(&mut self, at: (NodeId, Key), other: NodeId) -> u32 {
+    fn drain(&mut self, at: (NodeId, Key), other: NodeId) -> (u32, Left) {
         let (node, key) = at;
         let width = self.labels.width(key.label());
         #[cfg(verus_keep_ghost)]
@@ -380,7 +419,7 @@ impl<M: Memory> Graph<M> {
                 lemma_lacks(&s0, &labels, h0, (n, key), other.number(), ends);
                 assert(without(half(&s0, &labels, h0, d), half(&s0, &labels, h0, d), ends));
             }
-            return 0;
+            return (0, Left::Gone);
         };
         let mut removed = 0_u32;
         let mut hint = None;
@@ -496,12 +535,75 @@ impl<M: Memory> Graph<M> {
                 lemma_one_fewer(half(&self.store, &self.labels, self.heads@, d), half(&before.store, &labels, before.heads@, d), half(&s0, &labels, h0, d), removed as nat, x, ends);
             }
             removed += 1;
+            // The leaf holds none but edges of its tail: joined to the next one now, or it would
+            // stay, as only the leaf that the last edge leaves is looked at below.
+            if matches!((&hint, &gone), (None, None)) {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost unsettled = self.store;
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(n), Ghost(key), Ghost((n, key, Spot::Index(0))));
+                let settled = self.settle_at(bucket, (width, Removed::To(other.id())));
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    bucket.edges_in(&unsettled, w).to_multiset_ensures();
+                    settled.edges_in(&self.store, w).to_multiset_ensures();
+                }
+                bucket = settled;
+            }
         }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n), Ghost(key));
+        let left = self.settle_drained(bucket, (width, other.id()), removed);
+        (removed, left)
+    }
+
+    /// Moves `bucket`, node `node`'s of `key`, to a smaller place if taking away its `removed`
+    /// edges to `at.1` left it far from full, and says what is left of it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>
+        requires
+            sound(&old(self).store, &old(self).labels, old(self).heads@),
+            old(self).scratch.ready(),
+            labeled(&old(self).labels, old(self).heads@),
+            has_key(old(self).heads@, node, key),
+            bucket == bucket_at(&old(self).store, old(self).heads@, node, key_at(old(self).heads@, node, key)),
+            at.0 == old(self).labels.width_of(key.label_of()),
+        ensures
+            final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
+            final(self).columns == old(self).columns,
+            sound(&final(self).store, &final(self).labels, final(self).heads@),
+            final(self).scratch.ready(),
+            final(self).labels == old(self).labels,
+            final(self).store.id() == old(self).store.id(),
+            labeled(&final(self).labels, final(self).heads@),
+            forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
+                == half(&old(self).store, &old(self).labels, old(self).heads@, d),
+            marks_kept(&final(self).store, &old(self).store),
+            final(self).store.nodes() == old(self).store.nodes(),
+            removed == 0 ==> *final(self) == *old(self),
+    ))]
+    #[inline]
+    fn settle_drained(&mut self, mut bucket: Bucket, at: (Width, u32), removed: u32) -> Left {
+        let hint = (at.0, Removed::To(at.1));
         if removed > 0 {
             #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(key), Ghost((n, key, Spot::Index(0))));
-            self.settle_at(bucket, (width, Removed::To(other.id())));
+            proof_with!(Ghost(node), Ghost(key), Ghost((node, key, Spot::Index(0))));
+            let settled = self.settle_at(bucket, hint);
+            bucket = settled;
         }
-        removed
+        // A hub that this left on one leaf becomes an array.
+        if removed > 1 {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(key), Ghost((node, key, Spot::Index(0))));
+            let settled = self.settle_at(bucket, hint);
+            bucket = settled;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.labels.lemma_narrow(key.label_of());
+        }
+        Left::after(&bucket, at.0, removed)
     }
 }

@@ -48,20 +48,24 @@ pub(crate) use extent::rank;
 mod make;
 #[cfg(verus_keep_ghost)]
 pub(crate) use make::{laid_blank, made, made_as};
+mod nth;
 mod packed;
 #[cfg(verus_keep_ghost)]
 mod places;
 #[cfg(verus_keep_ghost)]
 pub(crate) use packed::_VERUS_VERIFIED_peeked;
 use packed::HINTS;
-pub(crate) use packed::Walk;
 pub(crate) use packed::{Need, Peek, Probe, ShortHeads, peeked};
 #[cfg(verus_keep_ghost)]
 pub(crate) use packed::{peek_found, probe_found};
 #[cfg(verus_keep_ghost)]
 pub(crate) use places::*;
+pub(crate) use walk::Walk;
 mod unmake;
+mod walk;
 pub(crate) use unmake::clear;
+#[cfg(verus_keep_ghost)]
+pub(crate) use unmake::wiped;
 #[cfg(verus_keep_ghost)]
 pub(crate) use unmake::{_VERUS_VERIFIED_clear, lemma_sole, unmade, unmade_as};
 mod tree;
@@ -936,6 +940,21 @@ impl Record {
         }
     }
 
+    /// A record that names a tree names a head.
+    pub(crate) proof fn lemma_tree_held<M: Memory>(&self, store: &Store<M>)
+        requires
+            self.read_from(store),
+            self.lists_owned(store),
+            is_tree(self.front()),
+        ensures
+            0 < self.count(),
+    {
+        self.lemma_read(store);
+        let d = dir_of(store.owned(), self.bytes@);
+        assert(start(d, 1) == start(d, 0) + tree::leaf_count(d, 0));
+        tree::lemma_start(d, 1, leaves_of(self.bytes@));
+    }
+
     /// Read from the store, the record has the room its node's record has.
     pub(crate) proof fn lemma_room<M: Memory>(&self, store: &Store<M>)
         requires
@@ -1770,98 +1789,14 @@ impl Record {
         }
     }
 
-    /// [`Record::nth`], walking the record's places in order with `walk`, which keeps what the
-    /// last call read: a walk reads a packed list's start once.
+    /// Whether the record names a tree.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            store.wf(),
-            self.read_from(store),
-            self.lists_owned(store),
-            i < self.count(),
-            old(walk).unstarted() || old(walk).on(store, self.front()),
         ensures
-            final(walk).unstarted() || final(walk).on(store, self.front()),
-            r matches Some(b) ==> b.place_of() == places(store, self.node_of())[i as int]
-                && held(store, self.node_of(), b),
-            r is None ==> forall|b: Bucket| b.place_of() == places(store, self.node_of())[i as int]
-                ==> !#[trigger] held(store, self.node_of(), b),
+            r == is_tree(self.front()),
     ))]
-    pub(crate) fn nth_on<M: Memory>(
-        &self,
-        store: &Store<M>,
-        i: u32,
-        walk: &mut Walk,
-    ) -> Option<Bucket> {
-        if self.is_packed() {
-            self.packed_walk(store, i, walk)
-        } else {
-            self.nth(store, i)
-        }
-    }
-
-    /// The bucket at the record's place `i`, if a head is held there.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            store.wf(),
-            self.read_from(store),
-            self.lists_owned(store),
-            i < self.count(),
-        ensures
-            r matches Some(b) ==> b.place_of() == places(store, self.node_of())[i as int]
-                && held(store, self.node_of(), b),
-            r is None ==> forall|b: Bucket| b.place_of() == places(store, self.node_of())[i as int]
-                ==> !#[trigger] held(store, self.node_of(), b),
-    ))]
-    #[expect(
-        clippy::manual_map,
-        reason = "Verus has no specification of `Option::map` with a closure"
-    )]
-    pub(crate) fn nth<M: Memory>(&self, store: &Store<M>, i: u32) -> Option<Bucket> {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let rb = store.record_bytes(self.node@);
-            assert(self.bytes@[0] == rb[0] && self.bytes@[1] == rb[1]);
-            assert(window(self.bytes@, 8, 8) == window(rb, 8, 8));
-            assert(places(store, self.node@) == places_of(self.bytes@, self.at, store.owned()));
-        }
-        match self.shape() {
-            ONE => self.any_head(store, Slot::Full, 1),
-            TWO => {
-                if i == 0 {
-                    self.any_head(store, Slot::Compact, 1)
-                } else {
-                    self.any_head(store, Slot::Compact, 12)
-                }
-            }
-            LIST if self.bytes[2] == TREE => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    self.lemma_read(store);
-                    let d = dir_bytes(store.owned(), base_of(self.bytes@));
-                    let kj = tree::lemma_tree_at(d, leaves_of(self.bytes@), i as int);
-                    tree::lemma_leaf_base(d, kj.0);
-                    tree::lemma_in_page(kj.1);
-                    assert forall|a: nat| tree::leaf_base(d, kj.0) + STRIDE * kj.1 <= a < tree::leaf_base(d, kj.0) + STRIDE * kj.1 + FULL
-                        implies #[trigger] store.owned().dom().contains(a) by {}
-                }
-                let at = tree::nth(store, self.dir(), self.leaves(), i)?;
-                let mut bytes = [0; FULL];
-                store.read(at, &mut bytes);
-                match Head::decode(Slot::Full, &bytes) {
-                    Some(h) => Some(Bucket::new(Place::Listed { at }, h)),
-                    None => None,
-                }
-            }
-            _ => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    self.lemma_read(store);
-                    self.lemma_count(store);
-                }
-                let list = self.packed()?;
-                self.packed_nth(store, list, u8::try_from(i).ok()?)
-            }
-        }
+    #[inline]
+    pub(crate) fn is_tree(&self) -> bool {
+        self.shape() == LIST && self.bytes[2] == TREE
     }
 
     /// The bucket in `slot` at byte `from` of the record, if a head is written there.

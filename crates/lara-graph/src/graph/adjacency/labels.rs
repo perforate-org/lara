@@ -112,7 +112,7 @@ impl<M: Memory> Graph<M> {
             record.lemma_heads(&self.store, &self.labels, heads[n]);
             record.lemma_count(&self.store);
         }
-        if let Some(short) = record.short_heads() {
+        if let Some(short) = record.short_heads(&self.store) {
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_ranked(&self.store, &self.labels, n, heads[n]);
@@ -149,27 +149,22 @@ impl<M: Memory> Graph<M> {
                 Bucket::lemma_of(places(&self.store, n)[i as int], heads[n][i as int]);
                 assert(held(&self.store, n, bucket_at(&self.store, heads, n, i as int)));
             }
-            let Some(b) = record.nth_on(&self.store, i, &mut walk) else {
+            let Some((key, count)) = record.peek_on(&self.store, i, &mut walk) else {
                 return out;
             };
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost j = i as int;
-                let ghost width = width_at(&self.labels, heads, n, j);
-                lemma_held_at(&self.store, &self.labels, heads, n, j, b);
-                lemma_key_at(&self.store, &self.labels, heads, n, j);
-                self.lemma_bucket_of(n, heads[n][j].spec_key());
-                b.lemma_count(&self.store, n, width);
-                assert(b.head_of() == heads[n][j]);
+                Bucket::lemma_of(places(&self.store, n)[j], heads[n][j]);
+                self.lemma_short_step(n, j, key, count);
             }
-            let key = b.key();
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost before = names(out@);
                 Key::lemma_both(key.label_of(), key.direction_of());
                 assert(Key::of(key.label_of(), key.direction_of()) == key);
             }
-            if along(key.direction(), direction) && b.count() > 0 {
+            if along(key.direction(), direction) && count > 0 {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(key.direction_of() == direction);
@@ -319,7 +314,7 @@ impl<M: Memory> Graph<M> {
             record.lemma_heads(&self.store, &self.labels, heads[n]);
             record.lemma_count(&self.store);
         }
-        if let Some(short) = record.short_heads() {
+        if let Some(short) = record.short_heads(&self.store) {
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_ranked(&self.store, &self.labels, n, heads[n]);
@@ -361,21 +356,15 @@ impl<M: Memory> Graph<M> {
                 Bucket::lemma_of(places(&self.store, n)[i as int], heads[n][i as int]);
                 assert(held(&self.store, n, bucket_at(&self.store, heads, n, i as int)));
             }
-            let Some(b) = record.nth_on(&self.store, i, &mut walk) else {
+            let Some((key, count)) = record.peek_on(&self.store, i, &mut walk) else {
                 return out;
             };
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost j = i as int;
-                let ghost width = width_at(&self.labels, heads, n, j);
-                lemma_held_at(&self.store, &self.labels, heads, n, j, b);
-                lemma_key_at(&self.store, &self.labels, heads, n, j);
-                self.lemma_bucket_of(n, heads[n][j].spec_key());
-                b.lemma_count(&self.store, n, width);
-                assert(b.head_of() == heads[n][j]);
+                Bucket::lemma_of(places(&self.store, n)[j], heads[n][j]);
+                self.lemma_short_step(n, j, key, count);
             }
-            let key = b.key();
-            let count = b.count();
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost before = triples(out@);
