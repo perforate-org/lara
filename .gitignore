@@ -5,6 +5,8 @@ Cargo.lock
 !benches/ic/Cargo.lock
 # The comparison pins the libraries it measured.
 !benches/compare/Cargo.lock
+# The cost counts pin the runtime that counts.
+!benches/cost/Cargo.lock
 
 # OS
 .DS_Store

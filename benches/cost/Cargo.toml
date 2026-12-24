@@ -1,0 +1,43 @@
+# A workspace of its own, so that wasmtime never becomes a dependency of lara-graph. Its
+# `Cargo.lock` is committed: the counts depend on nothing else that changes under it.
+[workspace]
+
+[package]
+name = "lara-graph-cost"
+description = "What one operation of lara-graph costs at each degree, in Wasm instructions and memory accesses."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# The library is the graph as a Wasm module; the binary runs it.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lara-graph = { path = "../../crates/lara-graph" }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+wasmtime = { version = "51.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
+
+[lints.rust]
+unused_qualifications = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+mod_module_files = "deny"
+
+# The graph's module, built as a canister's Wasm often is, and as `benches/ic` is.
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+
+# The binary that runs it: how it is built changes no count, so it builds fast.
+[profile.runner]
+inherits = "release"
+codegen-units = 16
+lto = false

@@ -340,6 +340,7 @@ crates/lara-graph/        the crate and its tests
 examples/                 the examples, a package of their own
 benches/ic/               canbench instruction counts on the IC
 benches/compare/          against other Rust graph libraries
+benches/cost/             what each operation costs at each degree
 benches/research/         against dynamic graph structures from the literature (C++)
 docs/benchmarks.md        the comparisons' latest results
 paper/                    the paper's sources (Typst), reading figures from the repository

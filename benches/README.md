@@ -11,6 +11,9 @@ are a separate matter: `benches/ic` holds them and CI checks them on every push 
 `main`. They are measured with one codegen unit, as a canister's wasm is often built; its
 `Cargo.toml` says why.
 
+[`cost`](#cost-one-operation-at-each-degree) compares lara-graph only with itself, to find where an
+operation does more than it needs.
+
 ## `compare`: Rust graph libraries
 
 One binary, `lara-graph-compare`, runs one library on one graph per process:
@@ -101,3 +104,25 @@ Not measured:
   copy deadlocks after a few hundred inserts.
 - PCSR, in the VCSR repository: it loses edges.
 - GraphOne and Terrace: not tried yet (Terrace needs a Cilk compiler).
+
+## `cost`: one operation at each degree
+
+`benches/ic` gives the total of many operations on a few graphs. `cost` gives what a single
+operation takes on a node of each degree, where a bucket changes form and work done twice shows.
+It runs the graph as a Wasm module in wasmtime and counts its instructions (wasmtime's fuel: about
+one an instruction, and one a byte for a bulk copy), and its memory counts the reads and writes. The
+counts are exact, so one run is enough and a change of one instruction is a real one. They are not
+the instructions a canister is charged, which weigh each kind differently; `benches/ic` counts
+those.
+
+- `degrees`: every operation at degrees from 1 to 60,000, with its instructions, reads, bytes read,
+  writes and bytes written;
+- `worst`: the mean and the worst insertion and removal in each band of degrees, with edges added in
+  ascending, descending and random order.
+
+```sh
+cd benches/cost
+rustup target add wasm32-unknown-unknown
+./run.sh                             # both tables, in target/cost: seconds, once wasmtime is built
+./run.sh target/after target/cost    # again after a change, and the lines that differ
+```
