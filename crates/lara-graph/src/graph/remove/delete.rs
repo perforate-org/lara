@@ -1,12 +1,10 @@
 //! Deleting a node (DETACH DELETE): its edges removed a bounded step at a time, then the node
 //! marked deleted.
 
-use super::unlink::{Far, Near};
+use crate::bucket::{Bucket, read};
+use crate::edge::NodeId;
 #[cfg(verus_keep_ghost)]
-use super::unlink::{far_in, flipped, near_in, near_run};
-use crate::bucket::{Bucket, Spot, read};
-use crate::edge::Key;
-use crate::edge::{Direction, Label, NodeId};
+use crate::edge::{Direction, Key, Label};
 use crate::error::Error;
 use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
@@ -402,8 +400,7 @@ impl<M: Memory> Graph<M> {
                 assert(bucket == bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key)));
                 assert(key == Key::of(key.label_of(), key.direction_of()));
                 if let Some(s) = last {
-                    bucket.lemma_run_to(&self.store, s, width);
-                    assert(others@ =~= near_run(&self.store, Some((bucket, s)), width));
+                    assert(others@ =~= read::targets(bucket.run_at(&self.store, s, width)));
                 }
             }
             // A bucket that counts edges yet lists no targets is damaged: nothing would be removed
@@ -415,12 +412,7 @@ impl<M: Memory> Graph<M> {
                 }
                 return Err(Error::Corrupt);
             };
-            left = self.remove_listed(
-                v,
-                (key.label(), key.direction()),
-                (&others, (bucket, spot)),
-                left,
-            );
+            left -= self.unlink_run(v, key, (&others, (bucket, spot)), left);
             if !bucket.in_head() {
                 self.settle(v, key, 0);
             }
@@ -429,133 +421,6 @@ impl<M: Memory> Graph<M> {
                 self.lemma_drained_then(&mid, old(self), v);
             }
         }
-    }
-
-    /// Removes the edges of label `key.0` between `v` and each node of `run.0`, in direction
-    /// `key.1` from `v`, while the budget `left` lasts, returning what is left of it. The nodes
-    /// are the other ends of a run of edges in `v`'s bucket, the last of them at the spot of
-    /// `run.1`: removed from the last on, each leaves those before it where they were, so none is
-    /// looked up or read again there.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-            v.number() < old(self).nodes(),
-            old(self).state(v) == NodeState::Deleting,
-            near_in(&old(self).store, &old(self).labels, old(self).heads@, v.number() as int, Key::of(key.0, key.1), Some(run.1)),
-            near_run(&old(self).store, Some(run.1), old(self).labels.width_of(key.0)) == run.0@,
-            left > 0,
-        ensures
-            final(self).spills == old(self).spills,
-            final(self).postings == old(self).postings,
-            final(self).columns == old(self).columns,
-            final(self).inv(),
-            final(self).nodes() == old(self).nodes(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_nodes(old(self)),
-            final(self).drained(old(self), v),
-            final(self).state(v) == NodeState::Deleting,
-            r < left,
-            final(self).held_halves() + (left - r) <= old(self).held_halves(),
-    ))]
-    fn remove_listed(
-        &mut self,
-        v: NodeId,
-        key: (Label, Direction),
-        run: (&Neighbors, (Bucket, Spot)),
-        left: u32,
-    ) -> u32 {
-        let key = Key::new(key.0, key.1);
-        let others = run.0;
-        let mut left = left;
-        let mut k = 0;
-        let mut spots: (Near, Far) = (Some(run.1), None);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost left0 = left;
-            let ghost w = self.labels.width_of(key.label_of());
-            run.1.0.lemma_run_to(&self.store, run.1.1, w);
-            assert(others@.take(others@.len() as int) =~= others@);
-            self.lemma_drained_refl(v);
-        }
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            self.inv(),
-            self.nodes() == old(self).nodes(),
-            forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l),
-            self.keeps_nodes(old(self)),
-            self.drained(old(self), v),
-            v.number() < self.nodes(),
-            self.state(v) == NodeState::Deleting,
-            old(self).state(v) == NodeState::Deleting,
-            near_in(&self.store, &self.labels, self.heads@, v.number() as int, key, spots.0),
-            far_in(&self.store, &self.labels, self.heads@, flipped(key), spots.1),
-            others@.len() > 0,
-            k <= others@.len(),
-            left <= left0,
-            k > 0 ==> left < left0,
-            left0 > 0,
-            self.spills == old(self).spills,
-            self.postings == old(self).postings,
-            self.columns == old(self).columns,
-            self.held_halves() + (left0 - left) <= old(self).held_halves(),
-            w == self.labels.width_of(key.label_of()),
-            near_run(&self.store, spots.0, w) == others@.take(others@.len() - k),
-        invariant_except_break
-            left > 0,
-        ensures
-            left < left0,
-            self.held_halves() + (left0 - left) <= old(self).held_halves(),
-        decreases others@.len() - k,
-        ))]
-        while k < others.len() {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(near_run(&self.store, spots.0, w).len() == others@.len() - k);
-            }
-            let (Some(other), Some(near)) = (others.get(others.len() - 1 - k), spots.0) else {
-                break;
-            };
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost before = *self;
-            }
-            if let Some((far, bucket, spot)) = apart(spots.1, (other, v)) {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    bucket.lemma_spot_lists(&self.store, spot, self.labels.width_of(flipped(key).label_of()));
-                }
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost((v, spots.0)));
-                self.settle_far((far, key), (bucket, spot));
-                spots.1 = None;
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                near.0.lemma_run_to(&self.store, near.1, w);
-                assert(others@.take(others@.len() - k).last() == other.number());
-                assert(others@.take(others@.len() - k).drop_last() =~= others@.take(others@.len() - (k + 1)));
-            }
-            spots = self.unlink((v, key, other), (near, spots.1));
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                self.lemma_drained_then(&before, old(self), v);
-            }
-            left -= 1;
-            k += 1;
-            if left == 0 {
-                break;
-            }
-        }
-        if let Some((far, bucket, spot)) = apart(spots.1, (v, v)) {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                bucket.lemma_spot_lists(&self.store, spot, self.labels.width_of(flipped(key).label_of()));
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost((v, spots.0)));
-            self.settle_far((far, key), (bucket, spot));
-        }
-        left
     }
 
     /// Marks `v`, in state `from`, as in `state`; deleted only once no edge has it at an end.
@@ -828,28 +693,3 @@ impl<M: Memory> Graph<M> {
 }
 
 } // verus!
-
-/// The node, bucket and spot of `far`, if it is neither of `nodes`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r matches Some((n, b, s)) ==> {
-            &&& far matches Some(p) && p.0 == n && p.1 == b && p.2 == s
-            &&& n.number() != nodes.0.number()
-            &&& n.number() != nodes.1.number()
-        },
-))]
-#[inline]
-fn apart(far: Far, nodes: (NodeId, NodeId)) -> Option<(NodeId, Bucket, Spot)> {
-    match far {
-        Some((n, b, s)) if n.id() != nodes.0.id() && n.id() != nodes.1.id() => {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                NodeId::lemma_numbered(n, nodes.0);
-                NodeId::lemma_numbered(n, nodes.1);
-            }
-            Some((n, b, s))
-        }
-        Some(_) | None => None,
-    }
-}

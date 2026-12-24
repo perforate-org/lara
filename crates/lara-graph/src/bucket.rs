@@ -1543,8 +1543,7 @@ impl Bucket {
             final(self).edges_in(final(store), width).to_multiset()
                 == old(self).edges_in(old(store), width).to_multiset().remove(old(self).edge_in(old(store), spot, width)),
             final(self).edges_in(final(store), width).len() + 1 == old(self).edges_in(old(store), width).len(),
-            spot.earlier_of() matches Some(s) ==> final(self).spot_in(final(store), s, width)
-                && final(self).run_to(final(store), s, width) == old(self).run_to(old(store), spot, width).drop_last(),
+            spot.earlier_of() matches Some(s) ==> final(self).spot_in(final(store), s, width),
             final(self).lists(final(store), spot),
     ))]
     pub(crate) fn remove<M: Memory>(
@@ -1622,15 +1621,6 @@ impl Bucket {
             lemma_spot_listed(old(store), node, was, spot, width);
             lemma_remove_len(edges.to_multiset(), spot_of(old(store), was, spot, width));
             self.lemma_lists(store, spot);
-            if let Some(s) = spot.earlier_of() {
-                self.lemma_run_is(store, s, width);
-                was.lemma_run_is(old(store), spot, width);
-                assert forall|k: int| 0 <= k < spot.rank() implies
-                    #[trigger] spot_of(store, *self, s.nth(k), width) == spot_of(old(store), was, spot.nth(k), width) by {
-                    assert(s.nth(k) == spot.nth(k));
-                }
-                assert(self.run_to(store, s, width) =~= was.run_to(old(store), spot, width).drop_last());
-            }
         }
     }
 

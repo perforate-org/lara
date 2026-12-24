@@ -6,7 +6,8 @@ use super::array::{array_edges, array_ok, extent_set, lemma_array_few, lemma_arr
 use super::head::FULL;
 use super::hub::{
     hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, leads_to, lemma_hub_few, lemma_hub_frame,
-    lemma_hub_owned, lemma_hub_wide, lemma_spot_in, lemma_spot_kept, spot_edge,
+    lemma_hub_owned, lemma_hub_wide, lemma_spot_in, lemma_spot_kept, lemma_spot_run, spot_edge,
+    spot_run,
 };
 use super::{
     Bucket, Held, Place, Slot, Spot, Tier, changed, in_place, kept_but, lemma_changed,
@@ -535,7 +536,8 @@ impl Bucket {
             self.edges_in(after, width) == self.edges_in(before, width),
             self.roomy_in(after) == self.roomy_in(before),
             forall|s: Spot| #[trigger] self.spot_in(before, s, width) ==> self.spot_in(after, s, width)
-                && self.edge_in(after, s, width) == self.edge_in(before, s, width),
+                && self.edge_in(after, s, width) == self.edge_in(before, s, width)
+                && self.run_at(after, s, width) == self.run_at(before, s, width),
     {
         assert forall|x: nat| #[trigger] bucket_set(before, self).contains(x)
             implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
@@ -543,7 +545,8 @@ impl Bucket {
         }
         lemma_bucket_frame(after, before, node, self, width);
         assert forall|s: Spot| #[trigger] self.spot_in(before, s, width) implies self.spot_in(after, s, width)
-            && self.edge_in(after, s, width) == self.edge_in(before, s, width) by {
+            && self.edge_in(after, s, width) == self.edge_in(before, s, width)
+            && self.run_at(after, s, width) == self.run_at(before, s, width) by {
             if self.head_of().tier is Hub {
                 assert forall|x: nat| #[trigger] hub_set(before, self.head_of()).contains(x)
                     implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
@@ -745,42 +748,43 @@ impl Bucket {
         spot_of(store, self, spot, width)
     }
 
-    /// The targets of the edges of the run of `spot` up to the one there, in order.
-    pub(crate) closed spec fn run_to<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width) -> Seq<u32> {
-        Seq::new((spot.rank() + 1) as nat, |k: int| spot_of(store, self, spot.nth(k), width).0)
+    /// The run of `spot`: the edges listed with the one there, of its leaf for a hub and of the
+    /// bucket otherwise.
+    pub(crate) closed spec fn run_at<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width) -> Seq<(u32, Seq<u8>)> {
+        match spot {
+            Spot::Index(_) => bucket_edges(store, self, width),
+            Spot::Leaf { .. } => spot_run(store, spot, width.size() as int),
+        }
     }
 
-    /// What [`Self::run_to`] is.
+    /// What [`Self::run_at`] is.
     pub(in crate::bucket) proof fn lemma_run_is<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width)
         ensures
-            self.run_to(store, spot, width) == Seq::new((spot.rank() + 1) as nat, |k: int| spot_of(store, self, spot.nth(k), width).0),
+            self.run_at(store, spot, width) == match spot {
+                Spot::Index(_) => bucket_edges(store, self, width),
+                Spot::Leaf { .. } => spot_run(store, spot, width.size() as int),
+            },
     {
     }
 
-    /// The run up to a spot ends with the edge there.
-    pub(crate) proof fn lemma_run_to<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width)
-        ensures
-            self.run_to(store, spot, width).len() == spot.rank() + 1,
-            self.run_to(store, spot, width).last() == self.edge_in(store, spot, width).0,
-            spot.earlier_of() is None <==> spot.rank() == 0,
-    {
-        assert(spot.nth(spot.rank()) == spot);
-    }
-
-    /// Where every spot of the bucket keeps its edge, so does the run up to one.
-    pub(crate) proof fn lemma_run_kept<M: Memory>(self, after: &Store<M>, before: &Store<M>, spot: Spot, width: Width)
+    /// The run of a spot holds the edge there, lists the spots around it in order, and is a part
+    /// of what the bucket holds.
+    pub(crate) proof fn lemma_run<M: Memory>(self, store: &Store<M>, node: int, spot: Spot, width: Width)
         requires
-            self.spot_in(before, spot, width),
-            forall|s: Spot| #[trigger] self.spot_in(before, s, width) ==> self.edge_in(after, s, width) == self.edge_in(before, s, width),
+            self.ok(store, node, width),
+            self.spot_in(store, spot, width),
         ensures
-            self.run_to(after, spot, width) == self.run_to(before, spot, width),
+            0 <= spot.rank() < self.run_at(store, spot, width).len() <= u32::MAX,
+            forall|k: int| 0 <= k < self.run_at(store, spot, width).len() ==> self.spot_in(store, #[trigger] spot.nth(k), width)
+                && self.edge_in(store, spot.nth(k), width) == self.run_at(store, spot, width)[k],
+            forall|y: (u32, Seq<u8>)| #[trigger] self.run_at(store, spot, width).to_multiset().count(y)
+                <= self.edges_in(store, width).to_multiset().count(y),
     {
-        assert forall|k: int| 0 <= k <= spot.rank() implies
-            #[trigger] self.run_to(after, spot, width)[k] == self.run_to(before, spot, width)[k] by {
-            assert(self.spot_in(before, spot.nth(k), width));
-            assert(self.edge_in(after, spot.nth(k), width) == self.edge_in(before, spot.nth(k), width));
+        self.lemma_model(store, node, width);
+        self.lemma_count(store, node, width);
+        if self.head_of().tier is Hub {
+            lemma_spot_run(store, self.head_of(), spot, width.size() as int);
         }
-        assert(self.run_to(after, spot, width) =~= self.run_to(before, spot, width));
     }
 
     /// The head is written at its place in `store` ([`stored`]).

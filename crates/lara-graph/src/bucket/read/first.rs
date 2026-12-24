@@ -5,7 +5,7 @@ use super::{Cursor, Values, copy_targets};
 use super::{chunk_targets, lemma_leaf_arrays, target_at, targets};
 use crate::bucket::hub::Entry;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::model::{bucket_edges, spot_of};
+use crate::bucket::model::bucket_edges;
 use crate::bucket::{Bucket, Spot, Tier, index};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
@@ -26,7 +26,8 @@ use vstd::prelude::*;
     ensures
         r is None ==> bucket.edges_in(store, width).len() == 0,
         r matches Some(s) ==> bucket.spot_in(store, s, width)
-            && final(out)@ == old(out)@ + bucket.run_to(store, s, width),
+            && s.rank() + 1 == bucket.run_at(store, s, width).len()
+            && final(out)@ == old(out)@ + targets(bucket.run_at(store, s, width)),
 ))]
 pub(crate) fn first_targets<M: Memory>(
     bucket: &Bucket,
@@ -84,7 +85,8 @@ impl Cursor {
         ensures
             r is None ==> self.latest(_store, width).len() == 0,
             r matches Some(s) ==> self.bucket.spot_in(_store, s, width)
-                && self.bucket.run_to(_store, s, width) == targets(self.latest(_store, width)),
+                && s.rank() + 1 == self.latest(_store, width).len()
+                && self.bucket.run_at(_store, s, width) == self.latest(_store, width),
     ))]
     fn last_spot<M: Memory>(&self, _store: &Store<M>, buffer: &[u8]) -> Option<Spot> {
         #[cfg(verus_keep_ghost)]
@@ -114,12 +116,7 @@ impl Cursor {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            let latest = self.latest(_store, width);
             self.bucket.lemma_run_is(_store, last, width);
-            assert(last.rank() + 1 == latest.len());
-            assert forall|k: int| 0 <= k < latest.len() implies
-                #[trigger] spot_of(_store, self.bucket, last.nth(k), width) == latest[k] by {}
-            assert(self.bucket.run_to(_store, last, width) =~= targets(latest));
         }
         Some(last)
     }

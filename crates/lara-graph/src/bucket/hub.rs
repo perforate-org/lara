@@ -128,7 +128,7 @@ use held::*;
 pub(super) use held::{
     hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_apart, lemma_hub_few,
     lemma_hub_frame, lemma_hub_owned, lemma_hub_wide, lemma_leads_kept, lemma_spot_in,
-    lemma_spot_kept, pages_set, spot_edge,
+    lemma_spot_kept, lemma_spot_run, pages_set, spot_edge, spot_run,
 };
 pub(super) use join::Joined;
 #[cfg(verus_keep_ghost)]
@@ -1082,8 +1082,6 @@ impl Bucket {
                 == hub_edges_of(old(store), old(self).head_of(), width.size() as int).to_multiset()
                     .remove(spot_edge(old(store), spot, width.size() as int)),
             spot.earlier_of() matches Some(s) ==> hub_spot(final(store), final(self).head_of(), s),
-            forall|k: int| 0 <= k < spot.rank() ==> spot_edge(final(store), #[trigger] spot.nth(k), width.size() as int)
-                == spot_edge(old(store), spot.nth(k), width.size() as int),
             final(self).head_of().tier matches Tier::Hub { directory: top, .. }
                 && (spot matches Spot::Leaf { directory, entry, .. } ==> leads_to(final(store), top as int, directory, entry)),
     ))]
@@ -1146,22 +1144,8 @@ impl Bucket {
             crate::bucket::head::lemma_least(was);
             was.lemma_hub(slot);
             self.head.lemma_hub(slot);
-            let region = hub_set(old(store), was);
-            lemma_pages_placed(old(store), top as int);
-            assert forall|x: nat| #[trigger] old(store).owned().contains_key(x) && !region.contains(x) && !in_place(self.place, x as int)
-                implies mid.owned().contains_key(x) && mid.owned()[x] == old(store).owned()[x] by {
-                assert(old(store).owned().dom().contains(x));
-            }
-            assert forall|x: nat| #[trigger] mid.owned().contains_key(x) && !old(store).owned().contains_key(x)
-                implies region.contains(x) by {
-                assert(mid.owned().dom().contains(x));
-            }
-            if !(self.place is Record) {
-                let (at, len) = crate::bucket::span_of(self.place);
-                assert forall|k: nat| at <= k < at + len implies #[trigger] mid.owned().dom().contains(k) by {
-                    assert(old(store).owned().dom().contains(k));
-                }
-            }
+            Bucket::lemma_of(self.place, was);
+            self.lemma_hub_edited(&mid, old(store), node, Bucket::of(self.place, was));
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node));
@@ -1180,15 +1164,104 @@ impl Bucket {
                 assert(region.contains(x));
                 assert(mid.owned().dom().contains(x));
             }
-            assert forall|k: int| 0 <= k < spot.rank() implies hub_spot(store, self.head, #[trigger] spot.nth(k))
-                && spot_edge(store, spot.nth(k), w) == spot_edge(old(store), spot.nth(k), w) by {
-                assert(hub_spot(&mid, self.head, spot.nth(k)));
-                lemma_spot_kept(store, &mid, self.head, spot.nth(k), w);
-            }
             if let Some(s) = spot.earlier_of() {
-                assert(s == spot.nth(spot.rank() - 1));
+                assert(hub_spot(&mid, self.head, s));
+                lemma_spot_kept(store, &mid, self.head, s, w);
             }
             lemma_leads_kept(store, &mid, self.head, (directory, i), w);
+        }
+    }
+
+    /// Removes the edge at `last`, the last of its leaf, and those before it, `gone` in all.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(store).wf(),
+            sits(old(store), node, old(self).place_of()),
+            old(self).place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
+            old(self).head_of().fits(old(self).place_of().slot_of()),
+            hub_held(old(store), old(self).head_of(), width.size() as int),
+            hub_spot(old(store), old(self).head_of(), last),
+            gone <= spot_run(old(store), last, width.size() as int).len(),
+            forall|x: nat| #[trigger] hub_set(old(store), old(self).head_of()).contains(x)
+                ==> !in_place(old(self).place_of(), x as int),
+        ensures
+            final(self).place_of() == old(self).place_of(),
+            final(self).head_of().spec_key() == old(self).head_of().spec_key(),
+            final(self).head_of().fits(final(self).place_of().slot_of()),
+            final(self).head_of().tier is Hub,
+            hub_held(final(store), final(self).head_of(), width.size() as int),
+            hub_set(final(store), final(self).head_of()) == hub_set(old(store), old(self).head_of()),
+            changed(final(store), old(store), node, *final(self), hub_set(old(store), old(self).head_of())),
+            final(store).spare() == old(store).spare(),
+            hub_edges_of(final(store), final(self).head_of(), width.size() as int).to_multiset()
+                .add(spot_run(old(store), last, width.size() as int)
+                    .skip(spot_run(old(store), last, width.size() as int).len() - gone).to_multiset())
+                == hub_edges_of(old(store), old(self).head_of(), width.size() as int).to_multiset(),
+    ))]
+    pub(super) fn cut_hub<M: Memory>(&mut self, store: &mut Store<M>, last: Spot, gone: u32) {
+        let (
+            Tier::Hub {
+                count,
+                directory: top,
+            },
+            Spot::Leaf {
+                directory,
+                entry: i,
+                ..
+            },
+        ) = (self.head.tier, last)
+        else {
+            return;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = self.head;
+            let ghost w = width.size() as int;
+            let ghost path = lemma_path_of(store, top as int, directory, i);
+            lemma_path(store, top as int, count as int, w, path);
+            lemma_entry_in_fits(store, directory as int, i as int);
+            lemma_leaf(w, 0);
+        }
+        let mut entry = Entry::read(store, directory, i);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost e0 = entry;
+            assert(leaf_ok(store, e0, w));
+            lemma_spot_run(store, was, last, w);
+        }
+        let keep = entry.len() - gone;
+        entry.sorted = entry.sorted.min(keep);
+        entry.tail = keep - entry.sorted;
+        entry.write(store, directory, i);
+        self.head.tier = Tier::Hub {
+            count: count - gone,
+            directory: top,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *store;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(entry == cut_entry(e0, keep as int));
+            lemma_leaf_cut(&mid, old(store), (top as int, count as int, w), (path, keep as int));
+            let slot = self.place.slot_of();
+            crate::bucket::lemma_fitted(was, slot);
+            crate::bucket::head::lemma_least(was);
+            was.lemma_hub(slot);
+            self.head.lemma_hub(slot);
+            Bucket::lemma_of(self.place, was);
+            self.lemma_hub_edited(&mid, old(store), node, Bucket::of(self.place, was));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node));
+        self.save(store);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let region = hub_set(old(store), was);
+            lemma_saved_apart(store, &mid, node, *self, region);
+            lemma_hub_apart(store, &mid, (top as int, count - gone, w));
+            lemma_changed(store, &mid, old(store), node, *self, region);
         }
     }
 }
@@ -1398,8 +1471,6 @@ fn append_tail<M: Memory>(
         path_ok(final(store), top, path),
         *final(entry) == entry_in(final(store), at.0 as int, at.1 as int),
         *final(entry) == removed_entry(*old(entry), at.2 as int),
-        forall|k: int| 0 <= k < at.2 ==> #[trigger] leaf_edges(final(store), *final(entry), width as int)[k]
-            == leaf_edges(old(store), *old(entry), width as int)[k],
 ))]
 fn remove_in_leaf<M: Memory>(
     store: &mut Store<M>,
