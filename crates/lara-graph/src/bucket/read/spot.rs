@@ -9,6 +9,7 @@ use crate::edge::NodeId;
 use crate::neighbors::Neighbors;
 use crate::store::Store;
 use crate::store::ids::{Ids, Targets};
+use crate::store::le;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 
@@ -102,36 +103,50 @@ fn visit_words(words: Targets<'_>, f: &mut impl FnMut(NodeId)) {
     match ids {
         Ids::Short => {
             #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(log));
-            visit_in(Targets::new(bytes, Ids::Short), f);
+            proof_with!(Tracked(log), Ghost(words@));
+            visit_each(le::words::<2>(bytes), le::short_from, f);
         }
         Ids::Long => {
             #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(log));
-            visit_in(Targets::new(bytes, Ids::Long), f);
+            proof_with!(Tracked(log), Ghost(words@));
+            visit_each(le::words::<4>(bytes), le::u32_from, f);
         }
     }
 }
 
-/// [`visit_words`] for targets whose width the compiler knows.
+/// [`visit_words`] for the targets `want`, each of which `read` gives of its `N` bytes. The bytes
+/// come in arrays of that length, not as a slice to cut anew for each target, so that LLVM drops
+/// every bounds check and lays the loop out in vectors: reads of several hops take up to four
+/// times as long otherwise.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>, Ghost(want): Ghost<Seq<u32>>
     requires
+        want.len() == words@.len(),
+        forall|k: int| 0 <= k < want.len() ==> call_requires(read, (#[trigger] words@[k],)),
+        forall|k: int, t: u32| 0 <= k < want.len() && #[trigger] call_ensures(read, (words@[k],), t) ==> t == want[k],
         forall|t: NodeId| call_requires(*old(f), (t,)),
     ensures
-        final(log)@ == old(log)@ + words@,
+        final(log)@ == old(log)@ + want,
         forall|t: NodeId| call_requires(*final(f), (t,)),
 ))]
 #[expect(
     clippy::inline_always,
     reason = "the per-target loop must take the caller's closure inline, as in visit_spot"
 )]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "in bounds, as Verus proves; the compiler drops the checks"
+)]
 #[inline(always)]
-fn visit_in(words: Targets<'_>, f: &mut impl FnMut(NodeId)) {
+fn visit_each<const N: usize>(
+    words: &[[u8; N]],
+    read: impl Fn([u8; N]) -> u32,
+    f: &mut impl FnMut(NodeId),
+) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost log0 = log@;
-        assert(log0 + words@.take(0) =~= log0);
+        assert(log0 + want.take(0) =~= log0);
     }
     let len = words.len();
     let mut at = 0;
@@ -140,23 +155,26 @@ fn visit_in(words: Targets<'_>, f: &mut impl FnMut(NodeId)) {
     invariant
         at <= len,
         len == words@.len(),
-        log@ == log0 + words@.take(at as int),
+        len == want.len(),
+        log@ == log0 + want.take(at as int),
+        forall|k: int| 0 <= k < want.len() ==> call_requires(read, (#[trigger] words@[k],)),
+        forall|k: int, t: u32| 0 <= k < want.len() && #[trigger] call_ensures(read, (words@[k],), t) ==> t == want[k],
         forall|t: NodeId| call_requires(*f, (t,)),
     decreases len - at,
     ))]
     while at < len {
-        let t = words.key(at);
+        let t = read(words[at]);
         f(NodeId::new(t));
         #[cfg(verus_keep_ghost)]
         proof! {
             *log = Ghost(log@.push(t));
-            assert(words@.take(at + 1) =~= words@.take(at as int).push(t));
+            assert(want.take(at + 1) =~= want.take(at as int).push(t));
         }
         at += 1;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(words@.take(len as int) =~= words@);
+        assert(want.take(len as int) =~= want);
     }
 }
 
