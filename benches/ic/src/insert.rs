@@ -1,7 +1,7 @@
 //! Growing a graph: nodes one at a time or in a batch, a hub's edges one at a time, batched or
 //! bulk loaded, and small buckets changing form.
 
-use crate::{LABEL, directed, graph, node, nodes};
+use crate::{LABEL, Rng, directed, graph, node, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use lara_graph::low_level::Edge;
@@ -296,4 +296,38 @@ fn small_insert_4th_512() -> BenchResult {
 #[bench(raw)]
 fn small_insert_5th_512() -> BenchResult {
     grow_small(5)
+}
+
+/// `per` edges for each of 2 to the `bits` nodes, between nodes drawn at random, bulk loaded:
+/// the halves come in no order, so sorting them is most of the work.
+fn bulk_scattered(bits: u32, per: u32) -> BenchResult {
+    let mut g = graph();
+    let ids = nodes(&mut g, 1 << bits);
+    let mut rng = Rng(7);
+    let edges: Vec<Edge<'_>> = (0..per << bits)
+        .map(|_| Edge::new(ids[rng.below(ids.len())], ids[rng.below(ids.len())], LABEL))
+        .collect();
+    bench_fn(|| {
+        LowLevelMut::new(&mut g)
+            .bulk_load(&edges)
+            .unwrap_or_else(|e| panic!("bulk: {e:?}"));
+    })
+}
+
+/// 16,384 edges among 1024 nodes.
+#[bench(raw)]
+fn bulk_scattered_1024x16() -> BenchResult {
+    bulk_scattered(10, 16)
+}
+
+/// 65,536 edges among 16,384 nodes.
+#[bench(raw)]
+fn bulk_scattered_16384x4() -> BenchResult {
+    bulk_scattered(14, 4)
+}
+
+/// 512 edges among 256 nodes: a small load.
+#[bench(raw)]
+fn bulk_scattered_256x2() -> BenchResult {
+    bulk_scattered(8, 2)
 }

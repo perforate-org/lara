@@ -1,7 +1,8 @@
 //! Sorting the halves of the edges to load: halves already in order stay as they are; others
 //! spread by the high bits of their node into groups that fit in the cache (an MSD radix pass),
-//! and each group then sorts by stable counting passes on the other end, the key's rank and the
-//! node (an LSD radix sort), 11 bits at a time.
+//! and each group then sorts by stable counting passes, from the lowest bits up, on the other
+//! end and then on the node above the key's rank (an LSD radix sort). A pass counts by 8 bits in
+//! a small group and by up to 11 in others, and only by bits that some half has.
 //!
 //! # Proof
 //!
@@ -10,7 +11,9 @@
 //! and the groups follow one another by the high bits of the node. The halves come out in order
 //! without a check at run time.
 
+mod digit;
 mod few;
+mod shape;
 mod spread;
 
 use super::Half;
@@ -18,165 +21,142 @@ use super::Half;
 use super::*;
 use crate::record::rank;
 use alloc::vec::Vec;
-use spread::{Digit, Field, Part, fixed_top, spread, top_of};
+use digit::{Digit, Word};
+#[cfg(verus_keep_ghost)]
+use digit::{Order, lemma_upto_bound, lemma_upto_step, lemma_word, two, upto, value_of, word_of};
+use shape::Shape;
+use spread::{Side, spread};
 #[cfg(verus_keep_ghost)]
 use spread::{
-    Order, field_of, lemma_kept, lemma_lex, lemma_stacked, run_start, runs_of, sorted_by, stacked,
-    value_of,
+    lemma_kept, lemma_lex, lemma_stacked, rising, run_start, runs_of, sorted_by, spread_by, stacked,
 };
-
-/// The most values a pass counts by: 11 bits.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-const FEW: usize = 1 << 11;
 
 /// The most halves sorted by insertion: more are counted by their digits, which costs as much
 /// for a few as for these.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const SMALL: usize = 96;
+const SMALL: usize = 32;
 
-/// The most values two passes count by: 22 bits.
+/// The halves of a group from which on a pass counts by up to 11 bits: fewer halves than counts
+/// would pay more for the counts than another pass costs.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const WIDE: usize = 1 << 22;
+const LARGE: usize = 1024;
 
-/// `halves` in order: by node, the rank of the key, then the other end; none only when a value
-/// is too large to count by, which none is.
+/// `halves` in order: by node, the rank of the key, then the other end.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r matches Some(s) ==> s@.to_multiset() == halves@.to_multiset() && in_order(seen_all(s@)),
+        r@.to_multiset() == halves@.to_multiset() && in_order(seen_all(r@)),
 ))]
-pub(super) fn sorted_halves(halves: Vec<Half>) -> Option<Vec<Half>> {
+pub(super) fn sorted_halves(halves: Vec<Half>) -> Vec<Half> {
     if in_order_all(&halves) {
-        return Some(halves);
+        return halves;
     }
-    let node = Digit {
-        field: Field::Node,
-        part: Part::Whole,
-    };
-    let top = top_of(&halves, node)?;
-    let mut shift: u32 = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            shift <= 21,
-        decreases 21 - shift,
-    ))]
-    while shift < 21 && (top >> shift) > FEW {
-        shift += 1;
+    let shape = Shape::of(&halves);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        shape.lemma_fine();
     }
-    let coarse = Digit {
-        field: Field::Node,
-        part: Part::Above(shift),
-    };
-    let groups = top_of(&halves, coarse)?;
     let mut grouped = Vec::new();
-    let ends = spread(&halves, coarse, groups, &mut grouped);
-    let mut a = halves;
-    let mut b = Vec::new();
-    sort_groups(&mut grouped, (&ends, shift), &mut a, &mut b)?;
+    let ends = spread(&halves, shape.groups(), &mut grouped);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_kept(halves@, grouped@, |h: Half| shape.holds(h));
+        assert forall|k: int| 0 <= k < grouped@.len() implies shape.holds(#[trigger] grouped@[k]) by {
+            assert((|h: Half| shape.holds(h))(grouped@[k]));
+        }
+    }
+    let mut buffer = halves;
+    sort_groups(&mut grouped, &mut buffer, &ends, shape);
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_full_in_order(grouped@);
     }
-    Some(grouped)
+    grouped
 }
 
-/// `halves` with each group of them, which ends at the next of `groups.0` and whose nodes agree
-/// from bit `groups.1` up, sorted in place, `a` and `b` buffers.
+/// `halves` with each group of them, which ends at the next of `ends`, sorted in place, `buffer`
+/// a buffer as long.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+#[cfg_attr(verus_keep_ghost, verus_spec(
     requires
-        groups.1 <= 21,
-        runs_of(old(halves)@, coarse_by(groups.1), groups.0@),
-        groups.0@.len() == 0 ==> old(halves)@.len() == 0,
-        groups.0@.len() > 0 ==> groups.0@[groups.0@.len() - 1] == old(halves)@.len(),
+        shape.wf(),
+        forall|k: int| 0 <= k < old(halves)@.len() ==> shape.holds(#[trigger] old(halves)@[k]),
+        old(buffer)@.len() == old(halves)@.len(),
+        runs_of(old(halves)@, shape.grouped_by(), ends@),
+        rising(ends@),
+        ends@.len() == 0 ==> old(halves)@.len() == 0,
+        ends@.len() > 0 ==> ends@[ends@.len() - 1] == old(halves)@.len(),
     ensures
-        r is Some ==> final(halves)@.to_multiset() == old(halves)@.to_multiset()
-            && sorted_by(final(halves)@, |h: Half| full(h)),
+        final(halves)@.to_multiset() == old(halves)@.to_multiset(),
+        sorted_by(final(halves)@, |h: Half| full(h)),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[expect(
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn sort_groups(
-    halves: &mut [Half],
-    groups: (&[usize], u32),
-    a: &mut Vec<Half>,
-    b: &mut Vec<Half>,
-) -> Option<()> {
-    let (ends, shift) = groups;
+fn sort_groups(halves: &mut [Half], buffer: &mut [Half], ends: &[usize], shape: Shape) {
+    let mut counts = Vec::new();
     let mut lo: usize = 0;
     let mut g: usize = 0;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost all = halves@;
-        let ghost coarse = coarse_by(shift);
+        let ghost coarse = shape.grouped_by();
     }
+    // Bound: slice: the groups' ends.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             g <= ends@.len(),
             lo <= halves@.len() == all.len(),
+            buffer@.len() == all.len(),
             lo == run_start(ends@, g as int),
-            shift <= 21,
-            coarse == coarse_by(shift),
+            rising(ends@),
+            ends@.len() > 0 ==> ends@[ends@.len() - 1] == all.len(),
+            shape.wf(),
+            coarse == shape.grouped_by(),
             runs_of(all, coarse, ends@),
             halves@.to_multiset() == all.to_multiset(),
+            forall|k: int| 0 <= k < halves@.len() ==> shape.holds(#[trigger] halves@[k]),
             forall|k: int| lo <= k < all.len() ==> #[trigger] halves@[k] == all[k],
             done(halves@, lo as int, coarse, g as int),
         decreases ends@.len() - g,
     ))]
     while g < ends.len() {
         let hi = ends[g];
-        if hi < lo || hi > halves.len() {
-            return None;
-        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost was = halves@;
+            assert(ends@[g as int] <= ends@[ends@.len() - 1]);
+            assert(lo <= hi);
             assert forall|k: int| lo <= k < hi implies #[trigger] value_of(was[k], coarse) == g as int by {
                 assert(was[k] == all[k]);
                 assert(value_of(all[k], coarse) == g);
             }
         }
-        if hi - lo > 1 {
-            take(halves, (lo, hi), a);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|k: int| 0 <= k < a@.len() implies #[trigger] value_of(a@[k], coarse) == g as int by {
-                    assert(a@[k] == was[lo + k]);
-                }
-            }
-            if hi - lo <= SMALL {
-                few::sort_few(a);
-            } else {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(g as int));
-                sort_group(a, b, shift)?;
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let has = |h: Half| value_of(h, coarse) == g as int;
-                assert forall|k: int| 0 <= k < was.subrange(lo as int, hi as int).len() implies #[trigger] has(was.subrange(lo as int, hi as int)[k]) by {
-                    assert(was.subrange(lo as int, hi as int)[k] == was[lo + k]);
-                }
-                lemma_kept(was.subrange(lo as int, hi as int), a@, has);
-                assert forall|k: int| 0 <= k < a@.len() implies #[trigger] value_of(a@[k], coarse) == g as int by {
-                    assert(has(a@[k]));
-                }
-            }
-            put(halves, (lo, hi), a);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_done_group(was, halves@, a@, lo as int, hi as int, shift, g as int);
-            }
-        } else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_done_one(halves@, lo as int, hi as int, shift, g as int);
-            }
-        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(g as int));
+        sort_run(halves, buffer, (lo, hi), &mut counts, shape);
         #[cfg(verus_keep_ghost)]
         proof! {
+            let (part, a) = (was.subrange(lo as int, hi as int), halves@.subrange(lo as int, hi as int));
+            let has = |h: Half| shape.holds(h) && value_of(h, coarse) == g as int;
+            assert forall|k: int| 0 <= k < part.len() implies #[trigger] has(part[k]) by {
+                assert(part[k] == was[lo + k]);
+            }
+            lemma_kept(part, a, has);
+            assert forall|k: int| 0 <= k < a.len() implies #[trigger] value_of(a[k], coarse) == g as int by {
+                assert(has(a[k]));
+            }
+            lemma_put(was, halves@, lo as int, hi as int);
+            assert forall|k: int| 0 <= k < halves@.len() implies shape.holds(#[trigger] halves@[k]) by {
+                if lo <= k < hi {
+                    assert(has(a[k - lo]));
+                } else {
+                    assert(halves@[k] == was[k]);
+                }
+            }
+            lemma_done_group(was, halves@, a, lo as int, hi as int, shape, g as int);
             assert forall|k: int| hi <= k < all.len() implies #[trigger] halves@[k] == all[k] by {
                 assert(halves@[k] == was[k]);
             }
@@ -192,323 +172,295 @@ fn sort_groups(
             assert(full(halves@[p]) <= full(halves@[q]));
         }
     }
-    Some(())
 }
 
-/// `a` sorted stably by the node, the key's rank and the other end, `b` a buffer; its nodes agree
-/// from bit `shift` up, so only the bits below it order them.
+/// The halves from `run.0` up to `run.1`, all of one group, sorted in place, `buffer` a buffer as
+/// long as `halves`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(g): Ghost<int>
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(g): Ghost<int>
     requires
-        shift <= 21,
-        forall|k: int| 0 <= k < old(a)@.len() ==> #[trigger] value_of(old(a)@[k], coarse_by(shift)) == g,
+        shape.wf(),
+        run.0 <= run.1 <= old(halves)@.len(),
+        old(buffer)@.len() == old(halves)@.len(),
+        forall|k: int| 0 <= k < old(halves)@.len() ==> shape.holds(#[trigger] old(halves)@[k]),
+        forall|k: int| run.0 <= k < run.1 ==> #[trigger] value_of(old(halves)@[k], shape.grouped_by()) == g,
     ensures
-        r is Some ==> final(a)@.to_multiset() == old(a)@.to_multiset() && sorted_by(final(a)@, |h: Half| full(h)),
+        final(buffer)@.len() == old(buffer)@.len(),
+        final(halves)@.len() == old(halves)@.len(),
+        final(halves)@ == old(halves)@.take(run.0 as int) + final(halves)@.subrange(run.0 as int, run.1 as int)
+            + old(halves)@.skip(run.1 as int),
+        final(halves)@.subrange(run.0 as int, run.1 as int).to_multiset()
+            == old(halves)@.subrange(run.0 as int, run.1 as int).to_multiset(),
+        sorted_by(final(halves)@.subrange(run.0 as int, run.1 as int), |h: Half| full(h)),
 ))]
-fn sort_group(a: &mut Vec<Half>, b: &mut Vec<Half>, shift: u32) -> Option<()> {
+fn sort_run(
+    halves: &mut [Half],
+    buffer: &mut [Half],
+    run: (usize, usize),
+    counts: &mut Vec<usize>,
+    shape: Shape,
+) {
+    let (lo, hi) = run;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost was = halves@;
+    }
+    let (_, from) = halves.split_at_mut(lo);
+    let (group, _) = from.split_at_mut(hi - lo);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(group@ =~= was.subrange(lo as int, hi as int));
+    }
+    if hi - lo <= SMALL {
+        few::sort_few(group);
+    } else {
+        let (_, from) = buffer.split_at_mut(lo);
+        let (spare, _) = from.split_at_mut(hi - lo);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(g));
+        sort_group(group, spare, counts, shape);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost made = group@;
+        vstd::seq_lib::to_multiset_len(made);
+        vstd::seq_lib::to_multiset_len(was.subrange(lo as int, hi as int));
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(halves@ =~= was.take(lo as int) + made + was.skip(hi as int));
+        assert(halves@.subrange(lo as int, hi as int) =~= made);
+    }
+}
+
+/// `a`, the halves of a group, sorted by the node, the key's rank and the other end, `b` a buffer
+/// as long.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(g): Ghost<int>
+    requires
+        shape.wf(),
+        old(b)@.len() == old(a)@.len(),
+        forall|k: int| 0 <= k < old(a)@.len() ==> shape.holds(#[trigger] old(a)@[k]),
+        forall|k: int| 0 <= k < old(a)@.len() ==> #[trigger] value_of(old(a)@[k], shape.grouped_by()) == g,
+    ensures
+        final(a)@.len() == old(a)@.len(),
+        final(b)@.len() == old(b)@.len(),
+        final(a)@.to_multiset() == old(a)@.to_multiset(),
+        sorted_by(final(a)@, |h: Half| full(h)),
+))]
+fn sort_group(a: &mut [Half], b: &mut [Half], counts: &mut Vec<usize>, shape: Shape) {
+    let widest = if a.len() < LARGE { 8 } else { 11 };
+    let (place, within) = shape.within();
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost was = a@;
         let ghost none = |h: Half| 0int;
-        let ghost by_other = stacked(whole_of(Field::Other), none, 1);
-        let ghost by_rank = stacked(whole_of(Field::Rank), by_other, two32());
-        assert(sorted_by(a@, none));
-        assert forall|h: Half| 0 <= #[trigger] by_other(h) < two32() by {}
-        assert forall|h: Half| 0 <= #[trigger] by_rank(h) < two64() by {
-            lemma_stack_bound(field_of(h, Field::Rank) as int, by_other(h), two32(), two32());
+        let ghost by_other = upto(Word::Other, shape.other_bits(), none, 1);
+        shape.lemma_fine();
+        assert forall|h: Half| 0 <= #[trigger] by_other(h) < two(shape.other_bits()) by {
+            lemma_upto_bound(h, Word::Other, shape.other_bits(), none, 1);
         }
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(none), Ghost(1int));
-    sort_by(a, b, Field::Other)?;
+    let side = sort_word(
+        a,
+        b,
+        counts,
+        (Word::Other, shape.other(), widest),
+        Side::Here,
+    );
     #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(by_other), Ghost(two32()));
-    sort_by(a, b, Field::Rank)?;
-    if shift <= 11 {
-        let under = Digit {
-            field: Field::Node,
-            part: Part::Under(shift),
-        };
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(by_rank), Ghost(two64()));
-        pass(a, b, under)?;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let has = |h: Half| value_of(h, coarse_by(shift)) == g;
-            lemma_kept(was, a@, has);
-            assert forall|k: int| 0 <= k < a@.len() implies #[trigger] value_of(a@[k], coarse_by(shift)) == g by {
-                assert(has(a@[k]));
-            }
-            lemma_group_under(a@, shift, g, by_rank);
+    proof_with!(Ghost(by_other), Ghost(two(shape.other_bits())));
+    let side = sort_word(a, b, counts, (place, within, widest), side);
+    if matches!(side, Side::There) {
+        a.copy_from_slice(b);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let has = |h: Half| shape.holds(h) && value_of(h, shape.grouped_by()) == g;
+        assert forall|k: int| 0 <= k < was.len() implies #[trigger] has(was[k]) by {
+            assert(shape.holds(was[k]) && value_of(was[k], shape.grouped_by()) == g);
         }
-    } else {
-        let low = Digit {
-            field: Field::Node,
-            part: Part::Low,
+        lemma_kept(was, a@, has);
+        assert forall|k: int| 0 <= k < a@.len() implies shape.holds(#[trigger] a@[k]) && value_of(a@[k], shape.grouped_by()) == g by {
+            assert(has(a@[k]));
+        }
+        lemma_group(a@, shape, g);
+    }
+}
+
+/// The halves at `side`, of `a` when here and of `b` when there, sorted stably by the lowest bits
+/// of a word: `by` is the word, how many bits, and the most a pass counts by. Returns where they
+/// end up; the other slice is a buffer. Halves that rise by `base`, below `bound`, then rise by
+/// the bits and then by `base`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(base): Ghost<Order>, Ghost(bound): Ghost<int>
+    requires
+        old(b)@.len() == old(a)@.len(),
+        by.0.fine(),
+        by.1 <= 50,
+        1 <= by.2 <= 11,
+        sorted_by(on(side, old(a)@, old(b)@), base),
+        forall|h: Half| 0 <= #[trigger] base(h) < bound,
+    ensures
+        final(a)@.len() == old(a)@.len(),
+        final(b)@.len() == old(b)@.len(),
+        on(r, final(a)@, final(b)@).to_multiset() == on(side, old(a)@, old(b)@).to_multiset(),
+        sorted_by(on(r, final(a)@, final(b)@), upto(by.0, by.1 as int, base, bound)),
+))]
+fn sort_word(
+    a: &mut [Half],
+    b: &mut [Half],
+    counts: &mut Vec<usize>,
+    by: (Word, u32, u32),
+    side: Side,
+) -> Side {
+    let (word, total, widest) = by;
+    let mut side = side;
+    let mut low: u32 = 0;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost was = on(side, a@, b@);
+        lemma_upto_none(was, word, base, bound);
+    }
+    let width = width_for(total, widest);
+    // Bound: constant: a word has at most 50 bits.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            low <= total <= 50,
+            word.fine(),
+            1 <= width <= 11,
+            a@.len() == b@.len() == was.len(),
+            on(side, a@, b@).to_multiset() == was.to_multiset(),
+            sorted_by(on(side, a@, b@), upto(word, low as int, base, bound)),
+            forall|h: Half| 0 <= #[trigger] base(h) < bound,
+        decreases total - low,
+    ))]
+    while low < total {
+        let bits = if total - low < width {
+            total - low
+        } else {
+            width
         };
+        let digit = Digit { word, low, bits };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost by_low = stacked(low, by_rank, two64());
-            assert forall|h: Half| 0 <= #[trigger] by_low(h) < 2048 * two64() by {
-                lemma_digits(h.node);
-                lemma_stack_bound(value_of(h, low), by_rank(h), 2048, two64());
+            let ghost key = upto(word, low as int, base, bound);
+            let ghost over = two(low as int) * bound;
+            assert forall|h: Half| 0 <= #[trigger] key(h) < over by {
+                assert(0 <= base(h) < bound);
+                lemma_upto_bound(h, word, low as int, base, bound);
             }
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(by_rank), Ghost(two64()));
-        pass(a, b, low)?;
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(by_low), Ghost(2048 * two64()));
-        pass(
-            a,
-            b,
-            Digit {
-                field: Field::Node,
-                part: Part::Middle,
-            },
-        )?;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let has = |h: Half| value_of(h, coarse_by(shift)) == g;
-            lemma_kept(was, a@, has);
-            assert forall|k: int| 0 <= k < a@.len() implies #[trigger] value_of(a@[k], coarse_by(shift)) == g by {
-                assert(has(a@[k]));
+        side = match side {
+            Side::Here => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(key));
+                spread::pass(a, b, digit, counts)
             }
-            lemma_group_wide(a@, shift, g, by_rank);
-        }
-    }
-    Some(())
-}
-
-/// Sets `to` to the halves of `from` from `run.0` up to `run.1`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires
-        run.0 <= run.1 <= from@.len(),
-    ensures
-        final(to)@ == from@.subrange(run.0 as int, run.1 as int),
-))]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "Verus proves the indices in bounds"
-)]
-fn take(from: &[Half], run: (usize, usize), to: &mut Vec<Half>) {
-    let (lo, hi) = run;
-    to.clear();
-    let mut i = lo;
-    // Bound: slice: the run lies in `from`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            lo <= i <= hi <= from@.len(),
-            to@ == from@.subrange(lo as int, i as int),
-        decreases hi - i,
-    ))]
-    while i < hi {
-        to.push(from[i]);
+            Side::There => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(key));
+                let moved = spread::pass(b, a, digit, counts);
+                match moved {
+                    Side::Here => Side::There,
+                    Side::There => Side::Here,
+                }
+            }
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(from@.subrange(lo as int, i + 1) =~= from@.subrange(lo as int, i as int).push(from@[i as int]));
+            let now = on(side, a@, b@);
+            vstd::seq_lib::to_multiset_len(now);
+            vstd::seq_lib::to_multiset_len(was);
+            assert(spread_by(now, digit, key));
+            lemma_stacked(now, digit, key, over);
+            assert forall|k: int| 0 <= k < now.len() implies
+                #[trigger] stacked(digit, key, over)(now[k]) == upto(word, low + bits, base, bound)(now[k]) by {
+                lemma_upto_step(now[k], digit, base, bound);
+            }
+            lemma_same_key(now, stacked(digit, key, over), upto(word, low + bits, base, bound));
         }
-        i += 1;
+        low += bits;
     }
+    side
 }
 
-/// Puts the halves of `group`, as many as there are from `run.0` to `run.1`, in their place:
-/// `halves` keeps its halves when `group` has those it had there.
+/// The bits each pass over `total` of them counts by, so that no more passes are made than with
+/// `widest` each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        run.0 <= run.1 <= old(halves)@.len(),
-        group@.to_multiset() == old(halves)@.subrange(run.0 as int, run.1 as int).to_multiset(),
+        total <= 50,
+        1 <= widest <= 11,
     ensures
-        final(halves)@.to_multiset() == old(halves)@.to_multiset(),
-        final(halves)@.len() == old(halves)@.len(),
-        final(halves)@ == old(halves)@.take(run.0 as int) + group@ + old(halves)@.skip(run.1 as int),
+        1 <= r <= widest,
 ))]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "Verus proves the indices in bounds"
-)]
-fn put(halves: &mut [Half], run: (usize, usize), group: &[Half]) {
-    let lo = run.0;
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        broadcast use vstd::seq_lib::group_to_multiset_ensures;
-        let ghost was = halves@;
-        let ghost part = was.subrange(lo as int, run.1 as int);
-        assert(group@.len() == part.len()) by {
-            assert(group@.to_multiset().len() == part.to_multiset().len());
-        }
+const fn width_for(total: u32, widest: u32) -> u32 {
+    if total <= widest {
+        return widest;
     }
-    let mut k: usize = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            lo <= run.1 <= was.len(),
-            group@.len() == run.1 - lo,
-            k <= group@.len(),
-            halves@.len() == was.len(),
-            halves@ == was.take(lo as int) + group@.take(k as int) + was.skip(lo + k),
-        decreases group@.len() - k,
-    ))]
-    while k < group.len() {
-        halves[lo + k] = group[k];
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(halves@ =~= was.take(lo as int) + group@.take(k + 1) + was.skip(lo + k + 1));
-        }
-        k += 1;
-    }
+    let passes = (total - 1) / widest + 1;
     #[cfg(verus_keep_ghost)]
     proof! {
-        broadcast use vstd::seq_lib::lemma_multiset_commutative;
-        broadcast use vstd::multiset::group_multiset_axioms;
-        assert(group@.take(k as int) =~= group@);
-        assert(was =~= was.take(lo as int) + part + was.skip(run.1 as int));
-        assert(halves@ =~= was.take(lo as int) + group@ + was.skip(run.1 as int));
+        assert(1 <= passes <= 60 && passes * widest >= total) by (nonlinear_arith)
+            requires
+                passes == (total - 1) as int / widest as int + 1,
+                widest < total <= 50,
+                1 <= widest <= 11;
+        assert(1 <= (total - 1) as int / passes as int + 1 <= widest) by (nonlinear_arith)
+            requires
+                1 <= passes,
+                1 <= total <= passes * widest;
     }
-}
-
-/// `from` sorted stably by `field`, `to` a buffer: by the whole value in one pass when there are
-/// few enough values, else 11 bits at a time, skipping bits every half shares. Halves that rise
-/// by `key`, each below `bound`, then rise by the field and then by `key`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(key): Ghost<Order>, Ghost(bound): Ghost<int>
-    requires
-        sorted_by(old(from)@, key),
-        forall|h: Half| 0 <= #[trigger] key(h) < bound,
-    ensures
-        r is Some ==> final(from)@.to_multiset() == old(from)@.to_multiset()
-            && sorted_by(final(from)@, stacked(whole_of(field), key, bound)),
-))]
-fn sort_by(from: &mut Vec<Half>, to: &mut Vec<Half>, field: Field) -> Option<()> {
-    let whole = Digit {
-        field,
-        part: Part::Whole,
-    };
-    let top = top_of(from, whole);
-    match top {
-        Some(top) if top <= FEW => {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(key), Ghost(bound));
-            let passed = pass(from, to, whole);
-            return passed;
-        }
-        _ => {}
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost was = from@;
-        let ghost low = Digit { field, part: Part::Low };
-        let ghost middle = Digit { field, part: Part::Middle };
-        let ghost by_low = stacked(low, key, bound);
-        let ghost by_middle = stacked(middle, by_low, 2048 * bound);
-        assert forall|h: Half| 0 <= #[trigger] by_low(h) < 2048 * bound by {
-            lemma_digits(field_of(h, field));
-            lemma_stack_bound(value_of(h, low), key(h), 2048, bound);
-        }
-        assert forall|h: Half| 0 <= #[trigger] by_middle(h) < 4194304 * bound by {
-            lemma_digits(field_of(h, field));
-            lemma_stack_bound(value_of(h, middle), by_low(h), 2048, 2048 * bound);
-            assert(2048 * (2048 * bound) == 4194304 * bound) by (nonlinear_arith);
-        }
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(key), Ghost(bound));
-    pass(
-        from,
-        to,
-        Digit {
-            field,
-            part: Part::Low,
-        },
-    )?;
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(by_low), Ghost(2048 * bound));
-    pass(
-        from,
-        to,
-        Digit {
-            field,
-            part: Part::Middle,
-        },
-    )?;
-    match top {
-        Some(top) if top <= WIDE => {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let fits = |h: Half| (field_of(h, field) as int) < top;
-                assert forall|k: int| 0 <= k < was.len() implies #[trigger] fits(was[k]) by {
-                    assert(value_of(was[k], whole) < top);
-                }
-                lemma_kept(was, from@, fits);
-                assert forall|k: int| 0 <= k < from@.len()
-                    implies #[trigger] by_middle(from@[k]) == stacked(whole_of(field), key, bound)(from@[k]) by {
-                    assert(fits(from@[k]));
-                    assert(WIDE == 4194304) by (compute_only);
-                    assert(field_of(from@[k], field) < 4194304);
-                    lemma_digits(field_of(from@[k], field));
-                    assert(by_middle(from@[k]) == value_of(from@[k], middle) * (2048 * bound) + (value_of(from@[k], low) * bound + key(from@[k])));
-                    lemma_digits_stack(field_of(from@[k], field), key(from@[k]), bound);
-                }
-                lemma_same_key(from@, by_middle, stacked(whole_of(field), key, bound));
-            }
-            Some(())
-        }
-        _ => {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(by_middle), Ghost(4194304 * bound));
-            pass(
-                from,
-                to,
-                Digit {
-                    field,
-                    part: Part::High,
-                },
-            )?;
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let high = Digit { field, part: Part::High };
-                assert forall|k: int| 0 <= k < from@.len() implies
-                    #[trigger] stacked(high, by_middle, 4194304 * bound)(from@[k]) == stacked(whole_of(field), key, bound)(from@[k]) by {
-                    lemma_digits(field_of(from@[k], field));
-                    lemma_digits_stack(field_of(from@[k], field), key(from@[k]), bound);
-                }
-                lemma_same_key(from@, stacked(high, by_middle, 4194304 * bound), stacked(whole_of(field), key, bound));
-            }
-            Some(())
-        }
-    }
-}
-
-/// `from` sorted stably by `digit`, `to` a buffer; left as it is when every half has the same
-/// value of it. Halves that rise by `key`, each below `bound`, then rise by the digit and then
-/// by `key`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(key): Ghost<Order>, Ghost(bound): Ghost<int>
-    requires
-        sorted_by(old(from)@, key),
-        forall|h: Half| 0 <= #[trigger] key(h) < bound,
-    ensures
-        r is Some ==> final(from)@.to_multiset() == old(from)@.to_multiset()
-            && sorted_by(final(from)@, stacked(digit, key, bound)),
-))]
-fn pass(from: &mut Vec<Half>, to: &mut Vec<Half>, digit: Digit) -> Option<()> {
-    let top = match fixed_top(digit) {
-        Some(top) => top,
-        None => top_of(from, digit)?,
-    };
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(key));
-    spread::sort_pass(from, to, digit, top);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_stacked(from@, digit, key, bound);
-    }
-    Some(())
+    (total - 1) / passes + 1
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// The slice at `side`.
+spec fn on(side: Side, a: Seq<Half>, b: Seq<Half>) -> Seq<Half> {
+    match side {
+        Side::Here => a,
+        Side::There => b,
+    }
+}
+
+/// Halves that rise by `base` rise by none of the bits of a word above it.
+proof fn lemma_upto_none(s: Seq<Half>, word: Word, base: Order, bound: int)
+    requires
+        sorted_by(s, base),
+    ensures
+        sorted_by(s, upto(word, 0, base, bound)),
+{
+    vstd::arithmetic::power2::lemma2_to64();
+    assert forall|k: int| 0 <= k < s.len() implies #[trigger] base(s[k]) == upto(word, 0, base, bound)(s[k]) by {
+        assert(word_of(s[k], word) % 1 == 0);
+        assert(0 * bound == 0);
+    }
+    lemma_same_key(s, base, upto(word, 0, base, bound));
+}
+
+/// A slice whose halves from `lo` to `hi` changed places among themselves holds the halves it did.
+proof fn lemma_put(was: Seq<Half>, s: Seq<Half>, lo: int, hi: int)
+    requires
+        0 <= lo <= hi <= was.len(),
+        s.len() == was.len(),
+        s == was.take(lo) + s.subrange(lo, hi) + was.skip(hi),
+        s.subrange(lo, hi).to_multiset() == was.subrange(lo, hi).to_multiset(),
+    ensures
+        s.to_multiset() == was.to_multiset(),
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    let (part, made) = (was.subrange(lo, hi), s.subrange(lo, hi));
+    assert(was =~= was.take(lo) + part + was.skip(hi));
+    vstd::seq_lib::lemma_multiset_commutative(was.take(lo), part);
+    vstd::seq_lib::lemma_multiset_commutative(was.take(lo) + part, was.skip(hi));
+    vstd::seq_lib::lemma_multiset_commutative(was.take(lo), made);
+    vstd::seq_lib::lemma_multiset_commutative(was.take(lo) + made, was.skip(hi));
+}
 
 /// 2 to the 32.
 spec fn two32() -> int {
@@ -518,16 +470,6 @@ spec fn two32() -> int {
 /// 2 to the 64.
 spec fn two64() -> int {
     0x1_0000_0000_0000_0000
-}
-
-/// The digit of the whole value of `field`.
-spec fn whole_of(field: Field) -> Digit {
-    Digit { field, part: Part::Whole }
-}
-
-/// The digit of a node's bits from `shift` up, which groups the halves.
-spec fn coarse_by(shift: u32) -> Digit {
-    Digit { field: Field::Node, part: Part::Above(shift) }
 }
 
 /// What orders the halves of a node: the rank of the key above the other end.
@@ -576,38 +518,6 @@ proof fn lemma_stack_bound(x: int, k: int, top: int, bound: int)
             0 <= k < bound;
 }
 
-/// The 11-bit digits of a value and how they make it up.
-proof fn lemma_digits(v: u32)
-    ensures
-        (v & 0x7ff) < 2048,
-        ((v >> 11u32) & 0x7ff) < 2048,
-        (v >> 22u32) < 1024,
-        (v & 0x7ff) as int + ((v >> 11u32) & 0x7ff) as int * 2048 == (v & 0x3fffff) as int,
-        (v & 0x3fffff) as int + (v >> 22u32) as int * 4194304 == v as int,
-        v < 4194304 ==> (v & 0x3fffff) == v,
-{
-    assert((v & 0x7ff) < 2048) by (bit_vector);
-    assert(((v >> 11u32) & 0x7ff) < 2048) by (bit_vector);
-    assert((v >> 22u32) < 1024) by (bit_vector);
-    assert((v & 0x7ff) + ((v >> 11u32) & 0x7ff) * 2048 == (v & 0x3fffff)) by (bit_vector);
-    assert((v & 0x3fffff) + (v >> 22u32) * 4194304 == v) by (bit_vector);
-    assert(v < 4194304 ==> (v & 0x3fffff) == v) by (bit_vector);
-}
-
-/// The digits of a value stacked over a key make the value stacked over it.
-proof fn lemma_digits_stack(v: u32, k: int, bound: int)
-    ensures
-        ((v >> 11u32) & 0x7ff) as int * (2048 * bound) + ((v & 0x7ff) as int * bound + k)
-            == (v & 0x3fffff) as int * bound + k,
-        (v >> 22u32) as int * (4194304 * bound) + (((v >> 11u32) & 0x7ff) as int * (2048 * bound) + ((v & 0x7ff) as int * bound + k))
-            == v as int * bound + k,
-{
-    lemma_digits(v);
-    let (low, mid, high, wide) = ((v & 0x7ff) as int, ((v >> 11u32) & 0x7ff) as int, (v >> 22u32) as int, (v & 0x3fffff) as int);
-    assert(mid * (2048 * bound) + (low * bound + k) == (low + mid * 2048) * bound + k) by (nonlinear_arith);
-    assert(high * (4194304 * bound) + (wide * bound + k) == (wide + high * 4194304) * bound + k) by (nonlinear_arith);
-}
-
 /// Halves that rise by one key rise by another that agrees with it on each of them.
 proof fn lemma_same_key(s: Seq<Half>, a: spec_fn(Half) -> int, b: spec_fn(Half) -> int)
     requires
@@ -621,140 +531,97 @@ proof fn lemma_same_key(s: Seq<Half>, a: spec_fn(Half) -> int, b: spec_fn(Half) 
     }
 }
 
-/// Nodes whose bits from `shift` up agree compare as their low bits do.
-proof fn lemma_masks(x: u32, y: u32, shift: u32)
+/// Halves whose place and then other end rise come in order.
+proof fn lemma_place(x: Half, y: Half, shape: Shape)
     requires
-        x >> shift == y >> shift,
-        shift <= 21,
+        shape.wf(),
+        shape.holds(x),
+        shape.holds(y),
     ensures
-        ((x & 0x3fffff) < (y & 0x3fffff)) == (x < y),
-        ((x & 0x3fffff) == (y & 0x3fffff)) == (x == y),
-        ((x & sub(1u32 << shift, 1)) < (y & sub(1u32 << shift, 1))) == (x < y),
-        ((x & sub(1u32 << shift, 1)) == (y & sub(1u32 << shift, 1))) == (x == y),
+        word_of(x, shape.place()) < word_of(y, shape.place()) ==> full(x) < full(y),
+        word_of(x, shape.place()) == word_of(y, shape.place()) && x.other <= y.other ==> full(x) <= full(y),
 {
-    assert(((x & 0x3fffff) < (y & 0x3fffff)) == (x < y)) by (bit_vector)
-        requires
-            x >> shift == y >> shift,
-            shift <= 21;
-    assert(((x & 0x3fffff) == (y & 0x3fffff)) == (x == y)) by (bit_vector)
-        requires
-            x >> shift == y >> shift,
-            shift <= 21;
-    assert(((x & sub(1u32 << shift, 1)) < (y & sub(1u32 << shift, 1))) == (x < y)) by (bit_vector)
-        requires
-            x >> shift == y >> shift,
-            shift <= 21;
-    assert(((x & sub(1u32 << shift, 1)) == (y & sub(1u32 << shift, 1))) == (x == y)) by (bit_vector)
-        requires
-            x >> shift == y >> shift,
-            shift <= 21;
-}
-
-/// A half whose node's low bits, stacked over the rest, come no later than another's, when
-/// their low bits compare as their nodes, comes no later.
-proof fn lemma_pair(x: Half, y: Half, mx: int, my: int)
-    requires
-        (mx < my) == (x.node < y.node),
-        (mx == my) == (x.node == y.node),
-        mx * two64() + rest(x) <= my * two64() + rest(y),
-    ensures
-        full(x) <= full(y),
-{
+    shape.lemma_holds(x);
+    shape.lemma_holds(y);
     lemma_rest(x);
     lemma_rest(y);
-    lemma_lex(mx, rest(x), my, rest(y), two64());
+    lemma_rank_fits(x.key);
+    lemma_rank_fits(y.key);
+    let (rx, ry) = (rank_of(x.key) as int, rank_of(y.key) as int);
+    let apart = shape.apart();
+    lemma_lex(x.node as int, rx, y.node as int, ry, apart);
+    lemma_lex(y.node as int, ry, x.node as int, rx, apart);
+    lemma_lex(rx, x.other as int, ry, y.other as int, two32());
     lemma_lex(x.node as int, rest(x), y.node as int, rest(y), two64());
 }
 
-/// What sorting by the rank above the other end, starting from no order, sorts by.
-proof fn lemma_by_rank(h: Half)
-    ensures
-        stacked(whole_of(Field::Rank), stacked(whole_of(Field::Other), |h: Half| 0int, 1), two32())(h) == rest(h),
-{
-    lemma_rank_fits(h.key);
-}
-
-/// A group whose nodes agree from bit `shift` up, at most 11, sorted by the bits below it and
-/// then by the rest, is in order.
-proof fn lemma_group_under(s: Seq<Half>, shift: u32, g: int, by_rank: spec_fn(Half) -> int)
+/// A group sorted by the place's bits within it, above the other end, is in order.
+proof fn lemma_group(s: Seq<Half>, shape: Shape, g: int)
     requires
-        shift <= 11,
-        by_rank == stacked(whole_of(Field::Rank), stacked(whole_of(Field::Other), |h: Half| 0int, 1), two32()),
-        sorted_by(s, stacked(Digit { field: Field::Node, part: Part::Under(shift) }, by_rank, two64())),
-        forall|k: int| 0 <= k < s.len() ==> #[trigger] value_of(s[k], coarse_by(shift)) == g,
+        shape.wf(),
+        sorted_by(s, upto(shape.place(), shape.place_bits(), upto(Word::Other, shape.other_bits(), |h: Half| 0int, 1), two(shape.other_bits()))),
+        forall|k: int| 0 <= k < s.len() ==> shape.holds(#[trigger] s[k]) && value_of(s[k], shape.grouped_by()) == g,
     ensures
         sorted_by(s, |h: Half| full(h)),
 {
-    let under = Digit { field: Field::Node, part: Part::Under(shift) };
+    let (m, b) = (two(shape.place_bits()), two(shape.other_bits()));
+    let key = upto(shape.place(), shape.place_bits(), upto(Word::Other, shape.other_bits(), |h: Half| 0int, 1), b);
+    shape.lemma_fine();
+    vstd::arithmetic::power2::lemma_pow2_pos(shape.place_bits() as nat);
     assert forall|p: int, q: int| #![trigger s[p], s[q]] 0 <= p <= q < s.len()
         implies (|h: Half| full(h))(s[p]) <= (|h: Half| full(h))(s[q]) by {
-        let (x, y) = (s[p].node, s[q].node);
-        assert(value_of(s[p], coarse_by(shift)) == g && value_of(s[q], coarse_by(shift)) == g);
-        assert(x >> shift == y >> shift);
-        lemma_masks(x, y, shift);
-        lemma_by_rank(s[p]);
-        lemma_by_rank(s[q]);
-        lemma_pair(s[p], s[q], value_of(s[p], under), value_of(s[q], under));
-    }
-}
-
-/// A group whose nodes agree from bit `shift` up sorted by the low and then the middle 11 bits
-/// of the node, after the rest, is in order.
-proof fn lemma_group_wide(s: Seq<Half>, shift: u32, g: int, by_rank: spec_fn(Half) -> int)
-    requires
-        shift <= 21,
-        by_rank == stacked(whole_of(Field::Rank), stacked(whole_of(Field::Other), |h: Half| 0int, 1), two32()),
-        sorted_by(s, stacked(Digit { field: Field::Node, part: Part::Middle },
-            stacked(Digit { field: Field::Node, part: Part::Low }, by_rank, two64()), 2048 * two64())),
-        forall|k: int| 0 <= k < s.len() ==> #[trigger] value_of(s[k], coarse_by(shift)) == g,
-    ensures
-        sorted_by(s, |h: Half| full(h)),
-{
-    let key = stacked(Digit { field: Field::Node, part: Part::Middle },
-        stacked(Digit { field: Field::Node, part: Part::Low }, by_rank, two64()), 2048 * two64());
-    assert forall|p: int, q: int| #![trigger s[p], s[q]] 0 <= p <= q < s.len()
-        implies (|h: Half| full(h))(s[p]) <= (|h: Half| full(h))(s[q]) by {
-        let (x, y) = (s[p].node, s[q].node);
-        assert(value_of(s[p], coarse_by(shift)) == g && value_of(s[q], coarse_by(shift)) == g);
-        assert(x >> shift == y >> shift);
-        lemma_masks(x, y, shift);
-        lemma_by_rank(s[p]);
-        lemma_by_rank(s[q]);
-        lemma_digits_stack(x, rest(s[p]), two64());
-        lemma_digits_stack(y, rest(s[q]), two64());
-        assert(key(s[p]) == (x & 0x3fffff) as int * two64() + rest(s[p]));
-        assert(key(s[q]) == (y & 0x3fffff) as int * two64() + rest(s[q]));
-        lemma_pair(s[p], s[q], (x & 0x3fffff) as int, (y & 0x3fffff) as int);
+        let (x, y) = (s[p], s[q]);
+        let (wx, wy) = (word_of(x, shape.place()), word_of(y, shape.place()));
+        assert(key(x) <= key(y));
+        shape.lemma_holds(x);
+        shape.lemma_holds(y);
+        vstd::arithmetic::div_mod::lemma_small_mod(x.other as nat, b as nat);
+        vstd::arithmetic::div_mod::lemma_small_mod(y.other as nat, b as nat);
+        assert(key(x) == wx % m * b + x.other);
+        assert(key(y) == wy % m * b + y.other);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(wx, m);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(wy, m);
+        assert(wx / m == g && wy / m == g);
+        lemma_lex(wx % m, x.other as int, wy % m, y.other as int, b);
+        lemma_place(x, y, shape);
     }
 }
 
 /// A half in an earlier group comes before one in a later group.
-proof fn lemma_groups_apart(x: Half, y: Half, shift: u32)
+proof fn lemma_groups_apart(x: Half, y: Half, shape: Shape)
     requires
-        shift <= 21,
-        value_of(x, coarse_by(shift)) < value_of(y, coarse_by(shift)),
+        shape.wf(),
+        shape.holds(x),
+        shape.holds(y),
+        value_of(x, shape.grouped_by()) < value_of(y, shape.grouped_by()),
     ensures
         full(x) < full(y),
 {
-    let (a, b) = (x.node, y.node);
-    assert((a >> shift) < (b >> shift) ==> a < b) by (bit_vector);
-    lemma_rest(x);
-    lemma_rest(y);
-    lemma_lex(a as int, rest(x), b as int, rest(y), two64());
+    let m = two(shape.place_bits());
+    let (wx, wy) = (word_of(x, shape.place()), word_of(y, shape.place()));
+    shape.lemma_fine();
+    shape.lemma_holds(x);
+    shape.lemma_holds(y);
+    vstd::arithmetic::power2::lemma_pow2_pos(shape.place_bits() as nat);
+    if wx >= wy {
+        vstd::arithmetic::div_mod::lemma_div_is_ordered(wy, wx, m);
+    }
+    lemma_place(x, y, shape);
 }
 
 /// Sorting the group from `lo` to `hi` into `a` extends the halves in order up to `hi`.
-proof fn lemma_done_group(was: Seq<Half>, s: Seq<Half>, a: Seq<Half>, lo: int, hi: int, shift: u32, g: int)
+proof fn lemma_done_group(was: Seq<Half>, s: Seq<Half>, a: Seq<Half>, lo: int, hi: int, shape: Shape, g: int)
     requires
         0 <= lo <= hi <= was.len(),
-        shift <= 21,
-        done(was, lo, coarse_by(shift), g),
+        shape.wf(),
+        forall|k: int| 0 <= k < s.len() ==> shape.holds(#[trigger] s[k]),
+        done(was, lo, shape.grouped_by(), g),
         s.len() == was.len(),
         s == was.take(lo) + a + was.skip(hi),
         sorted_by(a, |h: Half| full(h)),
-        forall|k: int| 0 <= k < a.len() ==> #[trigger] value_of(a[k], coarse_by(shift)) == g,
+        forall|k: int| 0 <= k < a.len() ==> #[trigger] value_of(a[k], shape.grouped_by()) == g,
     ensures
-        done(s, hi, coarse_by(shift), g + 1),
+        done(s, hi, shape.grouped_by(), g + 1),
         forall|k: int| hi <= k < s.len() ==> #[trigger] s[k] == was[k],
 {
     assert(a.len() == hi - lo);
@@ -768,37 +635,18 @@ proof fn lemma_done_group(was: Seq<Half>, s: Seq<Half>, a: Seq<Half>, lo: int, h
             assert(s[p] == a[p - lo] && s[q] == a[q - lo]);
             assert((|h: Half| full(h))(a[p - lo]) <= (|h: Half| full(h))(a[q - lo]));
         } else {
-            assert(value_of(was[p], coarse_by(shift)) < g);
-            assert(value_of(a[q - lo], coarse_by(shift)) == g);
-            lemma_groups_apart(s[p], s[q], shift);
+            assert(value_of(was[p], shape.grouped_by()) < g);
+            assert(value_of(a[q - lo], shape.grouped_by()) == g);
+            lemma_groups_apart(s[p], s[q], shape);
         }
     }
-    assert forall|p: int| 0 <= p < hi implies #[trigger] value_of(s[p], coarse_by(shift)) < g + 1 by {
+    assert forall|p: int| 0 <= p < hi implies #[trigger] value_of(s[p], shape.grouped_by()) < g + 1 by {
         if p < lo {
-            assert(value_of(was[p], coarse_by(shift)) < g);
+            assert(value_of(was[p], shape.grouped_by()) < g);
         } else {
-            assert(value_of(a[p - lo], coarse_by(shift)) == g);
+            assert(value_of(a[p - lo], shape.grouped_by()) == g);
         }
     }
-}
-
-/// A group of at most one half from `lo` extends the halves in order up to its end.
-proof fn lemma_done_one(s: Seq<Half>, lo: int, hi: int, shift: u32, g: int)
-    requires
-        0 <= lo <= hi <= s.len(),
-        hi <= lo + 1,
-        shift <= 21,
-        done(s, lo, coarse_by(shift), g),
-        forall|k: int| lo <= k < hi ==> #[trigger] value_of(s[k], coarse_by(shift)) == g,
-    ensures
-        done(s, hi, coarse_by(shift), g + 1),
-{
-    assert forall|p: int, q: int| #![trigger s[p], s[q]] 0 <= p <= q < hi implies full(s[p]) <= full(s[q]) by {
-        if q >= lo && p < q {
-            lemma_groups_apart(s[p], s[q], shift);
-        }
-    }
-    assert forall|p: int| 0 <= p < hi implies #[trigger] value_of(s[p], coarse_by(shift)) < g + 1 by {}
 }
 
 /// Halves that rise by what orders them are in order.

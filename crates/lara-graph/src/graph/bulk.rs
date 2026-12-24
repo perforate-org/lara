@@ -740,9 +740,6 @@ impl<M: Memory> Graph<M> {
             assert(origin.holds(hs));
         }
         let sorted = sorted_halves(halves);
-        let Some(sorted) = sorted else {
-            return Err(BatchError::new(count, Error::Corrupt));
-        };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = seen_all(sorted@);

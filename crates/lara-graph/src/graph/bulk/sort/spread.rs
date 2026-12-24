@@ -1,6 +1,6 @@
 //! A counting sort pass: the halves spread by one digit into a run per value of it, in the order
-//! they come within each run, so that passes by the other end, the key's rank and then the node
-//! put them in order.
+//! they come within each run, so that passes by digit after digit, the least first, put them
+//! in order.
 //!
 //! # Proof
 //!
@@ -13,75 +13,13 @@
 use super::super::Half;
 #[cfg(verus_keep_ghost)]
 use super::super::*;
-use crate::record::rank;
-use alloc::vec;
+use super::digit::{Digit, value, values};
+#[cfg(verus_keep_ghost)]
+use super::digit::{Order, lemma_value, two, value_of};
 use alloc::vec::Vec;
-
-/// The field of a half a pass spreads the halves by.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Clone, Copy)]
-pub(super) enum Field {
-    /// The node at the other end.
-    Other,
-    /// The rank of the key.
-    Rank,
-    /// The node the half is kept at.
-    Node,
-}
-
-/// The part of a field's value a pass counts by: the whole value when there are few enough of
-/// them to count, else 11 bits at a time, so that the counts stay in the cache.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Clone, Copy)]
-pub(super) enum Part {
-    /// The whole value.
-    Whole,
-    /// Bits 0 to 10.
-    Low,
-    /// Bits 11 to 21.
-    Middle,
-    /// Bits 22 to 31.
-    High,
-    /// The bits from this one up (none past 31).
-    Above(u32),
-    /// The bits below this one (all of them from 32 up).
-    Under(u32),
-}
-
-/// What a pass spreads the halves by: a part of the value of a field.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Clone, Copy)]
-pub(super) struct Digit {
-    /// The field.
-    pub(super) field: Field,
-    /// The part of its value.
-    pub(super) part: Part,
-}
 
 #[cfg(verus_keep_ghost)]
 verus! {
-
-/// The value of `field` of half `h`.
-pub(super) open spec fn field_of(h: Half, field: Field) -> u32 {
-    match field {
-        Field::Other => h.other,
-        Field::Rank => rank_of(h.key) as u32,
-        Field::Node => h.node,
-    }
-}
-
-/// The value of `digit` of half `h`.
-pub(super) open spec fn value_of(h: Half, digit: Digit) -> int {
-    let v = field_of(h, digit.field);
-    match digit.part {
-        Part::Whole => v as int,
-        Part::Low => (v & 0x7ff) as int,
-        Part::Middle => ((v >> 11u32) & 0x7ff) as int,
-        Part::High => (v >> 22u32) as int,
-        Part::Above(shift) => if shift < 32 { (v >> shift) as int } else { 0 },
-        Part::Under(shift) => if shift < 32 { (v & sub(1u32 << shift, 1)) as int } else { v as int },
-    }
-}
 
 /// How many of `s` have the value `v` of `digit`.
 pub(super) open spec fn count(s: Seq<Half>, digit: Digit, v: int) -> int
@@ -298,9 +236,6 @@ proof fn lemma_starts_order(start: Seq<usize>, top: int, a: int, b: int)
     }
 }
 
-/// An order of halves: by a number each has.
-pub(super) type Order = spec_fn(Half) -> int;
-
 /// The halves rise by `key`.
 pub(super) open spec fn sorted_by(s: Seq<Half>, key: spec_fn(Half) -> int) -> bool {
     forall|p: int, q: int| #![trigger s[p], s[q]] 0 <= p <= q < s.len() ==> key(s[p]) <= key(s[q])
@@ -323,6 +258,11 @@ pub(super) open spec fn stacked(digit: Digit, key: spec_fn(Half) -> int, bound: 
 /// The start of run `u` of runs that end at `ends`.
 pub(super) open spec fn run_start(ends: Seq<usize>, u: int) -> int {
     if u == 0 { 0 } else { ends[u - 1] as int }
+}
+
+/// The numbers of `ends` never fall.
+pub(super) open spec fn rising(ends: Seq<usize>) -> bool {
+    forall|a: int, b: int| 0 <= a <= b < ends.len() ==> #[trigger] ends[a] <= #[trigger] ends[b]
 }
 
 /// Each run `u` of `s`, from the end of the one before to `ends[u]`, holds halves whose value of
@@ -449,107 +389,31 @@ pub(super) proof fn lemma_kept(a: Seq<Half>, b: Seq<Half>, has: spec_fn(Half) ->
 
 } // verus!
 
-/// The value of `digit` of `h`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r as int == value_of(*h, digit),
-))]
-#[expect(
-    clippy::as_conversions,
-    reason = "Verus has no specification of `usize::try_from(u32)`; usize has at least 32 bits"
-)]
-fn value(h: &Half, digit: Digit) -> usize {
-    let v = match digit.field {
-        Field::Other => h.other,
-        Field::Rank => rank(h.key),
-        Field::Node => h.node,
-    };
-    let part = match digit.part {
-        Part::Whole => v,
-        Part::Low => v & 0x7ff,
-        Part::Middle => (v >> 11u32) & 0x7ff,
-        Part::High => v >> 22u32,
-        Part::Above(shift) => {
-            if shift < 32 {
-                v >> shift
-            } else {
-                0
-            }
-        }
-        Part::Under(shift) => {
-            if shift < 32 {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(1u32 << shift >= 1) by (bit_vector)
-                        requires
-                            shift < 32;
-                }
-                v & ((1u32 << shift) - 1)
-            } else {
-                v
-            }
-        }
-    };
-    part as usize
-}
-
-/// One more than the largest value of `digit` among `halves`, or none when that is too large to
-/// count by.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r matches Some(top) ==> top < usize::MAX
-            && forall|k: int| 0 <= k < halves@.len() ==> 0 <= #[trigger] value_of(halves@[k], digit) < top,
-))]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "Verus proves the indices in bounds"
-)]
-pub(super) fn top_of(halves: &[Half], digit: Digit) -> Option<usize> {
-    let mut top: usize = 0;
-    let mut i = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            i <= halves@.len(),
-            forall|k: int| 0 <= k < i ==> 0 <= #[trigger] value_of(halves@[k], digit) < top,
-        decreases halves@.len() - i,
-    ))]
-    while i < halves.len() {
-        let v = value(&halves[i], digit);
-        if v >= top {
-            top = v.checked_add(1)?;
-        }
-        i += 1;
-    }
-    if top < usize::MAX { Some(top) } else { None }
-}
-
-/// The halves of `from` spread into `to` by the value of `digit`, each below `top`: a run per
-/// value, in ascending order of value, each in the order the halves come in. Returns where each
-/// run ends.
+/// The halves of `from` spread into `to` by the value of `digit`: a run per value, in ascending
+/// order of value, each in the order the halves come in. Returns where each run ends.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        top < usize::MAX,
-        forall|k: int| 0 <= k < from@.len() ==> 0 <= #[trigger] value_of(from@[k], digit) < top,
+        digit.fine(),
     ensures
         final(to)@.to_multiset() == from@.to_multiset(),
         final(to)@.len() == from@.len(),
         runs_of(final(to)@, digit, r@),
+        rising(r@),
         r@.len() == 0 ==> from@.len() == 0,
         r@.len() > 0 ==> r@[r@.len() - 1] == from@.len(),
 ))]
-pub(super) fn spread(from: &[Half], digit: Digit, top: usize, to: &mut Vec<Half>) -> Vec<usize> {
+pub(super) fn spread(from: &[Half], digit: Digit, to: &mut Vec<Half>) -> Vec<usize> {
     to.clear();
+    let mut start = Vec::new();
     let Some(&first) = from.first() else {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(to@ =~= from@);
         }
-        return Vec::new();
+        return start;
     };
-    let mut start = starts(from, digit, top);
+    starts(from, digit, &mut start);
     to.resize(from.len(), first);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -557,138 +421,95 @@ pub(super) fn spread(from: &[Half], digit: Digit, top: usize, to: &mut Vec<Half>
         assert(sorted_by(from@, none));
     }
     #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(start@.len() <= 2049);
+    }
+    #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(none));
     scatter(from, digit, &mut start, to);
     start
 }
 
-/// `from` spread stably by the value of `digit`, each below `top`, with `to` a buffer; left as
-/// it is when every half has the same value, so that spreading would change nothing. Halves that
-/// rise by `key` are spread by the digit after it.
+/// Where a pass left the halves.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(key): Ghost<Order>
+#[derive(Clone, Copy)]
+pub(super) enum Side {
+    /// Where they were.
+    Here,
+    /// In the buffer.
+    There,
+}
+
+/// The halves of `from` spread stably by the value of `digit` into `to`, as long, or left as
+/// they are when every half has the same value, so that spreading would change nothing. Halves
+/// that rise by `key` are spread by the digit after it. `counts` is a buffer.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(key): Ghost<Order>
     requires
-        top < usize::MAX,
-        forall|k: int| 0 <= k < old(from)@.len() ==> 0 <= #[trigger] value_of(old(from)@[k], digit) < top,
-        sorted_by(old(from)@, key),
+        digit.fine(),
+        old(to)@.len() == from@.len(),
+        sorted_by(from@, key),
     ensures
-        final(from)@.to_multiset() == old(from)@.to_multiset(),
-        spread_by(final(from)@, digit, key),
+        final(to)@.len() == from@.len(),
+        r is Here ==> spread_by(from@, digit, key),
+        r is There ==> final(to)@.to_multiset() == from@.to_multiset() && spread_by(final(to)@, digit, key),
 ))]
 #[expect(
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-pub(super) fn sort_pass(from: &mut Vec<Half>, to: &mut Vec<Half>, digit: Digit, top: usize) {
-    let Some(&first) = from.first() else {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(spread_by(from@, digit, key));
-        }
-        return;
+pub(super) fn pass(from: &[Half], to: &mut [Half], digit: Digit, counts: &mut Vec<usize>) -> Side {
+    let Some(first) = from.first() else {
+        return Side::Here;
     };
-    let mut start = starts(from, digit, top);
-    let v = value(&first, digit);
+    starts(from, digit, counts);
+    let v = value(first, digit);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(value_of(from@[0], digit) == v);
+        lemma_value(from@[0], digit);
         lemma_below_step(from@, digit, v as int);
     }
-    if start[v + 1] - start[v] == from.len() {
+    if counts[v + 1] - counts[v] == from.len() {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_same_spread(from@, digit, key, v as int);
         }
-        return;
+        return Side::Here;
     }
-    to.clear();
-    to.resize(from.len(), first);
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(key));
-    scatter(from, digit, &mut start, to);
-    core::mem::swap(from, to);
+    scatter(from, digit, counts, to);
+    Side::There
 }
 
-/// The most values `digit` can take, when its part is at most 11 bits wide.
+/// Sets `start` to where the run of each value of `digit` starts in `from` spread by it, and the
+/// end of the last.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r matches Some(top) ==> top < usize::MAX
-            && forall|h: Half| 0 <= #[trigger] value_of(h, digit) < top,
-))]
-pub(super) fn fixed_top(digit: Digit) -> Option<usize> {
-    match digit.part {
-        Part::Low | Part::Middle => {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|h: Half| 0 <= #[trigger] value_of(h, digit) < 2048 by {
-                    lemma_eleven(field_of(h, digit.field));
-                }
-            }
-            Some(2048)
-        }
-        Part::Under(shift) => {
-            if shift <= 11 {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert forall|h: Half| 0 <= #[trigger] value_of(h, digit) < 2048 by {
-                        lemma_under(field_of(h, digit.field), shift);
-                    }
-                }
-                Some(2048)
-            } else {
-                None
-            }
-        }
-        Part::Whole | Part::High | Part::Above(_) => None,
-    }
-}
-
-#[cfg(verus_keep_ghost)]
-verus! {
-
-/// Eleven bits of a value are below 2048.
-proof fn lemma_eleven(v: u32)
-    ensures
-        (v & 0x7ff) < 2048,
-        ((v >> 11u32) & 0x7ff) < 2048,
-{
-    assert((v & 0x7ff) < 2048) by (bit_vector);
-    assert(((v >> 11u32) & 0x7ff) < 2048) by (bit_vector);
-}
-
-/// The bits of a value below bit `shift`, at most 11 of them, are below 2048.
-proof fn lemma_under(v: u32, shift: u32)
+#[cfg_attr(verus_keep_ghost, verus_spec(
     requires
-        shift <= 11,
+        digit.fine(),
     ensures
-        (v & sub(1u32 << shift, 1)) < 2048,
-{
-    assert((v & sub(1u32 << shift, 1)) < 2048) by (bit_vector)
-        requires
-            shift <= 11;
-}
-
-} // verus!
-
-/// Where the run of each value of `digit` below `top` starts in `from` spread by it, and the end
-/// of the last.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        top < usize::MAX,
-        forall|k: int| 0 <= k < from@.len() ==> 0 <= #[trigger] value_of(from@[k], digit) < top,
-    ensures
-        r@.len() == top + 1,
-        forall|u: int| 0 <= u <= top ==> #[trigger] r@[u] == below(from@, digit, u),
+        final(start)@.len() == two(digit.bits as int) + 1,
+        final(start)@.len() <= 2049,
+        forall|k: int| 0 <= k < from@.len() ==> 0 <= #[trigger] value_of(from@[k], digit) < two(digit.bits as int),
+        forall|u: int| 0 <= u <= two(digit.bits as int) ==> #[trigger] final(start)@[u] == below(from@, digit, u),
 ))]
 #[expect(
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn starts(from: &[Half], digit: Digit, top: usize) -> Vec<usize> {
+fn starts(from: &[Half], digit: Digit, start: &mut Vec<usize>) {
     let n = from.len();
-    let mut start: Vec<usize> = vec![0; top + 1];
+    let top = values(digit);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|k: int| 0 <= k < from@.len() implies 0 <= #[trigger] value_of(from@[k], digit) < top by {
+            lemma_value(from@[k], digit);
+        }
+    }
+    start.clear();
+    start.resize(top + 1, 0);
     let mut i = 0;
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -700,7 +521,8 @@ fn starts(from: &[Half], digit: Digit, top: usize) -> Vec<usize> {
         invariant
             i <= n == from@.len(),
             start@.len() == top + 1,
-            top < usize::MAX,
+            top <= 2048,
+            digit.fine(),
             forall|k: int| 0 <= k < from@.len() ==> 0 <= #[trigger] value_of(from@[k], digit) < top,
             start@[0] == 0,
             forall|u: int| 1 <= u <= top ==> #[trigger] start@[u] == count(from@.take(i as int), digit, u - 1),
@@ -731,7 +553,7 @@ fn starts(from: &[Half], digit: Digit, top: usize) -> Vec<usize> {
             v <= top,
             start@.len() == top + 1,
             n == from@.len(),
-            top < usize::MAX,
+            top <= 2048,
             forall|u: int| 0 <= u <= v ==> #[trigger] start@[u] == below(from@, digit, u),
             forall|u: int| v < u <= top ==> #[trigger] start@[u] == count(from@, digit, u - 1),
         decreases top - v,
@@ -746,7 +568,6 @@ fn starts(from: &[Half], digit: Digit, top: usize) -> Vec<usize> {
         start[v + 1] += start[v];
         v += 1;
     }
-    start
 }
 
 /// Writes each half of `from` into `to` at the end of the run of its value of `digit`, the runs
@@ -755,6 +576,7 @@ fn starts(from: &[Half], digit: Digit, top: usize) -> Vec<usize> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(key): Ghost<Order>
     requires
+        digit.fine(),
         old(start)@.len() >= 1,
         old(start)@.len() - 1 < usize::MAX,
         old(to)@.len() == from@.len(),
@@ -768,6 +590,7 @@ fn starts(from: &[Half], digit: Digit, top: usize) -> Vec<usize> {
         final(start)@.len() == old(start)@.len(),
         final(start)@[final(start)@.len() - 1] == from@.len(),
         runs_of(final(to)@, digit, final(start)@),
+        rising(final(start)@),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[cfg_attr(verus_keep_ghost, verifier::rlimit(80))]
@@ -805,6 +628,7 @@ fn scatter(from: &[Half], digit: Digit, start: &mut [usize], to: &mut [Half]) {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= n == from@.len(),
+            digit.fine(),
             to@.len() == n,
             start@.len() == top + 1 && begin.len() == top + 1,
             top < usize::MAX,
@@ -821,11 +645,11 @@ fn scatter(from: &[Half], digit: Digit, start: &mut [usize], to: &mut [Half]) {
         decreases n - i,
     ))]
     while i < n {
-        let h = from[i];
-        let w = value(&h, digit);
+        let w = value(&from[i], digit);
         let at = start[w];
         #[cfg(verus_keep_ghost)]
         proof_decl! {
+            let ghost h = from@[i as int];
             let ghost before = to@;
             let ghost was = start@;
             assert(from@.take(i + 1).drop_last() =~= from@.take(i as int));
@@ -847,7 +671,8 @@ fn scatter(from: &[Half], digit: Digit, start: &mut [usize], to: &mut [Half]) {
             }
             lemma_runs_write(before, begin, was, w as int, h, top);
         }
-        to[at] = h;
+        // Copied from where it is: a half read whole is written field by field.
+        to[at] = from[i];
         start[w] = at + 1;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -970,7 +795,12 @@ proof fn lemma_filled_end(to: Seq<Half>, digit: Digit, key: spec_fn(Half) -> int
     ensures
         spread_by(to, digit, key),
         runs_of(to, digit, pos),
+        rising(pos),
 {
+    assert forall|a: int, b: int| 0 <= a <= b < pos.len() implies #[trigger] pos[a] <= #[trigger] pos[b] by {
+        let (x, y) = (if a < top { a + 1 } else { top }, if b < top { b + 1 } else { top });
+        assert(begin[x] <= begin[y]);
+    }
     assert forall|p: int, q: int| #![trigger to[p], to[q]] 0 <= p <= q < to.len() implies {
         ||| value_of(to[p], digit) < value_of(to[q], digit)
         ||| value_of(to[p], digit) == value_of(to[q], digit) && key(to[p]) <= key(to[q])
