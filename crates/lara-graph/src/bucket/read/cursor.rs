@@ -253,6 +253,8 @@ impl Cursor {
                 && *final(self) == *old(self) && final(buffer)@ == old(buffer)@,
             r matches Some(c) ==> {
                 &&& 0 <= final(self).left(store) < old(self).left(store)
+                &&& final(self).passed(store, width, c.len as int)
+                &&& final(self).done(store, width) == old(self).done(store, width) + final(self).latest(store, width)
                 &&& c.len <= 1024
                 &&& values matches Values::Read(w) ==> VALUES + w * c.len <= BUFFER
                 &&& extended(final(buffer)@, old(self).done(store, width), final(self).done(store, width), c.len as int, values)
@@ -601,6 +603,8 @@ impl Cursor {
             final(self).wf(store, node, width, final(buffer)@),
             final(self).bucket == old(self).bucket,
             0 <= final(self).left(store) < old(self).left(store),
+            final(self).passed(store, width, r.len as int),
+            final(self).done(store, width) == old(self).done(store, width) + final(self).latest(store, width),
             r.len <= 1024,
             values matches Values::Read(w) ==> VALUES + w * r.len <= BUFFER,
             extended(final(buffer)@, old(self).done(store, width), final(self).done(store, width), r.len as int, values),

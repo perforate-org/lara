@@ -913,6 +913,7 @@ pub(super) proof fn lemma_leaf_removed<M: Memory>(after: &Store<M>, mid: &Store<
             &&& hub_pages(after, top) == hub_pages(before, top)
             &&& path_ok(after, top, path)
             &&& entry_in(after, d, l) == removed_entry(e0, i)
+            &&& leaf_edges(after, removed_entry(e0, i), w) == removed(leaf_edges(before, e0, w), i, e0.sorted as int)
         }),
 {
     broadcast use vstd::seq_lib::group_to_multiset_ensures;

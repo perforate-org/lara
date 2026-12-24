@@ -2175,6 +2175,40 @@ pub(super) proof fn lemma_leads_to<M: Memory>(store: &Store<M>, top: int, p: Pat
 {
 }
 
+/// Paths lead to every entry of directory `at.1` of root `at.0` of a right hub.
+pub(in crate::bucket) proof fn lemma_leads_in<M: Memory>(store: &Store<M>, top: u64, hub: (int, int), at: (int, int), directory: u64, entry: u32)
+    requires
+        hub_ok(store, top as int, hub.0, hub.1),
+        level_of(word_of(store, top as int)) == 0 ==> at.0 == 0 && at.1 == 0,
+        level_of(word_of(store, top as int)) != 0 ==> {
+            &&& 0 <= at.0 < roots(store, top as int).len()
+            &&& 0 <= at.1 < count_of(word_of(store, roots(store, top as int)[at.0]))
+        },
+        0 <= root_base(store, top as int, at.0) + at.1 < tables(store, top as int).len(),
+        directory == directory_of(store, top as int, root_base(store, top as int, at.0) + at.1),
+        entry < count_of(word_of(store, directory as int)),
+    ensures
+        leads_to(store, top as int, directory, entry),
+{
+    let (t, u, r) = (top as int, at.0, at.1);
+    let leaves = count_of(word_of(store, directory as int));
+    let level = level_of(word_of(store, t));
+    let path = if level == 0 {
+        Path { upper: None, root: None, directory, leaves, leaf: entry }
+    } else {
+        lemma_root(store, t, hub.0, hub.1, u);
+        let page = roots(store, t)[u];
+        let root = Some((page as u64, r as u32, count_of(word_of(store, page))));
+        if level == 1 {
+            Path { upper: None, root, directory, leaves, leaf: entry }
+        } else {
+            lemma_upper(store, t, hub.0, hub.1);
+            Path { upper: Some((top, u as u32, count_of(word_of(store, t)))), root, directory, leaves, leaf: entry }
+        }
+    };
+    assert(path_ok(store, t, path));
+}
+
 /// The path to an entry some path leads to.
 pub(super) proof fn lemma_path_of<M: Memory>(store: &Store<M>, top: int, directory: u64, entry: u32) -> (p: Path)
     requires

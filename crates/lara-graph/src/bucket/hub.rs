@@ -144,8 +144,8 @@ pub(super) use model::{
     count_of, directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_fences,
     hub_leaves, hub_ok, hub_pages, hub_targets, leads_to, leaf_arrays, leaf_cap_of, leaf_edges,
     leaf_ok, lemma_directory, lemma_extent_apart, lemma_flat, lemma_flat_prefix, lemma_flat_push,
-    lemma_hub_page_owns, lemma_leaf, lemma_leaf_arrays, lemma_leaf_word, lemma_root, lemma_tables,
-    lemma_upper, level_of, root_base, roots, tables,
+    lemma_hub_page_owns, lemma_leads_in, lemma_leaf, lemma_leaf_arrays, lemma_leaf_word,
+    lemma_root, lemma_tables, lemma_upper, level_of, root_base, roots, tables,
 };
 #[cfg(verus_keep_ghost)]
 use regroup::*;
@@ -1082,6 +1082,8 @@ impl Bucket {
                 == hub_edges_of(old(store), old(self).head_of(), width.size() as int).to_multiset()
                     .remove(spot_edge(old(store), spot, width.size() as int)),
             spot.earlier_of() matches Some(s) ==> hub_spot(final(store), final(self).head_of(), s),
+            forall|k: int| 0 <= k < spot.rank() ==> spot_edge(final(store), #[trigger] spot.nth(k), width.size() as int)
+                == spot_edge(old(store), spot.nth(k), width.size() as int),
             final(self).head_of().tier matches Tier::Hub { directory: top, .. }
                 && (spot matches Spot::Leaf { directory, entry, .. } ==> leads_to(final(store), top as int, directory, entry)),
     ))]
@@ -1171,23 +1173,20 @@ impl Bucket {
             lemma_saved_apart(store, &mid, node, *self, region);
             lemma_hub_apart(store, &mid, (top as int, count - 1, w));
             lemma_changed(store, &mid, old(store), node, *self, region);
-            if let Some(s) = spot.earlier_of() {
-                lemma_leads_to(&mid, top as int, path);
-                assert(hub_spot(&mid, self.head, s));
-                assert forall|x: nat| #[trigger] hub_set(&mid, self.head).contains(x)
-                    implies store.owned().contains_key(x) && store.owned()[x] == mid.owned()[x] by {
-                    assert(region.contains(x));
-                    lemma_hub_owned(&mid, self.head, w);
-                    assert(mid.owned().dom().contains(x));
-                }
-                lemma_spot_kept(store, &mid, self.head, s, w);
-            }
             lemma_leads_to(&mid, top as int, path);
+            lemma_hub_owned(&mid, self.head, w);
             assert forall|x: nat| #[trigger] hub_set(&mid, self.head).contains(x)
                 implies store.owned().contains_key(x) && store.owned()[x] == mid.owned()[x] by {
                 assert(region.contains(x));
-                lemma_hub_owned(&mid, self.head, w);
                 assert(mid.owned().dom().contains(x));
+            }
+            assert forall|k: int| 0 <= k < spot.rank() implies hub_spot(store, self.head, #[trigger] spot.nth(k))
+                && spot_edge(store, spot.nth(k), w) == spot_edge(old(store), spot.nth(k), w) by {
+                assert(hub_spot(&mid, self.head, spot.nth(k)));
+                lemma_spot_kept(store, &mid, self.head, spot.nth(k), w);
+            }
+            if let Some(s) = spot.earlier_of() {
+                assert(s == spot.nth(spot.rank() - 1));
             }
             lemma_leads_kept(store, &mid, self.head, (directory, i), w);
         }
@@ -1399,6 +1398,8 @@ fn append_tail<M: Memory>(
         path_ok(final(store), top, path),
         *final(entry) == entry_in(final(store), at.0 as int, at.1 as int),
         *final(entry) == removed_entry(*old(entry), at.2 as int),
+        forall|k: int| 0 <= k < at.2 ==> #[trigger] leaf_edges(final(store), *final(entry), width as int)[k]
+            == leaf_edges(old(store), *old(entry), width as int)[k],
 ))]
 fn remove_in_leaf<M: Memory>(
     store: &mut Store<M>,

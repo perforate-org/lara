@@ -1,47 +1,39 @@
-//! The first chunk of a bucket's targets, for draining a bucket.
+//! The first chunk of a bucket's targets, for draining a bucket, and where its last edge is.
 
 use super::{Cursor, Values, copy_targets};
 #[cfg(verus_keep_ghost)]
-use super::{chunk_targets, target_at};
-use crate::bucket::Bucket;
+use super::{chunk_targets, lemma_leaf_arrays, target_at, targets};
+use crate::bucket::hub::Entry;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::model::bucket_edges;
+use crate::bucket::model::{bucket_edges, spot_of};
+use crate::bucket::{Bucket, Spot, Tier, index};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
 use crate::neighbors::Neighbors;
-use crate::store::Store;
 use crate::store::memory::Memory;
+use crate::store::{Store, le};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[cfg(verus_keep_ghost)]
-verus! {
-
-/// One of the edges of `edges` goes to `target`.
-pub(crate) open spec fn has_target(edges: Seq<(u32, Seq<u8>)>, target: u32) -> bool {
-    exists|k: int| 0 <= k < edges.len() && #[trigger] edges[k].0 == target
-}
-
-} // verus!
-
 /// Appends the targets of the bucket's first chunk holding any to `out`, in storage order: up
-/// to a leaf's or an array's worth, none for an empty bucket.
+/// to a leaf's or an array's worth. Returns where the last one is; none for an empty bucket.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
     requires
         store.wf(),
         bucket.ok(store, node, width),
     ensures
-        bucket.edges_in(store, width).len() > 0 ==> final(out)@.len() > old(out)@.len(),
-        final(out)@.len() > old(out)@.len() ==> has_target(bucket.edges_in(store, width), final(out)@.last()),
+        r is None ==> bucket.edges_in(store, width).len() == 0,
+        r matches Some(s) ==> bucket.spot_in(store, s, width)
+            && final(out)@ == old(out)@ + bucket.run_to(store, s, width),
 ))]
 pub(crate) fn first_targets<M: Memory>(
     bucket: &Bucket,
     store: &Store<M>,
     buffer: &mut Vec<u8>,
     out: &mut Neighbors,
-) {
+) -> Option<Spot> {
     #[cfg(verus_keep_ghost)]
     proof! {
         bucket.lemma_model(store, node, width);
@@ -54,39 +46,81 @@ pub(crate) fn first_targets<M: Memory>(
     invariant
         cursor.wf(store, node, width, buffer@),
         cursor.bucket == *bucket,
-    invariant_except_break
         cursor.done(store, width).len() == 0,
         out@ == old(out)@,
-    ensures
-        bucket_edges(store, *bucket, width).len() > 0 ==> out@.len() > old(out)@.len(),
-        out@.len() > old(out)@.len() ==> has_target(bucket_edges(store, *bucket, width), out@.last()),
+        bucket.edges_in(store, width) == bucket_edges(store, *bucket, width),
     decreases cursor.left(store),
     ))]
     loop {
         #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost done = cursor.done(store, width);
-        }
+        proof_with!(Ghost(node), Ghost(width));
+        let chunk = cursor.next(store, buffer, Values::Skip)?;
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(width));
-        let next = cursor.next(store, buffer, Values::Skip);
-        let Some(chunk) = next else {
-            break;
-        };
-        if chunk.len > 0 {
+        let last = cursor.last_spot(store, buffer);
+        if last.is_some() {
             copy_targets(out, buffer.as_slice(), chunk.len);
             #[cfg(verus_keep_ghost)]
             proof! {
-                cursor.lemma_done_bounded(store, node, width, buffer@);
-                let after = cursor.done(store, width);
-                let k = chunk.len - 1;
-                let at = done.len() + k;
-                assert(out@.last() == chunk_targets(buffer@, chunk.len as int)[k as int]);
-                assert(target_at(buffer@, k as int) == after.skip(done.len() as int)[k as int].0);
-                assert(bucket_edges(store, *bucket, width).take(after.len() as int)[at] == after[at]);
-                assert(bucket_edges(store, *bucket, width)[at].0 == out@.last());
+                let latest = cursor.latest(store, width);
+                assert(cursor.done(store, width).skip(0) =~= latest);
+                assert forall|k: int| 0 <= k < chunk.len implies #[trigger] chunk_targets(buffer@, chunk.len as int)[k] == targets(latest)[k] by {
+                    assert(target_at(buffer@, k) == latest[k].0);
+                }
+                assert(chunk_targets(buffer@, chunk.len as int) =~= targets(latest));
             }
-            break;
+            return last;
         }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Cursor {
+    /// Where the last edge of the chunk the cursor handed out last is, if it has any.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            self.wf(_store, node, width, buffer@),
+            self.passed(_store, width, self.latest(_store, width).len() as int),
+        ensures
+            r is None ==> self.latest(_store, width).len() == 0,
+            r matches Some(s) ==> self.bucket.spot_in(_store, s, width)
+                && self.bucket.run_to(_store, s, width) == targets(self.latest(_store, width)),
+    ))]
+    fn last_spot<M: Memory>(&self, _store: &Store<M>, buffer: &[u8]) -> Option<Spot> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.bucket.lemma_model(_store, node, width);
+            self.bucket.lemma_count(_store, node, width);
+        }
+        let last = if let Tier::Hub { .. } = self.bucket.head.tier {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_latest(_store, node, width, buffer@);
+            }
+            let at = self.leaf - 1;
+            let entry = Entry::decode(le::slice(buffer, index(at) * 12, 12));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_leaf_arrays(_store, entry, width.size() as int);
+            }
+            Spot::Leaf {
+                directory: self.directory,
+                entry: at,
+                leaf: entry.leaf,
+                index: entry.len().checked_sub(1)?,
+            }
+        } else {
+            Spot::Index(self.bucket.count().checked_sub(1)?)
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let latest = self.latest(_store, width);
+            self.bucket.lemma_run_is(_store, last, width);
+            assert(last.rank() + 1 == latest.len());
+            assert forall|k: int| 0 <= k < latest.len() implies
+                #[trigger] spot_of(_store, self.bucket, last.nth(k), width) == latest[k] by {}
+            assert(self.bucket.run_to(_store, last, width) =~= targets(latest));
+        }
+        Some(last)
     }
 }

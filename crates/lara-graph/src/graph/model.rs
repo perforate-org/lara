@@ -958,7 +958,8 @@ pub(super) open spec fn spots_kept<M: Memory>(after: &Store<M>, before: &Store<M
 }
 
 /// When the edited bucket, node `edited.0`'s of key `edited.1`, is not node `keep.0`'s of key
-/// `keep.1`, the edit keeps that bucket, and spot `keep.2` in it, at the same edge.
+/// `keep.1`, the edit keeps that bucket, and spot `keep.2` in it, at the same edge with the same
+/// run before it.
 pub(super) open spec fn kept_spot<M: Memory>(
     after: &Store<M>,
     before: &Store<M>,
@@ -976,6 +977,7 @@ pub(super) open spec fn kept_spot<M: Memory>(
         &&& bucket_at(after, heads.0, m, key_at(heads.0, m, k)) == b
         &&& b.spot_in(after, s, w)
         &&& b.edge_in(after, s, w) == b.edge_in(before, s, w)
+        &&& b.run_to(after, s, w) == b.run_to(before, s, w)
     }
 }
 
@@ -1197,6 +1199,12 @@ pub(super) proof fn lemma_kept_spot<M: Memory>(
         assert(node_ok(before, labels, heads, m));
         assert(entry_ok(before, labels, m, heads[m], j));
         assert(width_at(labels, heads, m, j) == labels.width_of(k.label_of()));
+        let (kept, w) = (bucket_at(before, heads, m, j), width_at(labels, heads, m, j));
+        assert(bucket_at(after, hs, m, j) == kept);
+        assert(spots_kept(after, before, kept, w));
+        if kept.spot_in(before, s, w) {
+            kept.lemma_run_kept(after, before, s, w);
+        }
     }
 }
 
