@@ -60,7 +60,7 @@ pub(crate) use head::NAME;
 pub(crate) use head::names_of;
 #[cfg(verus_keep_ghost)]
 pub(crate) use head::{_VERUS_VERIFIED_peek_array, _VERUS_VERIFIED_peek_inline};
-pub(crate) use head::{FULL, Slot, key_in, peek_array, peek_count, peek_inline};
+pub(crate) use head::{FULL, Slot, key_in, peek_array, peek_bare, peek_count, peek_inline};
 #[cfg(verus_keep_ghost)]
 pub(crate) use head::{lemma_blank_held, lemma_fitted, lemma_least_small};
 #[cfg(verus_keep_ghost)]
@@ -179,11 +179,25 @@ impl Scratch {
             two: vec![0; SCRATCH],
         }
     }
+
+    /// The two buffers.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).ready(),
+        ensures
+            r.0@.len() == SCRATCH,
+            r.1@.len() == SCRATCH,
+            final(r.0)@.len() == SCRATCH && final(r.1)@.len() == SCRATCH ==> final(self).ready(),
+    ))]
+    #[inline]
+    pub(crate) fn both(&mut self) -> (&mut [u8], &mut [u8]) {
+        (self.one.as_mut_slice(), self.two.as_mut_slice())
+    }
 }
 
 /// Bytes of each scratch buffer: a leaf's targets and values.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const SCRATCH: usize = 2 * 4096;
+pub(crate) const SCRATCH: usize = 2 * 4096;
 
 /// Where a head is stored, and so the room it has.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

@@ -14,9 +14,9 @@ use super::fill_for;
 use super::{Half, Source};
 #[cfg(verus_keep_ghost)]
 use super::{Seen, alike, gain, seen_all, span, starts, total};
-#[cfg(verus_keep_ghost)]
-use crate::bucket::Head;
 use crate::bucket::Want;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::{Bucket, Head};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Direction;
 use crate::edge::{Key, NodeId};
@@ -254,11 +254,12 @@ impl<M: Memory> Graph<M> {
         requires
             sound(&old(self).store, &old(self).labels, old(self).heads@),
             labeled(&old(self).labels, old(self).heads@),
+            old(self).scratch.ready(),
         ensures
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             labeled(&final(self).labels, final(self).heads@),
             final(self).labels == old(self).labels,
-            final(self).scratch == old(self).scratch,
+            final(self).scratch.ready(),
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
             final(self).columns == old(self).columns,
@@ -272,28 +273,26 @@ impl<M: Memory> Graph<M> {
         let Some(record) = Record::read(&self.store, node.id()) else {
             return;
         };
-        let Some(bucket) = self.find_key(&record, key) else {
-            return;
-        };
-        if !bucket.in_head() || bucket.count() != 0 {
-            return;
-        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost n = node.number() as int;
             let ghost h0 = self.heads@;
             let ghost s0 = self.store;
-            let ghost p = key_at(h0, n, key);
-            self.lemma_bucket_of(n, key);
-            bucket.lemma_count(&self.store, n, width_at(&self.labels, h0, n, p));
+            record.lemma_node(&s0);
             assert(node_ok(&self.store, &self.labels, h0, n));
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(h0[n]), Ghost(p));
-        let dropped = record.unmake(&mut self.store, &self.labels, key);
+        proof_with!(Ghost(h0[n]));
+        let dropped = record.drop_bare(&mut self.store, &mut self.scratch, &self.labels, key);
         if dropped {
             #[cfg(verus_keep_ghost)]
             proof! {
+                let p = choose|p: int| #[trigger] crate::record::dropped(&self.store, &s0, &self.labels, n, h0[n], p, key);
+                assert(is_at(h0, n, p));
+                lemma_key_at(&s0, &self.labels, h0, n, p);
+                old(self).lemma_bucket_of(n, key);
+                Bucket::lemma_of(places(&s0, n)[p], h0[n][p]);
+                bucket_at(&s0, h0, n, p).lemma_count(&s0, n, width_at(&self.labels, h0, n, p));
                 let later = choose|later: Seq<Head>| #[trigger] unmade_as(&self.store, &s0, &self.labels, n, h0[n], (p, later));
                 assert(bucket_at(&s0, h0, n, p).edges_in(&s0, width_at(&self.labels, h0, n, p)) =~= Seq::<(u32, Seq<u8>)>::empty());
                 lemma_unmade(&self.store, &s0, &self.labels, h0, n, p, later);

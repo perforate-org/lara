@@ -18,7 +18,7 @@ use super::{
 use crate::bucket::FULL;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Bucket, Place, lemma_least_small};
-use crate::bucket::{Head, Slot};
+use crate::bucket::{Head, Scratch, Slot};
 use crate::edge::Key;
 use crate::labels::Labels;
 use crate::store::Store;
@@ -55,6 +55,15 @@ pub(crate) open spec fn unmade<M: Memory>(after: &Store<M>, before: &Store<M>, l
     &&& kept_apart(after.owned(), before.owned(), before.record_bytes(node))
     &&& fresh_list(after.owned(), after.record_bytes(node), before.owned(), before.record_bytes(node))
     &&& exists|later: Seq<Head>| #[trigger] unmade_as(after, before, labels, node, heads, (p, later))
+}
+
+/// The store `after` node `node` dropped the head `p` of `key`, a bucket's that held no edges
+/// ([`unmade`]).
+pub(crate) open spec fn dropped<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, p: int, key: Key) -> bool {
+    &&& 0 <= p < heads.len()
+    &&& heads[p].spec_key() == key
+    &&& heads[p].count_spec() == 0
+    &&& unmade(after, before, labels, node, heads, p)
 }
 
 /// The store `after` node `node` gave its list up for an empty record: only the node's record and
@@ -328,6 +337,71 @@ impl Record {
         true
     }
 
+    /// Drops the head of `key` if the node has one and it is a bucket's that holds no edges, and
+    /// returns whether it did.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            old(store).wf(),
+            self.read_from(old(store)),
+            tidy(old(store), labels, self.node_of(), heads),
+            old(scratch).ready(),
+        ensures
+            final(scratch).ready(),
+            r ==> exists|p: int| #[trigger] dropped(final(store), old(store), labels, self.node_of(), heads, p, key),
+            !r ==> *final(store) == *old(store),
+    ))]
+    pub(crate) fn drop_bare<M: Memory>(
+        mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        labels: &Labels,
+        key: Key,
+    ) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_read(store);
+            self.lemma_heads(store, labels, heads);
+            lemma_ranked(store, labels, self.node@, heads);
+        }
+        if self.shape() == LIST {
+            let (len, class, _) = self.list();
+            if class != TREE && len > 2 {
+                let Some(list) = self.packed() else {
+                    return false;
+                };
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(heads), Ghost(*labels));
+                let done = self.packed_drop(store, scratch, list, key);
+                return done;
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads));
+        let found = self.find(store, key);
+        let Some(bucket) = found else {
+            return false;
+        };
+        if !bucket.is_bare() {
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = *store;
+            let ghost node = self.node_of();
+            let ghost p = choose|i: int| 0 <= i < heads.len() && places(store, node)[i] == bucket.place_of() && heads[i] == bucket.head_of();
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads), Ghost(p));
+        let done = self.unmake(store, labels, key);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if done {
+                assert(dropped(store, &s0, labels, node, heads, p, key));
+            }
+        }
+        done
+    }
+
     /// Drops the head of `key`, head `p` of the node's `heads`, when the record holds the node's
     /// heads itself, and returns whether it did: one head leaves the record empty, and of two the
     /// other moves to the full slot.
@@ -342,12 +416,7 @@ impl Record {
             r ==> unmade(final(store), old(store), labels, self.node_of(), heads, p),
             !r ==> *final(store) == *old(store),
     ))]
-    pub(crate) fn unmake<M: Memory>(
-        &self,
-        store: &mut Store<M>,
-        labels: &Labels,
-        key: Key,
-    ) -> bool {
+    fn unmake<M: Memory>(&self, store: &mut Store<M>, labels: &Labels, key: Key) -> bool {
         match self.shape() {
             ONE => {
                 #[cfg(verus_keep_ghost)]
@@ -397,10 +466,9 @@ impl Record {
                     #[cfg(verus_keep_ghost)]
                     proof_with!(Ghost(heads), Ghost(p));
                     self.untree(store, labels, key)
-                } else if let Some(list) = self.packed() {
-                    match len {
-                        0 | 1 => false,
-                        2 => {
+                } else {
+                    match self.packed() {
+                        Some(list) if len == 2 => {
                             #[cfg(verus_keep_ghost)]
                             proof! {
                                 self.lemma_read(store);
@@ -412,20 +480,8 @@ impl Record {
                             proof_with!(Ghost(heads), Ghost(p));
                             self.unlist_packed(store, labels, list, key)
                         }
-                        _ => {
-                            let mut record = Record {
-                                at: self.at,
-                                bytes: self.bytes,
-                                #[cfg(verus_keep_ghost)]
-                                node: self.node,
-                            };
-                            #[cfg(verus_keep_ghost)]
-                            proof_with!(Ghost(heads), Ghost(p), Ghost(*labels));
-                            record.packed_drop(store, list, key)
-                        }
+                        _ => false,
                     }
-                } else {
-                    false
                 }
             }
             _ => false,

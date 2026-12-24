@@ -21,7 +21,7 @@ const SMALL: Property<u8> = Property::new(1);
 const POSTED: NodeLabel = NodeLabel::new(70);
 
 /// The hash of the bytes the writes leave (FNV-1a), and their length.
-const KEPT: (u64, usize) = (5_598_465_530_910_310_213, 655_360);
+const KEPT: (u64, usize) = (4_773_605_226_577_735_289, 655_360);
 
 fn node(n: u32) -> NodeId {
     NodeId::from(n)

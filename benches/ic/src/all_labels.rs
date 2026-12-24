@@ -140,3 +140,71 @@ fn detach_labels_64() -> BenchResult {
 fn detach_labels_1024() -> BenchResult {
     delete_spread(1024, 1)
 }
+
+/// 128 nodes in pairs, each node with 3 out-edges of each of `labels` labels, and an edge from the
+/// first to the second of each pair, the only one of its label at both.
+fn pairs(labels: u16) -> (Bench, Vec<(NodeId, NodeId, EdgeLabel)>) {
+    let mut g = graph();
+    let ends = nodes(&mut g, 128);
+    let others = nodes(&mut g, NODES);
+    for &from in &ends {
+        let spread = (0..labels).flat_map(|label| [EdgeLabel::new(2 * label); 3]);
+        for (label, &to) in spread.zip(&others) {
+            g.add_edge(from, to, label)
+                .unwrap_or_else(|e| panic!("insert: {e}"));
+        }
+    }
+    let between = (0..labels).step_by(7).cycle();
+    let only = ends
+        .as_chunks()
+        .0
+        .iter()
+        .zip(between)
+        .map(|(&[from, to], label)| (from, to, EdgeLabel::new(2 * label + 1)))
+        .collect();
+    (g, only)
+}
+
+fn add_all(g: &mut Bench, edges: &[(NodeId, NodeId, EdgeLabel)]) {
+    for &(from, to, label) in edges {
+        g.add_edge(from, to, label)
+            .unwrap_or_else(|e| panic!("insert: {e}"));
+    }
+}
+
+/// Adds the first edge of a label at 128 nodes of `labels` labels.
+fn first_of_label(labels: u16) -> BenchResult {
+    let (mut g, only) = pairs(labels);
+    bench_fn(|| add_all(&mut g, &only))
+}
+
+/// Removes the last edge of a label at 128 nodes of `labels` labels more.
+fn last_of_label(labels: u16) -> BenchResult {
+    let (mut g, only) = pairs(labels);
+    add_all(&mut g, &only);
+    bench_fn(|| {
+        for &(from, to, label) in &only {
+            g.remove_edge(from, to, label);
+        }
+    })
+}
+
+#[bench(raw)]
+fn first_of_label_8() -> BenchResult {
+    first_of_label(8)
+}
+
+#[bench(raw)]
+fn first_of_label_64() -> BenchResult {
+    first_of_label(64)
+}
+
+#[bench(raw)]
+fn last_of_label_8() -> BenchResult {
+    last_of_label(8)
+}
+
+#[bench(raw)]
+fn last_of_label_64() -> BenchResult {
+    last_of_label(64)
+}

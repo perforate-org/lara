@@ -446,10 +446,10 @@ impl<M: Memory> Graph<M> {
             assert(node_ok(&sa, &self.labels, h0, n));
             lemma_fill_cost(end - at, self.labels.width_of(key.label_of()).size() as int);
         }
-        let more = saturated(end - at);
+        let of = (key, saturated(end - at));
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(h0[n]));
-        let made = record.make(&mut self.store, &self.labels, key, more);
+        let made = record.make(&mut self.store, &mut self.scratch, &self.labels, of);
         let Some(bucket) = made else {
             #[cfg(verus_keep_ghost)]
             proof! {
