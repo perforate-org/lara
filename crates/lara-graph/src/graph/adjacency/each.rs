@@ -82,33 +82,10 @@ impl<M: Memory> Graph<M> {
     ) {
         out.clear();
         ends.clear();
-        match self.store.prefetch(0) {
-            Prefetch::Hinted => self.each_staged(nodes, label, direction, out, ends),
-            Prefetch::Ignored => self.each_in_turn(nodes, label, direction, out, ends),
+        if matches!(self.store.prefetch(0), Prefetch::Hinted) {
+            self.each_staged(nodes, (label, direction), out, ends);
+            return;
         }
-    }
-
-    /// [`Self::neighbors_each`] on a memory that hints nothing, into empty lists: a node at a
-    /// time.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires
-            self.inv(),
-            old(out)@.len() == 0,
-            old(ends)@.len() == 0,
-        ensures
-            final(out)@ == self.adjacent_each(nodes@, label, direction),
-            final(ends)@.len() == nodes@.len(),
-            forall|i: int| 0 <= i < nodes@.len() ==> #[trigger] final(ends)@[i]
-                == self.adjacent_each(nodes@.take(i + 1), label, direction).len(),
-    ))]
-    fn each_in_turn(
-        &self,
-        nodes: &[NodeId],
-        label: Label,
-        direction: Direction,
-        out: &mut Neighbors,
-        ends: &mut Vec<usize>,
-    ) {
         let key = Key::new(label, direction);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -159,19 +136,19 @@ impl<M: Memory> Graph<M> {
             old(out)@.len() == 0,
             old(ends)@.len() == 0,
         ensures
-            final(out)@ == self.adjacent_each(nodes@, label, direction),
+            final(out)@ == self.adjacent_each(nodes@, relation.0, relation.1),
             final(ends)@.len() == nodes@.len(),
             forall|i: int| 0 <= i < nodes@.len() ==> #[trigger] final(ends)@[i]
-                == self.adjacent_each(nodes@.take(i + 1), label, direction).len(),
+                == self.adjacent_each(nodes@.take(i + 1), relation.0, relation.1).len(),
     ))]
     fn each_staged(
         &self,
         nodes: &[NodeId],
-        label: Label,
-        direction: Direction,
+        relation: (Label, Direction),
         out: &mut Neighbors,
         ends: &mut Vec<usize>,
     ) {
+        let (label, direction) = relation;
         let key = Key::new(label, direction);
         let mut looks = [Look::Found(None); STAGE];
         let mut i = 0;
