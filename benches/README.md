@@ -81,7 +81,7 @@ One insert in 64 is timed for the latency distribution, so its maximum is a samp
 ```sh
 cd benches/research
 ./build.sh    # fetch the structures at the commits measured, build them, write the graphs
-./run.sh      # about an hour and a half; tables in target/research/tables.md
+./run.sh      # about two hours; tables in target/research/tables.md
 ```
 
 `build.sh` lists the system packages it needs (Ubuntu 24.04) and the changes each structure
