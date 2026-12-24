@@ -7,7 +7,9 @@ use super::shape::*;
 use super::spine;
 use super::{Entry, Path};
 use crate::bucket::search::word_of;
-use crate::bucket::{DIRECTORY_MAX, Head, Place, Spot, Tier, Want, in_place, kept_but, span_of};
+use crate::bucket::{
+    Bucket, DIRECTORY_MAX, Head, Place, Spot, Tier, Want, in_place, kept_but, sits, span_of,
+};
 #[cfg(verus_keep_ghost)]
 use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of};
@@ -177,6 +179,14 @@ pub(in crate::bucket) open spec fn spot_edge<M: Memory>(store: &Store<M>, spot: 
         Spot::Leaf { directory, entry, index, .. } =>
             leaf_edges(store, entry_in(store, directory as int, entry as int), width)[index as int],
         Spot::Index(_) => (0, Seq::empty()),
+    }
+}
+
+/// The edges of the leaf of a spot in a hub, with values of `width` bytes.
+pub(in crate::bucket) open spec fn spot_run<M: Memory>(store: &Store<M>, spot: Spot, width: int) -> Seq<(u32, Seq<u8>)> {
+    match spot {
+        Spot::Leaf { directory, entry, .. } => leaf_edges(store, entry_in(store, directory as int, entry as int), width),
+        Spot::Index(_) => Seq::empty(),
     }
 }
 
@@ -490,6 +500,7 @@ pub(in crate::bucket) proof fn lemma_spot_kept<M: Memory>(after: &Store<M>, befo
     ensures
         hub_spot(after, head, spot),
         spot_edge(after, spot, width) == spot_edge(before, spot, width),
+        spot_run(after, spot, width) == spot_run(before, spot, width),
 {
     lemma_hub_frame(after, before, head, width);
     if let (Tier::Hub { count, directory: t }, Spot::Leaf { directory, entry, .. }) = (head.tier, spot) {
@@ -719,6 +730,88 @@ pub(in crate::bucket) proof fn lemma_hub_few<M: Memory>(store: &Store<M>, head: 
             assert(es[i].len() == e.sorted + e.tail);
         }
         lemma_flat_most(es, 1024);
+    }
+}
+
+/// The run of a spot in a hub, its leaf's edges, holds the edge at the spot, lists the spots
+/// around it in order, and is a part of what the hub holds.
+pub(in crate::bucket) proof fn lemma_spot_run<M: Memory>(store: &Store<M>, head: Head, spot: Spot, width: int)
+    requires
+        hub_held(store, head, width),
+        hub_spot(store, head, spot),
+    ensures
+        spot.rank() < spot_run(store, spot, width).len() <= hub_edges_of(store, head, width).len(),
+        head.tier matches Tier::Hub { count, .. } && hub_edges_of(store, head, width).len() == count,
+        forall|k: int| 0 <= k < spot_run(store, spot, width).len() ==> hub_spot(store, head, #[trigger] spot.nth(k))
+            && spot_edge(store, spot.nth(k), width) == spot_run(store, spot, width)[k],
+        forall|y: (u32, Seq<u8>)| #[trigger] spot_run(store, spot, width).to_multiset().count(y)
+            <= hub_edges_of(store, head, width).to_multiset().count(y),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    broadcast use vstd::multiset::group_multiset_axioms;
+    let path = lemma_spot_leaf(store, head, spot, width);
+    if let (Tier::Hub { count, directory: top }, Spot::Leaf { directory, entry, .. }) = (head.tier, spot) {
+        lemma_path(store, top as int, count as int, width, path);
+        let e = entry_in(store, directory as int, entry as int);
+        let i = path_pos(store, top as int, path);
+        lemma_leaf(width, e.sorted + e.tail);
+        let ls = hub_leaves(store, top as int).map_values(|e: Entry| leaf_edges(store, e, width));
+        let run = spot_run(store, spot, width);
+        assert(ls[i] == run);
+        assert(run.len() == e.sorted + e.tail);
+        lemma_flat_bounds(ls, i);
+        let none = Seq::<(u32, Seq<u8>)>::empty();
+        lemma_flat_multiset(ls, i, none);
+        assert forall|y: (u32, Seq<u8>)| #[trigger] run.to_multiset().count(y)
+            <= hub_edges_of(store, head, width).to_multiset().count(y) by {
+            assert(ls.update(i, none).flatten().to_multiset().add(run.to_multiset()).count(y)
+                == ls.flatten().to_multiset().add(none.to_multiset()).count(y));
+        }
+    }
+}
+
+impl Bucket {
+    /// A hub bucket whose hub was edited in its pages alone, and whose count changed, still fits
+    /// its place, and its place was not written.
+    pub(super) proof fn lemma_hub_edited<M: Memory>(self, mid: &Store<M>, before: &Store<M>, node: int, was: Bucket)
+        requires
+            self.place_of() == was.place_of(),
+            self.head_of().spec_key() == was.head_of().spec_key(),
+            was.head_of().tier matches Tier::Hub { directory: top, .. } && self.head_of().tier matches Tier::Hub { directory, .. }
+                && directory == top && hub_frame(mid, before, top as int) && hub_pages(mid, top as int) == hub_pages(before, top as int),
+            was.head_of().fits(was.place_of().slot_of()),
+            sits(before, node, was.place_of()),
+            forall|i: int| #[trigger] mid.spec_record_at(i) == before.spec_record_at(i),
+            mid.nodes() == before.nodes(),
+        ensures
+            self.head_of().fits(self.place_of().slot_of()),
+            sits(mid, node, self.place_of()),
+            hub_set(mid, self.head_of()) == hub_set(before, was.head_of()),
+            kept_but(mid, before, hub_set(before, was.head_of()), self.place_of()),
+    {
+        let slot = self.place_of().slot_of();
+        crate::bucket::lemma_fitted(was.head_of(), slot);
+        crate::bucket::head::lemma_least(was.head_of());
+        was.head_of().lemma_hub(slot);
+        self.head_of().lemma_hub(slot);
+        let region = hub_set(before, was.head_of());
+        if let Tier::Hub { directory: top, .. } = was.head_of().tier {
+            lemma_pages_placed(before, top as int);
+        }
+        assert forall|x: nat| #[trigger] before.owned().contains_key(x) && !region.contains(x) && !in_place(self.place_of(), x as int)
+            implies mid.owned().contains_key(x) && mid.owned()[x] == before.owned()[x] by {
+            assert(before.owned().dom().contains(x));
+        }
+        assert forall|x: nat| #[trigger] mid.owned().contains_key(x) && !before.owned().contains_key(x)
+            implies region.contains(x) by {
+            assert(mid.owned().dom().contains(x));
+        }
+        if !(self.place_of() is Record) {
+            let (at, len) = span_of(self.place_of());
+            assert forall|k: nat| at <= k < at + len implies #[trigger] mid.owned().dom().contains(k) by {
+                assert(before.owned().dom().contains(k));
+            }
+        }
     }
 }
 

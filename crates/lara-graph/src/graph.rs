@@ -1371,9 +1371,7 @@ impl<M: Memory> Graph<M> {
             change matches Change::Remove(_) ==> r.edges_in(&final(self).store, old(self).labels.width_of(key.label_of())).len() + 1
                 == bucket.edges_in(&old(self).store, old(self).labels.width_of(key.label_of())).len(),
             change is Remove ==> (spot.earlier_of() matches Some(s)
-                ==> r.spot_in(&final(self).store, s, old(self).labels.width_of(key.label_of()))
-                    && r.run_to(&final(self).store, s, old(self).labels.width_of(key.label_of()))
-                        == bucket.run_to(&old(self).store, spot, old(self).labels.width_of(key.label_of())).drop_last()),
+                ==> r.spot_in(&final(self).store, s, old(self).labels.width_of(key.label_of()))),
             change is Remove ==> r.lists(&final(self).store, spot),
             kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]

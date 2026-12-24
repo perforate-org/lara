@@ -11,6 +11,7 @@
 //! Checked by Verus (`just verus`): [`Bucket::shrink`] leaves the bucket holding the edges
 //! it held, as `took_run` says for no edges added.
 
+mod cut;
 mod sink;
 
 use super::ARRAY_MAX;

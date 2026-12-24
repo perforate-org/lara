@@ -244,3 +244,39 @@ fn parallel_runs_of_a_hub_deleted_in_steps() {
     assert_eq!(left, 0);
     assert_eq!(g.node_state(s), Ok(NodeState::Deleted));
 }
+
+/// Undirected self-loops, which have one half, among parallel undirected edges, which have two,
+/// deleted a few at a time from buckets of every size: both ends and the count stay in step.
+#[test]
+fn self_loops_among_undirected_edges_deleted_in_steps() {
+    let mut rng = Rng(34);
+    for edges in [3_u32, 60, 6_000] {
+        let mut g = Graph::new();
+        let s = g.add_node().unwrap();
+        let ts: Vec<NodeId> = (0..7).map(|_| g.add_node().unwrap()).collect();
+        g.add_undirected_edge_inner(ts[0], label(1), ts[1]).unwrap();
+        for k in 0..edges {
+            let t = if k % 3 == 0 {
+                s
+            } else {
+                ts[usize::try_from(rng.below(7)).unwrap()]
+            };
+            g.add_undirected_edge_inner(s, label(1), t).unwrap();
+        }
+        g.begin_delete(s).unwrap();
+        let mut left = edges;
+        loop {
+            let budget = u32::try_from(rng.below(u64::from(edges) / 4 + 1)).unwrap() + 1;
+            let done = g.delete_step(s, budget).unwrap() == Progress::Done;
+            left = left.saturating_sub(budget);
+            assert_eq!(g.degree_inner(s, label(1), Direction::Undirected), left);
+            assert_eq!(g.edge_count_inner(), u64::from(left) + 1);
+            assert_eq!(g.walked_count(), u64::from(left) + 1);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(left, 0);
+        assert_eq!(g.degree_inner(ts[0], label(1), Direction::Undirected), 1);
+    }
+}
