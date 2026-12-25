@@ -65,8 +65,76 @@ priv fn find_place(s: Store, rec: u64, rank: u64) -> Place {
     }
 }
 
+/// Where the head of a rank is, for one who asks only whether and where it is: a rank that is not
+/// there gets no index.
+@inline
+priv fn seek_place(s: Store, rec: u64, rank: u64) -> Place {
+    if shape_of(s, rec) == 3 && r8(s, rec + 1) <= HINTS && !is_tree(s, rec) {
+        find_hinted(s, rec, rank)
+    } else {
+        find_place(s, rec, rank)
+    }
+}
+
+const LANES: u64 = 0x0101_0101_0101_0101
+const LOW_BITS: u64 = 0x7F7F_7F7F_7F7F_7F7F
+
+/// The head of a rank in a list of no more heads than the record has hints for. The record alone says
+/// where the heads are whose hints match, so that one that is not there is mostly not looked for in
+/// the list, and one that is there is read at once.
+@inline
+priv fn find_hinted(s: Store, rec: u64, rank: u64) -> Place {
+    let count = r8(s, rec + 1)
+    let middle = r64(s, rec + 8)
+    let marks = marks_of(r64(s, rec) >> 24 | middle >> 40 << 40, count, rank)
+    while marks != 0 {
+        let index = marks.trailing_zeros() / 8
+        let sizes = r64(s, rec + 16)
+        let at = (middle & 0xFF_FFFF_FFFF) * 16 + count + sizes_below(sizes, index)
+        if head_rank(s, at) == rank { return Place { found: true, at, len: sizes >> (5 * index) & 31, index } }
+        marks &= marks - 1
+    }
+    Place { found: false }
+}
+/// The first and the last byte that a search for the rank reads outside the record, as far as the
+/// record says: those of the head in a list whose hint matches, or of the first two cache lines of a
+/// list of more heads than there are hints. Both are 0 where there is no such list or head.
+@inline
+priv fn sought_bytes(s: Store, rec: u64, rank: u64) -> (u64, u64) {
+    if shape_of(s, rec) != 3 || is_tree(s, rec) { return (0, 0) }
+    let count = r8(s, rec + 1)
+    let middle = r64(s, rec + 8)
+    let tail = r64(s, rec + 16)
+    let base = (middle & 0xFF_FFFF_FFFF) * 16
+    if count > HINTS { return (base, base + std.num.min(tail >> 40, 128) - 1) }
+    let marks = marks_of(r64(s, rec) >> 24 | middle >> 40 << 40, count, rank)
+    if marks == 0 { return (0, 0) }
+    let index = marks.trailing_zeros() / 8
+    let at = base + count + sizes_below(tail, index)
+    (at, at + (tail >> (5 * index) & 31) - 1)
+}
+/// The top bit of each byte of `hints` that is the rank's low one, of the first `count`.
+@inline
+priv fn marks_of(hints: u64, count: u64, rank: u64) -> u64 {
+    let x = hints ^ (rank & 0xFF) * LANES
+    let marks = ~((x & LOW_BITS) + LOW_BITS | x | LOW_BITS)
+    if count < HINTS { marks & (1 << (8 * count)) - 1 } else { marks }
+}
+/// The sum of the first `n` of the eight sizes, five bits each.
+@inline
+priv fn sizes_below(sizes: u64, n: u64) -> u64 {
+    let kept = sizes & (1 << (5 * n)) - 1
+    // In pairs of ten bits, then those four summed.
+    let pairs = (kept & 0x7_C1F0_7C1F) + (kept >> 5 & 0x7_C1F0_7C1F)
+    (pairs & 0x3FF) + (pairs >> 10 & 0x3FF) + (pairs >> 20 & 0x3FF) + (pairs >> 30 & 0x3FF)
+}
+
 priv fn find_in_list(s: Store, rec: u64, rank: u64) -> Place {
     let count = r8(s, rec + 1)
+    if count <= HINTS {
+        let p = find_hinted(s, rec, rank)
+        if p.found { return p }
+    }
     let base = list_base(s, rec)
     let at = base + list_prefix(count)
     for i in 0..count {

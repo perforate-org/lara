@@ -1,6 +1,7 @@
 //! Reading the neighbours of many nodes at once, a stage at a time: every node's record is
-//! hinted, then every node's bucket is looked up and its edges hinted, then every node's edges are
-//! read, so that the memory waits of a stage's nodes overlap instead of following one another.
+//! hinted, then every node's bucket is looked up and its edges hinted, after the bucket's head
+//! where that lies in a list outside the record, then every node's edges are read, so that the
+//! memory waits of a stage's nodes overlap instead of following one another.
 
 use super::Look;
 #[cfg(verus_keep_ghost)]
@@ -8,7 +9,7 @@ use super::*;
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::graph::Graph;
 use crate::neighbors::Neighbors;
-use crate::record::Need;
+use crate::record::{Need, Record};
 use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -18,6 +19,10 @@ use vstd::prelude::*;
 /// enough for what the first stage hinted to stay in the cache until the last reads it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const STAGE: usize = 16;
+
+/// Bytes of a cache line, or fewer.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const LINE: u64 = 64;
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -225,7 +230,9 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Looks up the buckets of `key` of `nodes` from `range.0` up to `range.1` into `looks`, after
-    /// hinting their records, and hints the edges of each as it is found.
+    /// hinting their records, and hints the edges of each as it is found. A node whose record
+    /// names a list that may hold the bucket's head has that hinted instead, and is looked up
+    /// after the others.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             self.inv(),
@@ -245,6 +252,7 @@ impl<M: Memory> Graph<M> {
     ) {
         let (i, end) = range;
         self.hint_records(nodes, range);
+        let mut later = [false; STAGE];
         let mut j = i;
         // Bound: slice: a stage of the nodes asked about.
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -252,6 +260,31 @@ impl<M: Memory> Graph<M> {
             self.inv(),
             i <= j <= end <= nodes@.len(),
             end - i <= STAGE,
+            forall|k: int| 0 <= k < j - i ==> later@[k] || self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
+        ensures
+            forall|k: int| 0 <= k < end - i ==> later@[k] || self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
+        decreases end - j,
+        ))]
+        while j < end {
+            let Some(&node) = nodes.get(j) else {
+                break;
+            };
+            if let Some(look) = self.look_or_hint(node, key) {
+                self.hint_look(look);
+                looks[j - i] = look;
+            } else {
+                later[j - i] = true;
+            }
+            j += 1;
+        }
+        let mut j = i;
+        // Bound: slice: a stage of the nodes asked about.
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.inv(),
+            i <= j <= end <= nodes@.len(),
+            end - i <= STAGE,
+            forall|k: int| 0 <= k < end - i ==> later@[k] || self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
             forall|k: int| 0 <= k < j - i ==> self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
         ensures
             forall|k: int| 0 <= k < end - i ==> self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
@@ -261,10 +294,33 @@ impl<M: Memory> Graph<M> {
             let Some(&node) = nodes.get(j) else {
                 break;
             };
-            let look = self.look(node, key, Need::Targets);
-            self.hint_look(look);
-            looks[j - i] = look;
+            if later[j - i] {
+                let look = self.look(node, key, Need::Targets);
+                self.hint_look(look);
+                looks[j - i] = look;
+            }
             j += 1;
+        }
+    }
+
+    /// [`Self::look`] of `node`'s targets of `key`, unless its record names a list that may hold
+    /// the head: then that is hinted, and there is no look yet.
+    #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r matches Some(look) ==> self.looked(node, key, look),
+    ))]
+    fn look_or_hint(&self, node: NodeId, key: Key) -> Option<Look> {
+        let Some(record) = Record::read(&self.store, node.id()) else {
+            return Some(self.look(node, key, Need::Targets));
+        };
+        if let Some((from, to)) = record.sought(key) {
+            self.hint_bytes(from, to);
+            None
+        } else {
+            Some(self.look(node, key, Need::Targets))
         }
     }
 
@@ -292,6 +348,32 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// Hints the cache lines of the bytes from `from` up to `to`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+    ))]
+    fn hint_bytes(&self, from: u64, to: u64) {
+        let mut at = from;
+        // Bound: constant: the bytes of a lookup or of a few edges, a few lines.
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.inv(),
+        decreases to - at,
+        ))]
+        while at < to {
+            let _hint = self.store.prefetch(at);
+            // The last line too, where the bytes start within one.
+            at = if to - at > LINE {
+                at + LINE
+            } else if to - at > 1 {
+                to - 1
+            } else {
+                to
+            };
+        }
+    }
+
     /// Hints where the edges a look found lie outside their head.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
@@ -304,7 +386,8 @@ impl<M: Memory> Graph<M> {
             Look::Found(None) | Look::Inline(..) => None,
         };
         if let Some(at) = at {
-            let _hint = self.store.prefetch(at);
+            // A line's worth of edges, which lie in two lines unless they start one.
+            self.hint_bytes(at, at.saturating_add(LINE));
         }
     }
 }

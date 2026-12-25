@@ -48,7 +48,7 @@ mod walk;
 
 #[cfg(verus_keep_ghost)]
 use find::*;
-use find::{Sought, find, find_short, nth, place_of, seek, short_hit, short_nth};
+use find::{Sought, find, find_short, nth, place_of, seek, short_hit, short_nth, sought_in};
 pub(super) use lay::*;
 pub(crate) use quick::*;
 #[cfg(verus_keep_ghost)]

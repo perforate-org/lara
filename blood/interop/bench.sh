@@ -15,7 +15,7 @@ cargo build --quiet --release --manifest-path interop/Cargo.toml
 cargo build --quiet --profile checked --manifest-path interop/Cargo.toml
 blood build --release lara.bench.main -o "$work/blood" > /dev/null
 
-for shape in skew ring; do
+for shape in skew ring labels; do
     for _ in $(seq "$rounds"); do
         for build in release checked; do
             "interop/target/$build/lara-bench" "$shape" "$nodes" "$edges" "$work/graph" | sed "s/^/$build /"

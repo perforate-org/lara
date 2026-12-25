@@ -53,7 +53,7 @@ priv fn check_live(s: Store, v: u32) fails { Error } {
 /// The bucket of a node's edges of a rank, if it has any.
 priv fn bucket_of(s: Store, v: u32, rank: u64) -> Option<Head> {
     if v >= node_count(s) { return .None }
-    let p = find_place(s, record_at(s, v), rank)
+    let p = seek_place(s, record_at(s, v), rank)
     if p.found { .Some(head_at(s, p)) } else { .None }
 }
 
@@ -290,11 +290,12 @@ pub fn Graph.undirected_edge_value<V: Value>(
 /// How many edges of the label the node has in the direction, parallel ones each counted.
 pub fn Graph.degree<V>(g: Graph, a: NodeId, label: EdgeLabel<V>, direction: Direction) -> u64 {
     if a.id >= node_count(g.store) { return 0 }
-    let p = find_place(g.store, record_at(g.store, a.id), rank_of(label.id, direction))
+    let p = seek_place(g.store, record_at(g.store, a.id), rank_of(label.id, direction))
     if p.found { head_count(g.store, p.at) } else { 0 }
 }
 
 /// Some of a bucket's other ends, that lie side by side: a head's, an array's or a leaf's.
+@derive(Copy)
 priv struct Stretch {
     at: u64 = 0
     count: u64 = 0
@@ -305,7 +306,7 @@ priv struct Stretch {
 
 priv fn first_block(s: Store, v: u32, rank: u64) -> Stretch {
     if v >= node_count(s) { return Stretch {} }
-    let p = find_place(s, record_at(s, v), rank)
+    let p = seek_place(s, record_at(s, v), rank)
     if !p.found { return Stretch {} }
     let info = r8(s, p.at + 2)
     match info >> 2 & 3 {
@@ -413,6 +414,58 @@ pub fn Graph.for_each_neighbor<V>(
         next_block(g.store, mut b)
     }
 }
+/// The other ends of the edges of each of the nodes, node after node, into `out`, and into `ends` the
+/// length of `out` after each node. Both are cleared first.
+///
+/// The nodes are read some at a time, a step of each before the next step of any: its record, its
+/// bucket's head where that is in a list, its edges. The waits for the memory of one step overlap.
+pub fn Graph.neighbors_each<V>(
+    g: Graph, nodes: [NodeId], label: EdgeLabel<V>, direction: Direction, mut out: Vec<NodeId>, mut ends: Vec<u64>
+) {
+    out.clear()
+    ends.clear()
+    let s = g.store
+    let rank = rank_of(label.id, direction)
+    let known = node_count(s)
+    let blocks: [Stretch; 16] = [Stretch {}; 16]
+    let from: u64 = 0
+    while from < nodes.len() {
+        let some = if nodes.len() - from < STAGE { nodes.len() - from } else { STAGE }
+        let met: u64 = 0
+        for k in 0..some {
+            let v = nodes[from + k].id
+            if v < known { met += r8(s, record_at(s, v)) }
+        }
+        let _ = met.black_box()
+        for k in 0..some {
+            let v = nodes[from + k].id
+            if v < known {
+                let (first, last) = sought_bytes(s, record_at(s, v), rank)
+                met += r8(s, first) + r8(s, last)
+            }
+        }
+        let _ = met.black_box()
+        for k in 0..some {
+            blocks[k] = first_block(s, nodes[from + k].id, rank)
+            let b = blocks[k]
+            if b.count > 0 { met += r8(s, b.at) + r8(s, b.at + std.num.min(b.count * id_bytes(b.long), 64) - 1) }
+        }
+        let _ = met.black_box()
+        for k in 0..some {
+            let b = blocks[k]
+            while b.count > 0 {
+                let ids: [u8] = s.mem.view_range(b.at, b.at + b.count * id_bytes(b.long))
+                for i in 0..b.count { out.push(NodeId { id: block_id(ids, b.long, i) }) }
+                next_block(s, mut b)
+            }
+            ends.push(out.len())
+        }
+        from += some
+    }
+}
+/// The nodes that `neighbors_each` takes a step at a time.
+const STAGE: u64 = 16
+
 /// Hands each of the node's edges to `f`, by rising other end, with its value's bytes where they lie.
 pub fn Graph.for_each_edge_bytes(
     g: Graph, a: NodeId, label: u16, direction: Direction, first: NodeId, last: NodeId, f: |NodeId, [u8]| -> ()
