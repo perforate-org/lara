@@ -9,7 +9,7 @@ use crate::graph::model::{Edge, edge_of, edges_from, mirror};
 use crate::node::NodeState;
 #[cfg(verus_keep_ghost)]
 use crate::record::width_for;
-use crate::store::spell::Number;
+use crate::store::spell::Keep;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::{be, lemma_be_order};
 use alloc::vec::Vec;
@@ -25,13 +25,12 @@ use vstd::prelude::*;
 /// An edge as the check compares it: its ends, its label, and its value of `size` bytes spelled
 /// as a big-endian number.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Clone, Copy)]
-pub(in crate::graph::nodes) struct Row {
+pub(in crate::graph::nodes) struct Row<N> {
     from: u32,
     to: u32,
     label: Label,
     size: u8,
-    value: Number,
+    value: N,
     /// The value's bytes.
     #[cfg(verus_keep_ghost)]
     bytes: Ghost<Seq<u8>>,
@@ -41,30 +40,32 @@ pub(in crate::graph::nodes) struct Row {
 verus! {
 
 /// The edge `r` is.
-pub(in crate::graph::nodes) closed spec fn edge(r: Row) -> Edge {
+pub(in crate::graph::nodes) closed spec fn edge<N: Keep>(r: Row<N>) -> Edge {
     (r.from, r.label, r.to, r.bytes@)
 }
 
 /// The edges `rows` are.
-pub(in crate::graph::nodes) open spec fn edges(rows: Seq<Row>) -> Multiset<Edge>
+pub(in crate::graph::nodes) open spec fn edges<N: Keep>(rows: Seq<Row<N>>) -> Multiset<Edge>
     decreases rows.len(),
 {
     if rows.len() == 0 { Multiset::empty() } else { edges(rows.drop_last()).insert(edge(rows.last())) }
 }
 
-/// `r` spells its value: as many bytes as it says, and the number they are.
-pub(in crate::graph::nodes) closed spec fn row_ok(r: Row) -> bool {
-    &&& r.value.value() == be(r.bytes@)
+/// `r` spells its value: as many bytes as it says, of a width its kind keeps, and the number
+/// they are.
+pub(in crate::graph::nodes) closed spec fn row_ok<N: Keep>(r: Row<N>) -> bool {
+    &&& r.value.spells() == be(r.bytes@)
     &&& r.bytes@.len() == r.size
+    &&& N::holds(r.size as nat)
 }
 
 /// Every row of `rows` spells its value.
-pub(in crate::graph::nodes) open spec fn rows_ok(rows: Seq<Row>) -> bool {
+pub(in crate::graph::nodes) open spec fn rows_ok<N: Keep>(rows: Seq<Row<N>>) -> bool {
     forall|k: int| 0 <= k < rows.len() ==> row_ok(#[trigger] rows[k])
 }
 
 /// A row more adds its edge.
-pub(in crate::graph::nodes) proof fn lemma_edges_push(rows: Seq<Row>, r: Row)
+pub(in crate::graph::nodes) proof fn lemma_edges_push<N: Keep>(rows: Seq<Row<N>>, r: Row<N>)
     ensures
         edges(rows.push(r)) == edges(rows).insert(edge(r)),
 {
@@ -72,7 +73,7 @@ pub(in crate::graph::nodes) proof fn lemma_edges_push(rows: Seq<Row>, r: Row)
 }
 
 /// Each row's edge is among the edges of the rows.
-pub(in crate::graph::nodes) proof fn lemma_edges_in(rows: Seq<Row>, k: int)
+pub(in crate::graph::nodes) proof fn lemma_edges_in<N: Keep>(rows: Seq<Row<N>>, k: int)
     requires
         0 <= k < rows.len(),
     ensures
@@ -87,7 +88,7 @@ pub(in crate::graph::nodes) proof fn lemma_edges_in(rows: Seq<Row>, k: int)
 }
 
 /// Rows one after another hold the edges of each.
-proof fn lemma_edges_concat(a: Seq<Row>, b: Seq<Row>)
+proof fn lemma_edges_concat<N: Keep>(a: Seq<Row<N>>, b: Seq<Row<N>>)
     ensures
         edges(a + b) == edges(a).add(edges(b)),
     decreases b.len(),
@@ -104,7 +105,7 @@ proof fn lemma_edges_concat(a: Seq<Row>, b: Seq<Row>)
 }
 
 /// Rows that are the same edges one by one hold the same edges.
-proof fn lemma_edges_same(a: Seq<Row>, b: Seq<Row>)
+proof fn lemma_edges_same<N: Keep>(a: Seq<Row<N>>, b: Seq<Row<N>>)
     requires
         a.len() == b.len(),
         forall|k: int| 0 <= k < a.len() ==> edge(#[trigger] a[k]) == edge(b[k]),
@@ -121,7 +122,7 @@ proof fn lemma_edges_same(a: Seq<Row>, b: Seq<Row>)
 }
 
 /// An edge the rows hold is one of theirs.
-proof fn lemma_edges_has(rows: Seq<Row>, x: Edge)
+proof fn lemma_edges_has<N: Keep>(rows: Seq<Row<N>>, x: Edge)
     requires
         edges(rows).count(x) > 0,
     ensures
@@ -136,13 +137,26 @@ proof fn lemma_edges_has(rows: Seq<Row>, x: Edge)
     }
 }
 
+/// The value of an edge the rows hold is of a width their kind keeps.
+pub(in crate::graph::nodes) proof fn lemma_edges_held<N: Keep>(rows: Seq<Row<N>>, x: Edge)
+    requires
+        rows_ok(rows),
+        edges(rows).count(x) > 0,
+    ensures
+        N::holds(x.3.len()),
+{
+    lemma_edges_has(rows, x);
+    let k = choose|k: int| 0 <= k < rows.len() && edge(#[trigger] rows[k]) == x;
+    assert(row_ok(rows[k]));
+}
+
 /// Rows that spell their values and agree field by field are the same edge.
-proof fn lemma_alike(a: Row, b: Row)
+proof fn lemma_alike<N: Keep>(a: Row<N>, b: Row<N>)
     requires
         row_ok(a),
         row_ok(b),
         a.from == b.from && a.to == b.to && a.label.number() == b.label.number(),
-        a.size == b.size && a.value.value() == b.value.value(),
+        a.size == b.size && a.value.spells() == b.value.spells(),
     ensures
         edge(a) == edge(b),
 {
@@ -179,12 +193,12 @@ pub(in crate::graph::nodes) open spec fn precedes(x: Edge, y: Edge) -> bool {
 }
 
 /// The rows of `s` from `lo` to `hi` come in order.
-pub(in crate::graph::nodes) open spec fn run_up(s: Seq<Row>, lo: int, hi: int) -> bool {
+pub(in crate::graph::nodes) open spec fn run_up<N: Keep>(s: Seq<Row<N>>, lo: int, hi: int) -> bool {
     forall|i: int, j: int| lo <= i <= j < hi ==> precedes(#[trigger] edge(s[i]), #[trigger] edge(s[j]))
 }
 
 /// The rows of `s` come in order.
-pub(in crate::graph::nodes) open spec fn ascending(s: Seq<Row>) -> bool {
+pub(in crate::graph::nodes) open spec fn ascending<N: Keep>(s: Seq<Row<N>>) -> bool {
     run_up(s, 0, s.len() as int)
 }
 
@@ -194,13 +208,13 @@ spec fn run_start(ends: Seq<usize>, k: int) -> int {
 }
 
 /// Each run of `s`, ending at `ends`, comes in order.
-spec fn runs_up(s: Seq<Row>, ends: Seq<usize>) -> bool {
+spec fn runs_up<N: Keep>(s: Seq<Row<N>>, ends: Seq<usize>) -> bool {
     forall|k: int| 0 <= k < ends.len() ==> run_up(s, run_start(ends, k), #[trigger] ends[k] as int)
 }
 
 /// Runs of `s` ending at `was`, each in order, and one more in order up to `end`, are each in
 /// order.
-proof fn lemma_run_ended(s: Seq<Row>, was: Seq<usize>, end: usize)
+proof fn lemma_run_ended<N: Keep>(s: Seq<Row<N>>, was: Seq<usize>, end: usize)
     requires
         runs_up(s, was),
         run_up(s, run_start(was, was.len() as int), end as int),
@@ -250,7 +264,7 @@ proof fn lemma_precedes_same(x: Edge, y: Edge)
 }
 
 /// Rows in order between `lo` and `hi` stay so in rows that start with them.
-proof fn lemma_run_kept(s: Seq<Row>, t: Seq<Row>, lo: int, hi: int)
+proof fn lemma_run_kept<N: Keep>(s: Seq<Row<N>>, t: Seq<Row<N>>, lo: int, hi: int)
     requires
         run_up(s, lo, hi),
         0 <= lo,
@@ -267,7 +281,7 @@ proof fn lemma_run_kept(s: Seq<Row>, t: Seq<Row>, lo: int, hi: int)
 /// Rows `dst` from `d` on, merged so far from runs of `src` up to `at.0` of the first, which
 /// ends at `at.1`, and `at.2` of the second, which ends at `at.3`: they come in order, the last
 /// no later than any row left in either run.
-spec fn merged(src: Seq<Row>, dst: Seq<Row>, d: int, at: (int, int, int, int)) -> bool {
+spec fn merged<N: Keep>(src: Seq<Row<N>>, dst: Seq<Row<N>>, d: int, at: (int, int, int, int)) -> bool {
     &&& run_up(dst, d, dst.len() as int)
     &&& dst.len() > d ==> {
         &&& forall|i: int| at.0 <= i < at.1 ==> precedes(edge(dst.last()), #[trigger] edge(src[i]))
@@ -277,7 +291,7 @@ spec fn merged(src: Seq<Row>, dst: Seq<Row>, d: int, at: (int, int, int, int)) -
 
 /// Taking the first row left of either run, the one of the first if it comes no later or the
 /// second is spent, keeps the merge [`merged`].
-proof fn lemma_merge_step(src: Seq<Row>, dst: Seq<Row>, d: int, at: (int, int, int, int), left: bool)
+proof fn lemma_merge_step<N: Keep>(src: Seq<Row<N>>, dst: Seq<Row<N>>, d: int, at: (int, int, int, int), left: bool)
     requires
         rows_ok(src),
         0 <= d <= dst.len(),
@@ -327,7 +341,7 @@ proof fn lemma_merge_step(src: Seq<Row>, dst: Seq<Row>, d: int, at: (int, int, i
 }
 
 /// Rows in order, the first `k` of them are.
-proof fn lemma_ascending_take(s: Seq<Row>, k: int)
+proof fn lemma_ascending_take<N: Keep>(s: Seq<Row<N>>, k: int)
     requires
         ascending(s),
         0 <= k <= s.len(),
@@ -340,7 +354,7 @@ proof fn lemma_ascending_take(s: Seq<Row>, k: int)
 }
 
 /// Rows in order that hold the same edges are the same edges one by one.
-pub(in crate::graph::nodes) proof fn lemma_ascending_same(a: Seq<Row>, b: Seq<Row>)
+pub(in crate::graph::nodes) proof fn lemma_ascending_same<N: Keep>(a: Seq<Row<N>>, b: Seq<Row<N>>)
     requires
         ascending(a),
         ascending(b),
@@ -381,7 +395,7 @@ pub(in crate::graph::nodes) proof fn lemma_ascending_same(a: Seq<Row>, b: Seq<Ro
 }
 
 /// The rows hold as many edges as they are.
-pub(super) proof fn lemma_edges_len(rows: Seq<Row>)
+pub(super) proof fn lemma_edges_len<N: Keep>(rows: Seq<Row<N>>)
     ensures
         edges(rows).len() == rows.len(),
     decreases rows.len(),
@@ -395,12 +409,13 @@ pub(super) proof fn lemma_edges_len(rows: Seq<Row>)
 } // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Row {
+impl<N: Keep> Row<N> {
     /// The edge from `from` to `to` of `label`, its value of `size` bytes spelling `value`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(bytes): Ghost<Seq<u8>>
         requires
-            value.value() == be(bytes),
+            value.spells() == be(bytes),
             bytes.len() == size,
+            N::holds(size as nat),
         ensures
             row_ok(r),
             edge(r) == (from, label, to, bytes),
@@ -410,7 +425,7 @@ impl Row {
         to: u32,
         label: Label,
         size: u8,
-        value: Number,
+        value: N,
     ) -> Self {
         #[cfg(verus_keep_ghost_body)]
         proof_with! {bytes: Ghost(bytes)}
@@ -459,7 +474,7 @@ impl Row {
         if self.size != other.size {
             return self.size < other.size;
         }
-        self.value.at_most(&other.value)
+        self.value.up_to(&other.value)
     }
 
     /// Whether `self` and `other` are the same edge.
@@ -473,7 +488,7 @@ impl Row {
     fn same(&self, other: &Self) -> bool {
         let ends = self.from == other.from && self.to == other.to;
         let held = self.label.id() == other.label.id() && self.size == other.size;
-        let r = ends && held && self.value.same(&other.value);
+        let r = ends && held && self.value.equals(&other.value);
         #[cfg(verus_keep_ghost)]
         proof! {
             if r {
@@ -484,6 +499,25 @@ impl Row {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[expect(
+    clippy::expl_impl_clone_on_copy,
+    reason = "Verus gives a derived `Clone` of a generic type no specification"
+)]
+impl<N: Keep> Clone for Row<N> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == *self,
+    ))]
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<N: Keep> Copy for Row<N> {}
+
 /// `rows` sorted by [`Row::ahead`]: the same rows. A merge sort that starts from the runs the
 /// rows already rise in, so rows that come nearly in order sort in a pass or two.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -492,11 +526,11 @@ impl Row {
         edges(r@) == edges(rows@),
         rows_ok(rows@) ==> rows_ok(r@) && ascending(r@),
 ))]
-pub(in crate::graph::nodes) fn sorted(rows: Vec<Row>) -> Vec<Row> {
+pub(in crate::graph::nodes) fn sorted<N: Keep>(rows: Vec<Row<N>>) -> Vec<Row<N>> {
     let n = rows.len();
     let mut ends = rises(&rows);
     let mut src = rows;
-    let mut dst: Vec<Row> = Vec::with_capacity(n);
+    let mut dst: Vec<Row<N>> = Vec::with_capacity(n);
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             src@.len() == n,
@@ -523,7 +557,7 @@ verus! {
 
 /// The rows of `s` up to `hi` are those up to `lo`, those from `lo` to `mid`, and those from
 /// `mid` to `hi`.
-proof fn lemma_take_runs(s: Seq<Row>, lo: int, mid: int, hi: int)
+proof fn lemma_take_runs<N: Keep>(s: Seq<Row<N>>, lo: int, mid: int, hi: int)
     requires
         0 <= lo <= mid <= hi <= s.len(),
     ensures
@@ -556,7 +590,7 @@ spec fn ends_of(ends: Seq<usize>, n: int) -> bool {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn rises(rows: &[Row]) -> Vec<usize> {
+fn rises<N: Keep>(rows: &[Row<N>]) -> Vec<usize> {
     let n = rows.len();
     let mut ends: Vec<usize> = Vec::new();
     if n == 0 {
@@ -650,7 +684,7 @@ fn rises(rows: &[Row]) -> Vec<usize> {
     clippy::too_many_lines,
     reason = "most of the lines are the proof that a merge pass keeps the rows in order"
 )]
-fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
+fn pass<N: Keep>(src: &[Row<N>], ends: &[usize], dst: &mut Vec<Row<N>>) -> Vec<usize> {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost n = src@.len();
@@ -663,8 +697,8 @@ fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
     let mut k: usize = 0;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(src@.take(0) =~= Seq::<Row>::empty());
-        assert(dst@ =~= Seq::<Row>::empty());
+        assert(src@.take(0) =~= Seq::<Row<N>>::empty());
+        assert(dst@ =~= Seq::<Row<N>>::empty());
     }
     // Bound: slice: `len` is the ends' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -789,7 +823,7 @@ fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn merge(src: &[Row], run: (usize, usize, usize), dst: &mut Vec<Row>) {
+fn merge<N: Keep>(src: &[Row<N>], run: (usize, usize, usize), dst: &mut Vec<Row<N>>) {
     let (lo, mid, hi) = run;
     let mut i = lo;
     let mut j = mid;
@@ -865,7 +899,7 @@ fn merge(src: &[Row], run: (usize, usize, usize), dst: &mut Vec<Row>) {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-pub(in crate::graph::nodes) fn same(a: &[Row], b: &[Row]) -> bool {
+pub(in crate::graph::nodes) fn same<N: Keep>(a: &[Row<N>], b: &[Row<N>]) -> bool {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost alike = ascending(a@) && ascending(b@) && edges(a@) == edges(b@);
@@ -916,7 +950,7 @@ pub(in crate::graph::nodes) fn same(a: &[Row], b: &[Row]) -> bool {
     clippy::as_conversions,
     reason = "Verus proves the index in bounds; a `u32` fits a `usize` where this builds"
 )]
-pub(in crate::graph::nodes) fn alive(rows: &[Row], marks: &[u8]) -> bool {
+pub(in crate::graph::nodes) fn alive<N: Keep>(rows: &[Row<N>], marks: &[u8]) -> bool {
     let mut k: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -965,12 +999,12 @@ pub(in crate::graph::nodes) fn alive(rows: &[Row], marks: &[u8]) -> bool {
         r == loops(edges(rows@)),
 ))]
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-pub(super) fn loops_in(rows: &[Row]) -> u64 {
+pub(super) fn loops_in<N: Keep>(rows: &[Row<N>]) -> u64 {
     let mut count: u64 = 0;
     let mut k: usize = 0;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(rows@.take(0) =~= Seq::<Row>::empty());
+        assert(rows@.take(0) =~= Seq::<Row<N>>::empty());
         lemma_edges_len(rows@.take(0));
         lemma_no_loops(edges(rows@.take(0)));
     }
@@ -1003,6 +1037,7 @@ pub(super) fn loops_in(rows: &[Row]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::spell::Number;
     use proptest::prelude::*;
 
     /// A 32-byte value that differs from others in its first half, its second or both.
@@ -1026,7 +1061,7 @@ mod tests {
                 drawn[..half].sort_unstable();
                 drawn[half..].sort_unstable();
             }
-            let given: Vec<Row> = drawn
+            let given: Vec<Row<Number>> = drawn
                 .iter()
                 .map(|&(from, to, label, value)| Row::new(from, to, Label::new(label), 32, Number::of(&wide(value))))
                 .collect();

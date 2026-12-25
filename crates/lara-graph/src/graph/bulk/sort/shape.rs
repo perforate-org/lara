@@ -6,7 +6,7 @@ use super::super::Half;
 use super::super::*;
 use super::digit::{Digit, Word};
 #[cfg(verus_keep_ghost)]
-use super::digit::{two, value_of, word_of};
+use super::digit::{Numbered, two, value_of};
 use crate::record::rank;
 #[cfg(verus_keep_ghost)]
 use vstd::arithmetic::power2::{
@@ -97,12 +97,12 @@ impl Shape {
             self.holds(h),
         ensures
             h.other < two(self.other_bits()),
-            word_of(h, self.place()) == h.node * self.apart() + rank_of(h.key),
+            h.number_of(self.place()) == h.node * self.apart() + rank_of(h.key),
             0 <= rank_of(h.key) < self.apart(),
-            value_of(h, self.grouped_by()) == word_of(h, self.place()) / two(self.place_bits()),
+            value_of(h, self.grouped_by()) == h.number_of(self.place()) / two(self.place_bits()),
     {
         let (r, l, g) = (self.rank as nat, self.low as nat, self.high as nat);
-        let w = word_of(h, self.place());
+        let w = h.number_of(self.place());
         lemma_pow2_pos(r);
         lemma_pow2_pos(g);
         lemma_pow2_pos(r + l);
@@ -243,7 +243,7 @@ const fn larger(a: u32, b: u32) -> u32 {
     clippy::cast_possible_truncation,
     reason = "below 2048; Verus has no `u32::try_from`"
 )]
-const fn groups_for(n: usize) -> u32 {
+pub(in crate::graph::bulk) const fn groups_for(n: usize) -> u32 {
     let groups = if n < GROUP { n / 4 } else { n / GROUP };
     if groups < MOST { groups as u32 } else { 2047 }
 }
@@ -256,7 +256,7 @@ const fn groups_for(n: usize) -> u32 {
         v < two(r as int),
         r > 0 ==> v >= two(r - 1),
 ))]
-fn bits_of(v: u32) -> u32 {
+pub(in crate::graph::bulk) fn bits_of(v: u32) -> u32 {
     let mut bits: u32 = 0;
     #[cfg(verus_keep_ghost)]
     proof! {

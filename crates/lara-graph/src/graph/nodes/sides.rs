@@ -3,201 +3,126 @@
 //! is held from both its ends; no edge has a deleted end or one past the last node.
 //!
 //! Every edge is read into a row as each bucket holds it, the rows of each side are sorted, and
-//! the sides are compared row by row. The sort is proved to keep the rows, not to order them:
+//! the sides are compared row by row, those of edges with no value, with a short one and with a
+//! wide one each apart, so that a row takes no more room than its value. The sort is proved to keep the rows, not to order them:
 //! sides that match after it hold the same edges, whatever order it left them in.
 
 use crate::bucket::Bucket;
-use crate::bucket::read::collect;
-use crate::edge::{Direction, Key};
 #[cfg(verus_keep_ghost)]
-use crate::graph::count::{lemma_loops_insert, lemma_no_loops, loops, one_in};
+use crate::edge::Direction;
 #[cfg(verus_keep_ghost)]
-use crate::graph::model::{Edge, edge_of, edges_from, mirror};
+use crate::graph::count::{lemma_loops_add, loops};
+#[cfg(verus_keep_ghost)]
+use crate::graph::model::{Edge, mirror};
 use crate::labels::Labels;
 use crate::node::NodeState;
 #[cfg(verus_keep_ghost)]
 use crate::record::width_for;
 use crate::store::Store;
 use crate::store::memory::Memory;
-use crate::store::spell::Number;
-#[cfg(verus_keep_ghost)]
-use crate::store::spell::{be, lemma_be_order};
+use crate::store::spell::{Nothing, Number, Short};
 use alloc::vec::Vec;
+use class::Class;
 #[cfg(verus_keep_ghost)]
-use collect::spelled;
+use class::{ends_kept, held_by, matched};
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+mod class;
 mod rows;
 
 #[cfg(verus_keep_ghost)]
 pub(super) use rows::marked;
-use rows::{Row, alive, grouped, loops_in, same, sorted};
-#[cfg(verus_keep_ghost)]
-use rows::{edge, edges, lemma_edges_len, lemma_edges_push, mirrored, row_ok, rows_ok};
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
 /// The edges bucket `b` of node `n` holds, if its direction is `d`: what it adds to that half.
 pub(super) open spec fn held_as<M: Memory>(store: &Store<M>, labels: &Labels, b: Bucket, n: int, d: Direction) -> Multiset<Edge> {
-    let key = b.head_of().spec_key();
-    if key.direction_of() == d {
-        edges_from(n, key, b.edges_in(store, width_for(labels, b.head_of())))
-    } else {
-        Multiset::empty()
-    }
+    held_by(store, b, width_for(labels, b.head_of()), n, d)
 }
 
-/// One edge more in `m` and its mirror in `n` keep `n` the mirror of `m`.
-proof fn lemma_mirrored_insert(m: Multiset<Edge>, n: Multiset<Edge>, e: Edge)
+/// The value of every edge `s` holds, in any of its three sides, is of a width `p` takes.
+spec fn all_wide(s: (Multiset<Edge>, Multiset<Edge>, Multiset<Edge>), p: spec_fn(nat) -> bool) -> bool {
+    &&& forall|x: Edge| #[trigger] s.0.count(x) > 0 ==> p(x.3.len())
+    &&& forall|x: Edge| #[trigger] s.1.count(x) > 0 ==> p(x.3.len())
+    &&& forall|x: Edge| #[trigger] s.2.count(x) > 0 ==> p(x.3.len())
+}
+
+/// The sides of `a` and `b` together.
+spec fn joined(
+    a: (Multiset<Edge>, Multiset<Edge>, Multiset<Edge>),
+    b: (Multiset<Edge>, Multiset<Edge>, Multiset<Edge>),
+) -> (Multiset<Edge>, Multiset<Edge>, Multiset<Edge>) {
+    (a.0.add(b.0), a.1.add(b.1), a.2.add(b.2))
+}
+
+/// Sides whose edges carry values of different widths match together exactly when each do.
+proof fn lemma_joined(
+    a: (Multiset<Edge>, Multiset<Edge>, Multiset<Edge>),
+    b: (Multiset<Edge>, Multiset<Edge>, Multiset<Edge>),
+    p: spec_fn(nat) -> bool,
+    marks: Seq<u8>,
+)
     requires
-        mirrored(m, n),
+        all_wide(a, p),
+        all_wide(b, |w: nat| !p(w)),
     ensures
-        mirrored(m.insert(e), n.insert(mirror(e))),
+        matched(joined(a, b), marks) <==> matched(a, marks) && matched(b, marks),
 {
     broadcast use vstd::multiset::group_multiset_axioms;
-    assert forall|x: Edge| #[trigger] n.insert(mirror(e)).count(x) == m.insert(e).count(mirror(x)) by {
-        assert(mirror(mirror(x)) == x);
-        assert(mirror(mirror(e)) == e);
+    let s = joined(a, b);
+    assert forall|x: Edge| a.0.count(x) == (if p(x.3.len()) { #[trigger] s.0.count(x) } else { 0 })
+        && b.0.count(x) == (if p(x.3.len()) { 0 } else { s.0.count(x) }) by {}
+    assert forall|x: Edge| a.1.count(x) == (if p(x.3.len()) { #[trigger] s.1.count(x) } else { 0 })
+        && b.1.count(x) == (if p(x.3.len()) { 0 } else { s.1.count(x) }) by {}
+    assert forall|x: Edge| a.2.count(x) == (if p(x.3.len()) { #[trigger] s.2.count(x) } else { 0 })
+        && b.2.count(x) == (if p(x.3.len()) { 0 } else { s.2.count(x) }) by {}
+    if matched(s, marks) {
+        assert forall|x: Edge| #[trigger] a.0.count(x) == a.1.count(x) by {
+            assert(s.0.count(x) == s.1.count(x));
+        }
+        assert(a.0 =~= a.1);
+        assert forall|x: Edge| #[trigger] b.0.count(x) == b.1.count(x) by {
+            assert(s.0.count(x) == s.1.count(x));
+        }
+        assert(b.0 =~= b.1);
+        assert forall|x: Edge| #[trigger] a.2.count(x) == a.2.count(mirror(x)) by {
+            assert(s.2.count(x) == s.2.count(mirror(x)));
+        }
+        assert forall|x: Edge| #[trigger] b.2.count(x) == b.2.count(mirror(x)) by {
+            assert(s.2.count(x) == s.2.count(mirror(x)));
+        }
+        assert forall|x: Edge| #[trigger] a.0.count(x) > 0 implies ends_kept(x, marks) by {
+            assert(s.0.count(x) > 0);
+        }
+        assert forall|x: Edge| #[trigger] b.0.count(x) > 0 implies ends_kept(x, marks) by {
+            assert(s.0.count(x) > 0);
+        }
+        assert forall|x: Edge| #[trigger] a.2.count(x) > 0 implies ends_kept(x, marks) by {
+            assert(s.2.count(x) > 0);
+        }
+        assert forall|x: Edge| #[trigger] b.2.count(x) > 0 implies ends_kept(x, marks) by {
+            assert(s.2.count(x) > 0);
+        }
     }
-}
-
-/// The mirrors of edges held as often as their own mirrors are those edges.
-proof fn lemma_mirrors_alike(m: Multiset<Edge>, n: Multiset<Edge>)
-    requires
-        mirrored(m, n),
-        forall|x: Edge| #[trigger] m.count(x) == m.count(mirror(x)),
-    ensures
-        n == m,
-{
-    assert forall|x: Edge| #[trigger] n.count(x) == m.count(x) by {
-        assert(m.count(x) == m.count(mirror(x)));
+    if matched(a, marks) && matched(b, marks) {
+        assert forall|x: Edge| #[trigger] s.2.count(x) == s.2.count(mirror(x)) by {
+            assert(a.2.count(x) == a.2.count(mirror(x)));
+            assert(b.2.count(x) == b.2.count(mirror(x)));
+        }
+        assert forall|x: Edge| #[trigger] s.0.count(x) > 0 implies ends_kept(x, marks) by {
+            assert(a.0.count(x) > 0 || b.0.count(x) > 0);
+        }
+        assert forall|x: Edge| #[trigger] s.2.count(x) > 0 implies ends_kept(x, marks) by {
+            assert(a.2.count(x) > 0 || b.2.count(x) > 0);
+        }
     }
-    assert(n =~= m);
 }
 
 } // verus!
-
-/// Whether an edge's rows are kept from its other end too: those of an undirected edge are.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Clone, Copy)]
-enum Turn {
-    /// Only the edge's rows, as its bucket holds it.
-    Kept,
-    /// Its mirror's rows too.
-    Mirrored,
-}
-
-/// Appends the rows of the edges `pairs` spells, `es`, held at node `from.0` in its bucket of key
-/// `from.1` with values of `from.2` bytes, to `rows`; with [`Turn::Mirrored`], each one's mirror to
-/// `mirrors` too.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(es): Ghost<Seq<(u32, Seq<u8>)>>
-    requires
-        spelled(pairs@, 0, es, from.2 as int),
-        rows_ok(old(rows)@),
-        rows_ok(old(mirrors)@),
-        turn is Mirrored ==> mirrored(edges(old(rows)@), edges(old(mirrors)@)),
-    ensures
-        rows_ok(final(rows)@),
-        rows_ok(final(mirrors)@),
-        edges(final(rows)@) == edges(old(rows)@).add(edges_from(from.0 as int, from.1, es)),
-        turn is Kept ==> final(mirrors)@ == old(mirrors)@,
-        turn is Mirrored ==> mirrored(edges(final(rows)@), edges(final(mirrors)@)),
-))]
-#[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-fn push_rows(
-    pairs: &[(u32, Number)],
-    from: (u32, Key, u8),
-    turn: Turn,
-    rows: &mut Vec<Row>,
-    mirrors: &mut Vec<Row>,
-) {
-    let (n, key, size) = from;
-    let label = key.label();
-    let into = matches!(key.direction(), Direction::Incoming);
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost r0 = rows@;
-        let ghost m0 = mirrors@;
-        assert(es.take(0) =~= Seq::<(u32, Seq<u8>)>::empty());
-    }
-    let mut k: usize = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            k <= pairs@.len() == es.len(),
-            spelled(pairs@, 0, es, size as int),
-            label == key.label_of(),
-            into == (key.direction_of() == Direction::Incoming),
-            rows_ok(rows@),
-            rows_ok(mirrors@),
-            edges(rows@) == edges(r0).add(edges_from(n as int, key, es.take(k as int))),
-            turn is Kept ==> mirrors@ == m0,
-            turn is Mirrored ==> mirrored(edges(rows@), edges(mirrors@)),
-        decreases pairs@.len() - k,
-    ))]
-    while k < pairs.len() {
-        let (t, v) = pairs[k];
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost e = es[k as int];
-            assert(pairs@[0 + k as int] == pairs@[k as int]);
-            let ghost before = rows@;
-        }
-        let row = if into {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(e.1));
-            Row::new(t, n, label, size, v)
-        } else {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(e.1));
-            Row::new(n, t, label, size, v)
-        };
-        rows.push(row);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            broadcast use vstd::multiset::group_multiset_axioms;
-            assert(row_ok(rows@.last()));
-            assert(rows_ok(rows@)) by {
-                assert forall|l: int| 0 <= l < rows@.len() implies row_ok(#[trigger] rows@[l]) by {
-                    if l < before.len() {
-                        assert(rows@[l] == before[l]);
-                    }
-                }
-            }
-            assert(edge(row) == edge_of(n as int, key, e));
-            assert(es.take(k + 1).drop_last() =~= es.take(k as int));
-            lemma_edges_push(before, row);
-            assert(edges(rows@) =~= edges(r0).add(edges_from(n as int, key, es.take(k + 1))));
-        }
-        if matches!(turn, Turn::Mirrored) {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost had = mirrors@;
-                lemma_mirrored_insert(edges(before), edges(had), edge(row));
-            }
-            let turned = row.mirror();
-            mirrors.push(turned);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_edges_push(had, turned);
-                assert forall|l: int| 0 <= l < mirrors@.len() implies row_ok(#[trigger] mirrors@[l]) by {
-                    if l < had.len() {
-                        assert(mirrors@[l] == had[l]);
-                    }
-                }
-            }
-        }
-        k += 1;
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(es.take(es.len() as int) =~= es);
-    }
-}
 
 /// How many of `marks` mark a node being deleted, and how many a deleted one.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -230,26 +155,34 @@ fn census(marks: &[u8]) -> (u64, u64) {
     (deleting, deleted)
 }
 
+/// The three together.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == a + b + c,
+))]
+fn sum(a: u64, b: u64, c: u64) -> u128 {
+    u128::from(a) + u128::from(b) + u128::from(c)
+}
+
 /// What the graph's buckets and marks count: its directed edges, undirected ends and self-loops,
 /// then its nodes being deleted and deleted.
-pub(in crate::graph) type Recount = ((u64, u64, u64), (u64, u64));
+///
+/// The edges' counts are sums of the classes', which no `u64` is proved to hold.
+pub(in crate::graph) type Recount = ((u128, u128, u128), (u64, u64));
 
-/// The rows of every edge the buckets checked so far hold, each side apart, and the marks of
-/// their nodes.
+/// The rows of every edge the buckets checked so far hold, by how wide a value it carries, and
+/// the marks of their nodes.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) struct Sides {
-    /// The edges as the out-buckets hold them.
-    out: Vec<Row>,
-    /// As the in-buckets hold them.
-    into: Vec<Row>,
-    /// As the undirected buckets hold them.
-    both: Vec<Row>,
-    /// The mirrors of those.
-    mirrors: Vec<Row>,
+    /// Those of the edges that carry no value.
+    plain: Class<Nothing>,
+    /// Those whose value is of 1 to 8 bytes.
+    short: Class<Short>,
+    /// Those of the wider ones.
+    wide: Class<Number>,
     /// Each node's mark, in order.
     marks: Vec<u8>,
-    /// A bucket's edges, read.
-    pairs: Vec<(u32, Number)>,
     /// The buffer reads go through.
     buffer: Vec<u8>,
 }
@@ -260,11 +193,7 @@ verus! {
 impl Sides {
     /// The edges of direction `d`.
     pub(super) closed spec fn side(self, d: Direction) -> Multiset<Edge> {
-        match d {
-            Direction::Outgoing => edges(self.out@),
-            Direction::Incoming => edges(self.into@),
-            Direction::Undirected => edges(self.both@),
-        }
+        self.plain.side(d).add(self.short.side(d)).add(self.wide.side(d))
     }
 
     /// The nodes' marks.
@@ -287,13 +216,52 @@ impl Sides {
         &&& self.marks_of().len() < usize::MAX
     }
 
-    /// Every row spells its value, and the mirrors are those of the undirected edges.
+    /// The rows of each class are as it keeps them.
     pub(super) closed spec fn wf(self) -> bool {
-        &&& rows_ok(self.out@)
-        &&& rows_ok(self.into@)
-        &&& rows_ok(self.both@)
-        &&& rows_ok(self.mirrors@)
-        &&& mirrored(edges(self.both@), edges(self.mirrors@))
+        &&& self.plain.wf()
+        &&& self.short.wf()
+        &&& self.wide.wf()
+    }
+
+    /// The sides match exactly when each class's do, and hold as many edges and loops as the
+    /// classes together.
+    proof fn lemma_classes(self)
+        requires
+            self.wf(),
+        ensures
+            matched(
+                (self.side(Direction::Outgoing), self.side(Direction::Incoming), self.side(Direction::Undirected)),
+                self.marks_of(),
+            ) <==> {
+                &&& matched(self.plain.sides(), self.marks_of())
+                &&& matched(self.short.sides(), self.marks_of())
+                &&& matched(self.wide.sides(), self.marks_of())
+            },
+            forall|d: Direction| #[trigger] self.side(d).len()
+                == self.plain.side(d).len() + self.short.side(d).len() + self.wide.side(d).len(),
+            forall|d: Direction| loops(#[trigger] self.side(d))
+                == loops(self.plain.side(d)) + loops(self.short.side(d)) + loops(self.wide.side(d)),
+    {
+        broadcast use vstd::multiset::group_multiset_axioms;
+        self.plain.lemma_held();
+        self.short.lemma_held();
+        self.wide.lemma_held();
+        let (a, b, c) = (self.plain.sides(), self.short.sides(), self.wide.sides());
+        assert forall|d: Direction, x: Edge| #[trigger] self.plain.side(d).count(x) > 0 implies x.3.len() == 0 by {}
+        assert forall|d: Direction, x: Edge| #[trigger] self.short.side(d).count(x) > 0 implies 0 < x.3.len() <= 8 by {}
+        assert forall|d: Direction, x: Edge| #[trigger] self.wide.side(d).count(x) > 0 implies x.3.len() > 8 by {}
+        lemma_joined(a, b, |w: nat| w == 0, self.marks_of());
+        lemma_joined(joined(a, b), c, |w: nat| w <= 8, self.marks_of());
+        assert forall|d: Direction| #[trigger] self.side(d).len()
+            == self.plain.side(d).len() + self.short.side(d).len() + self.wide.side(d).len() by {
+            lemma_loops_add(self.plain.side(d), self.short.side(d));
+            lemma_loops_add(self.plain.side(d).add(self.short.side(d)), self.wide.side(d));
+        }
+        assert forall|d: Direction| loops(#[trigger] self.side(d))
+            == loops(self.plain.side(d)) + loops(self.short.side(d)) + loops(self.wide.side(d)) by {
+            lemma_loops_add(self.plain.side(d), self.short.side(d));
+            lemma_loops_add(self.plain.side(d).add(self.short.side(d)), self.wide.side(d));
+        }
     }
 }
 
@@ -310,18 +278,18 @@ impl Sides {
     ))]
     pub(super) fn new() -> Self {
         let r = Self {
-            out: Vec::new(),
-            into: Vec::new(),
-            both: Vec::new(),
-            mirrors: Vec::new(),
+            plain: Class::new(),
+            short: Class::new(),
+            wide: Class::new(),
             marks: Vec::new(),
-            pairs: Vec::new(),
             buffer: Vec::new(),
         };
         #[cfg(verus_keep_ghost)]
         proof! {
             broadcast use vstd::multiset::group_multiset_axioms;
-            assert(mirrored(edges(r.both@), edges(r.mirrors@)));
+            assert forall|d: Direction| #[trigger] r.side(d) == Multiset::<Edge>::empty() by {
+                assert(r.side(d) =~= Multiset::<Edge>::empty());
+            }
         }
         r
     }
@@ -365,63 +333,30 @@ impl Sides {
         }
         let width = labels.width(label);
         let size = width.bytes();
-        self.pairs.clear();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost model = width_for(labels, bucket.head_of());
-            let ghost es = bucket.edges_in(store, model);
             let ghost was = *self;
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(n as int), Ghost(model));
-        collect::collect(
-            bucket,
-            store,
-            &mut self.buffer,
-            usize::from(size),
-            &mut self.pairs,
-        );
-        match key.direction() {
-            Direction::Outgoing => {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(es));
-                push_rows(
-                    &self.pairs,
-                    (n, key, size),
-                    Turn::Kept,
-                    &mut self.out,
-                    &mut self.mirrors,
-                );
-            }
-            Direction::Incoming => {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(es));
-                push_rows(
-                    &self.pairs,
-                    (n, key, size),
-                    Turn::Kept,
-                    &mut self.into,
-                    &mut self.mirrors,
-                );
-            }
-            Direction::Undirected => {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(es));
-                push_rows(
-                    &self.pairs,
-                    (n, key, size),
-                    Turn::Mirrored,
-                    &mut self.both,
-                    &mut self.mirrors,
-                );
-            }
+        if size == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(model));
+            self.plain.take(store, bucket, (n, size), &mut self.buffer);
+        } else if size <= 8 {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(model));
+            self.short.take(store, bucket, (n, size), &mut self.buffer);
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(model));
+            self.wide.take(store, bucket, (n, size), &mut self.buffer);
         }
         #[cfg(verus_keep_ghost)]
         proof! {
             broadcast use vstd::multiset::group_multiset_axioms;
             assert forall|d: Direction| #[trigger] self.side(d)
                 == was.side(d).add(held_as(store, labels, *bucket, n as int, d)) by {
-                assert(was.side(d).add(Multiset::empty()) =~= was.side(d));
+                assert(self.side(d) =~= was.side(d).add(held_as(store, labels, *bucket, n as int, d)));
             }
         }
         true
@@ -451,46 +386,25 @@ impl Sides {
             },
             self.fits() ==> r is Some,
     ))]
-    #[expect(
-        clippy::as_conversions,
-        reason = "a `usize` fits a `u64` where this builds; Verus has no `u64::try_from`"
-    )]
     pub(super) fn agree(self) -> Option<Recount> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_classes();
+        }
         let Self {
-            out,
-            into,
-            both,
-            mirrors,
+            plain,
+            short,
+            wide,
             marks,
             ..
         } = self;
-        // The out-rows and the undirected ones come grouped by the node they start at, the
-        // in-rows and the mirrors by the node they end at: group those by where they start too.
-        let nodes = marks.len();
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost fits = self.fits();
-            if fits {
-                lemma_mirrors_alike(edges(both@), edges(mirrors@));
-            }
-        }
-        let out = sorted(out);
-        let into = sorted(grouped(into, nodes)?);
-        if !same(&out, &into) || !alive(&out, &marks) {
-            return None;
-        }
-        let both = sorted(both);
-        let mirrors = sorted(grouped(mirrors, nodes)?);
-        if !same(&both, &mirrors) || !alive(&both, &marks) {
-            return None;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_edges_len(out@);
-            lemma_edges_len(both@);
-        }
+        let (a, b, c) = (
+            plain.agree(&marks)?,
+            short.agree(&marks)?,
+            wide.agree(&marks)?,
+        );
         Some((
-            (out.len() as u64, both.len() as u64, loops_in(&both)),
+            (sum(a.0, b.0, c.0), sum(a.1, b.1, c.1), sum(a.2, b.2, c.2)),
             census(&marks),
         ))
     }

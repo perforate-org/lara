@@ -39,6 +39,8 @@ mod loaded;
 mod node;
 #[cfg(verus_keep_ghost)]
 mod order;
+mod pack;
+mod packed;
 mod plain;
 mod run;
 mod sort;
@@ -256,6 +258,19 @@ impl<'a> Source<'a> {
             Some(v) => h.value@ == v,
             None => forall|i: int| 0 <= i < h.value@.len() ==> h.value@[i] == 0u8,
         }
+    }
+
+    /// A half of the first edge that carries no byte carries its value, when no edge has one of
+    /// its own.
+    proof fn lemma_bare(self, h: Half)
+        requires
+            self.rows().len() > 0,
+            self.rows()[0].value_of() is None,
+            h.edge == 0,
+            h.value@.len() == 0,
+        ensures
+            self.carries(h),
+    {
     }
 
     /// The zeros are zeros, and the edges that carry values of their own are all the edges,

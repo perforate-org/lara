@@ -45,6 +45,10 @@ crates/lara-graph/src/graph/adjacency/by_label.rs: external: fn visit_ascending
 crates/lara-graph/src/graph/adjacency/by_label.rs: unmarked: fn fmt
 crates/lara-graph/src/graph/adjacency/labels.rs: outside verus: impl <T> LabelOf for T
 crates/lara-graph/src/graph/adjacency/labels.rs: outside verus: trait LabelOf
+crates/lara-graph/src/graph/bulk/sort/digit.rs: outside verus: impl <T> Numbered for T
+crates/lara-graph/src/graph/bulk/sort/digit.rs: outside verus: trait Numbered
+crates/lara-graph/src/graph/bulk/sort/source.rs: outside verus: impl <T, S: ?Sized> Listed<T> for S
+crates/lara-graph/src/graph/bulk/sort/source.rs: outside verus: trait Listed
 crates/lara-graph/src/graph/nodes/columns.rs: external: fn declared_columns
 crates/lara-graph/src/graph/nodes/columns.rs: external: fn visit_node_values
 crates/lara-graph/src/graph/nodes/columns.rs: external: fn visit_node_values_in
@@ -122,6 +126,8 @@ crates/lara-graph/src/store/memory/file.rs: module: never read by Verus
 crates/lara-graph/src/store/memory/mapped.rs: module: never read by Verus
 crates/lara-graph/src/store/memory/snapshot.rs: module: never read by Verus
 crates/lara-graph/src/store/spell/ids.rs: unmarked: fn fold
+crates/lara-graph/src/store/spell/kept.rs: outside verus: impl <T> Kept for T
+crates/lara-graph/src/store/spell/kept.rs: outside verus: trait Kept
 crates/lara-graph/src/store/spell/le.rs: external_body: fn words
 crates/lara-graph/src/store/spell/numbers.rs: unmarked: fn of_sortable
 crates/lara-graph/src/store/spell/numbers.rs: unmarked: fn of_spelled

@@ -577,9 +577,12 @@ impl<'a> Edge<'a> {
         Edge { source, label, target, value: None, direction: Direction::Outgoing }
     }
 
-    /// A plain edge carries no value of its own.
+    /// A plain edge has its ends and label, and carries no value of its own.
     pub proof fn lemma_plain(source: NodeId, label: Label, target: NodeId)
         ensures
+            Self::plain(source, label, target).source_of() == source,
+            Self::plain(source, label, target).label_of() == label,
+            Self::plain(source, label, target).target_of() == target,
             Self::plain(source, label, target).value_of() is None,
             Self::plain(source, label, target).direction_of() == Direction::Outgoing,
     {

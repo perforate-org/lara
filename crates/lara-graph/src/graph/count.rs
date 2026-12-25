@@ -428,10 +428,12 @@ impl Tally {
     pub(crate) fn checked(
         fields: (u64, u64, u64, u64),
         nodes: (u64, u64),
-        found: ((u64, u64, u64), (u64, u64)),
+        found: ((u128, u128, u128), (u64, u64)),
     ) -> Option<(Self, Mark)> {
         let (edges, census) = found;
-        let counted = fields.0 == edges.0 && fields.1 == edges.1 && fields.2 == edges.2;
+        let counted = u128::from(fields.0) == edges.0
+            && u128::from(fields.1) == edges.1
+            && u128::from(fields.2) == edges.2;
         let censused = nodes.0 == census.0 && nodes.1 == census.1;
         if fields.3 == 0 && !(counted && censused) {
             None

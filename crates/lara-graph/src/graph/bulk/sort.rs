@@ -13,7 +13,9 @@
 
 mod digit;
 mod few;
+mod numbers;
 mod shape;
+mod source;
 mod spread;
 
 use super::Half;
@@ -21,15 +23,24 @@ use super::Half;
 use super::*;
 use crate::record::rank;
 use alloc::vec::Vec;
-use digit::{Digit, Word};
 #[cfg(verus_keep_ghost)]
-use digit::{Order, lemma_upto_bound, lemma_upto_step, lemma_word, two, upto, value_of, word_of};
+pub(super) use digit::two;
+use digit::{Digit, Item, Word};
+#[cfg(verus_keep_ghost)]
+use digit::{Numbered, Order, lemma_upto_bound, lemma_upto_step, upto, value_of};
+pub(super) use numbers::Groups;
+#[cfg(verus_keep_ghost)]
+pub(super) use numbers::ascending;
 use shape::Shape;
+pub(super) use shape::bits_of;
+#[cfg(verus_keep_ghost)]
+pub(super) use source::Listed;
+pub(super) use source::Source;
 use spread::{Side, spread};
 #[cfg(verus_keep_ghost)]
-use spread::{
-    lemma_kept, lemma_lex, lemma_stacked, rising, run_start, runs_of, sorted_by, spread_by, stacked,
-};
+pub(super) use spread::{lemma_kept, lemma_lex};
+#[cfg(verus_keep_ghost)]
+use spread::{lemma_stacked, rising, run_start, runs_of, sorted_by, spread_by, stacked};
 
 /// The most halves sorted by insertion: more are counted by their digits, which costs as much
 /// for a few as for these.
@@ -57,7 +68,7 @@ pub(super) fn sorted_halves(halves: Vec<Half>) -> Vec<Half> {
         shape.lemma_fine();
     }
     let mut grouped = Vec::new();
-    let ends = spread(&halves, shape.groups(), &mut grouped);
+    let ends = spread(halves.as_slice(), shape.groups(), &mut grouped);
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_kept(halves@, grouped@, |h: Half| shape.holds(h));
@@ -295,23 +306,23 @@ fn sort_group(a: &mut [Half], b: &mut [Half], counts: &mut Vec<usize>, shape: Sh
 /// end up; the other slice is a buffer. Halves that rise by `base`, below `bound`, then rise by
 /// the bits and then by `base`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(base): Ghost<Order>, Ghost(bound): Ghost<int>
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(base): Ghost<Order<T>>, Ghost(bound): Ghost<int>
     requires
         old(b)@.len() == old(a)@.len(),
         by.0.fine(),
-        by.1 <= 50,
+        by.1 <= 64,
         1 <= by.2 <= 11,
         sorted_by(on(side, old(a)@, old(b)@), base),
-        forall|h: Half| 0 <= #[trigger] base(h) < bound,
+        forall|h: T| 0 <= #[trigger] base(h) < bound,
     ensures
         final(a)@.len() == old(a)@.len(),
         final(b)@.len() == old(b)@.len(),
         on(r, final(a)@, final(b)@).to_multiset() == on(side, old(a)@, old(b)@).to_multiset(),
         sorted_by(on(r, final(a)@, final(b)@), upto(by.0, by.1 as int, base, bound)),
 ))]
-fn sort_word(
-    a: &mut [Half],
-    b: &mut [Half],
+fn sort_word<T: Item>(
+    a: &mut [T],
+    b: &mut [T],
     counts: &mut Vec<usize>,
     by: (Word, u32, u32),
     side: Side,
@@ -325,16 +336,16 @@ fn sort_word(
         lemma_upto_none(was, word, base, bound);
     }
     let width = width_for(total, widest);
-    // Bound: constant: a word has at most 50 bits.
+    // Bound: constant: a word has at most 64 bits.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            low <= total <= 50,
+            low <= total <= 64,
             word.fine(),
             1 <= width <= 11,
             a@.len() == b@.len() == was.len(),
             on(side, a@, b@).to_multiset() == was.to_multiset(),
             sorted_by(on(side, a@, b@), upto(word, low as int, base, bound)),
-            forall|h: Half| 0 <= #[trigger] base(h) < bound,
+            forall|h: T| 0 <= #[trigger] base(h) < bound,
         decreases total - low,
     ))]
     while low < total {
@@ -348,7 +359,7 @@ fn sort_word(
         proof_decl! {
             let ghost key = upto(word, low as int, base, bound);
             let ghost over = two(low as int) * bound;
-            assert forall|h: Half| 0 <= #[trigger] key(h) < over by {
+            assert forall|h: T| 0 <= #[trigger] key(h) < over by {
                 assert(0 <= base(h) < bound);
                 lemma_upto_bound(h, word, low as int, base, bound);
             }
@@ -392,7 +403,7 @@ fn sort_word(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        total <= 50,
+        total <= 64,
         1 <= widest <= 11,
     ensures
         1 <= r <= widest,
@@ -404,10 +415,10 @@ const fn width_for(total: u32, widest: u32) -> u32 {
     let passes = (total - 1) / widest + 1;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(1 <= passes <= 60 && passes * widest >= total) by (nonlinear_arith)
+        assert(1 <= passes <= 64 && passes * widest >= total) by (nonlinear_arith)
             requires
                 passes == (total - 1) as int / widest as int + 1,
-                widest < total <= 50,
+                widest < total <= 64,
                 1 <= widest <= 11;
         assert(1 <= (total - 1) as int / passes as int + 1 <= widest) by (nonlinear_arith)
             requires
@@ -421,7 +432,7 @@ const fn width_for(total: u32, widest: u32) -> u32 {
 verus! {
 
 /// The slice at `side`.
-spec fn on(side: Side, a: Seq<Half>, b: Seq<Half>) -> Seq<Half> {
+spec fn on<T: Item>(side: Side, a: Seq<T>, b: Seq<T>) -> Seq<T> {
     match side {
         Side::Here => a,
         Side::There => b,
@@ -429,7 +440,7 @@ spec fn on(side: Side, a: Seq<Half>, b: Seq<Half>) -> Seq<Half> {
 }
 
 /// Halves that rise by `base` rise by none of the bits of a word above it.
-proof fn lemma_upto_none(s: Seq<Half>, word: Word, base: Order, bound: int)
+proof fn lemma_upto_none<T: Item>(s: Seq<T>, word: Word, base: Order<T>, bound: int)
     requires
         sorted_by(s, base),
     ensures
@@ -437,14 +448,14 @@ proof fn lemma_upto_none(s: Seq<Half>, word: Word, base: Order, bound: int)
 {
     vstd::arithmetic::power2::lemma2_to64();
     assert forall|k: int| 0 <= k < s.len() implies #[trigger] base(s[k]) == upto(word, 0, base, bound)(s[k]) by {
-        assert(word_of(s[k], word) % 1 == 0);
+        assert(s[k].number_of(word) % 1 == 0);
         assert(0 * bound == 0);
     }
     lemma_same_key(s, base, upto(word, 0, base, bound));
 }
 
 /// A slice whose halves from `lo` to `hi` changed places among themselves holds the halves it did.
-proof fn lemma_put(was: Seq<Half>, s: Seq<Half>, lo: int, hi: int)
+proof fn lemma_put<T: Item>(was: Seq<T>, s: Seq<T>, lo: int, hi: int)
     requires
         0 <= lo <= hi <= was.len(),
         s.len() == was.len(),
@@ -519,7 +530,7 @@ proof fn lemma_stack_bound(x: int, k: int, top: int, bound: int)
 }
 
 /// Halves that rise by one key rise by another that agrees with it on each of them.
-proof fn lemma_same_key(s: Seq<Half>, a: spec_fn(Half) -> int, b: spec_fn(Half) -> int)
+proof fn lemma_same_key<T: Item>(s: Seq<T>, a: spec_fn(T) -> int, b: spec_fn(T) -> int)
     requires
         sorted_by(s, a),
         forall|k: int| 0 <= k < s.len() ==> #[trigger] a(s[k]) == b(s[k]),
@@ -538,8 +549,8 @@ proof fn lemma_place(x: Half, y: Half, shape: Shape)
         shape.holds(x),
         shape.holds(y),
     ensures
-        word_of(x, shape.place()) < word_of(y, shape.place()) ==> full(x) < full(y),
-        word_of(x, shape.place()) == word_of(y, shape.place()) && x.other <= y.other ==> full(x) <= full(y),
+        x.number_of(shape.place()) < y.number_of(shape.place()) ==> full(x) < full(y),
+        x.number_of(shape.place()) == y.number_of(shape.place()) && x.other <= y.other ==> full(x) <= full(y),
 {
     shape.lemma_holds(x);
     shape.lemma_holds(y);
@@ -571,7 +582,7 @@ proof fn lemma_group(s: Seq<Half>, shape: Shape, g: int)
     assert forall|p: int, q: int| #![trigger s[p], s[q]] 0 <= p <= q < s.len()
         implies (|h: Half| full(h))(s[p]) <= (|h: Half| full(h))(s[q]) by {
         let (x, y) = (s[p], s[q]);
-        let (wx, wy) = (word_of(x, shape.place()), word_of(y, shape.place()));
+        let (wx, wy) = (x.number_of(shape.place()), y.number_of(shape.place()));
         assert(key(x) <= key(y));
         shape.lemma_holds(x);
         shape.lemma_holds(y);
@@ -598,7 +609,7 @@ proof fn lemma_groups_apart(x: Half, y: Half, shape: Shape)
         full(x) < full(y),
 {
     let m = two(shape.place_bits());
-    let (wx, wy) = (word_of(x, shape.place()), word_of(y, shape.place()));
+    let (wx, wy) = (x.number_of(shape.place()), y.number_of(shape.place()));
     shape.lemma_fine();
     shape.lemma_holds(x);
     shape.lemma_holds(y);

@@ -8,7 +8,7 @@ use crate::bucket::Bucket;
 #[cfg(verus_keep_ghost)]
 use crate::edge::{MAX_WIDTH, Width};
 use crate::store::memory::Memory;
-use crate::store::spell::Number;
+use crate::store::spell::Keep;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::be;
 use crate::store::{Store, le};
@@ -19,11 +19,11 @@ verus! {
 
 /// `pairs` holds each edge of `edges`, whose values are of `width` bytes, from `at` on: its
 /// target and its value read as a big-endian number.
-pub(crate) open spec fn spelled(pairs: Seq<(u32, Number)>, at: int, edges: Seq<(u32, Seq<u8>)>, width: int) -> bool {
+pub(crate) open spec fn spelled<N: Keep>(pairs: Seq<(u32, N)>, at: int, edges: Seq<(u32, Seq<u8>)>, width: int) -> bool {
     &&& pairs.len() == at + edges.len()
     &&& forall|k: int| 0 <= k < edges.len() ==> {
         &&& (#[trigger] pairs[at + k]).0 == edges[k].0
-        &&& pairs[at + k].1.value() == be(edges[k].1)
+        &&& pairs[at + k].1.spells() == be(edges[k].1)
         &&& edges[k].1.len() == width
     }
 }
@@ -39,16 +39,17 @@ pub(crate) open spec fn spelled(pairs: Seq<(u32, Number)>, at: int, edges: Seq<(
         bucket.ok(store, node, model),
         width == model.size(),
         width <= MAX_WIDTH,
+        N::holds(width as nat),
     ensures
         final(pairs)@.take(old(pairs)@.len() as int) == old(pairs)@,
         spelled(final(pairs)@, old(pairs)@.len() as int, bucket.edges_in(store, model), width as int),
 ))]
-pub(crate) fn collect<M: Memory>(
+pub(crate) fn collect<M: Memory, N: Keep>(
     bucket: &Bucket,
     store: &Store<M>,
     buffer: &mut Vec<u8>,
     width: usize,
-    pairs: &mut Vec<(u32, Number)>,
+    pairs: &mut Vec<(u32, N)>,
 ) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -66,6 +67,7 @@ pub(crate) fn collect<M: Memory>(
         cursor.bucket == *bucket,
         width == model.size(),
         width <= MAX_WIDTH,
+        N::holds(width as nat),
         0 <= start,
         pairs@.take(start) == p0,
         spelled(pairs@, start, cursor.done(store, model), width as int),
@@ -98,7 +100,7 @@ pub(crate) fn collect<M: Memory>(
             assert(after =~= done + part);
             assert forall|k: int| 0 <= k < after.len() implies {
                 &&& (#[trigger] pairs@[start + k]).0 == after[k].0
-                &&& pairs@[start + k].1.value() == be(after[k].1)
+                &&& pairs@[start + k].1.spells() == be(after[k].1)
                 &&& after[k].1.len() == width
             } by {
                 if k >= done.len() {
@@ -121,6 +123,7 @@ pub(crate) fn collect<M: Memory>(
         chunk.ids.off(chunk.len as int) <= PAGE,
         VALUES + width * chunk.len <= BUFFER,
         width <= MAX_WIDTH,
+        N::holds(width as nat),
         part.len() == chunk.len,
         holds_part(bytes@, part, Values::Read(width), chunk.ids),
         0 <= start,
@@ -129,7 +132,7 @@ pub(crate) fn collect<M: Memory>(
         final(pairs)@.take(start) == old(pairs)@.take(start),
         spelled(final(pairs)@, start, done + part, width as int),
 ))]
-fn collect_chunk(bytes: &[u8], chunk: Chunk, width: usize, pairs: &mut Vec<(u32, Number)>) {
+fn collect_chunk<N: Keep>(bytes: &[u8], chunk: Chunk, width: usize, pairs: &mut Vec<(u32, N)>) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost p0 = pairs@;
@@ -152,6 +155,7 @@ fn collect_chunk(bytes: &[u8], chunk: Chunk, width: usize, pairs: &mut Vec<(u32,
         0 <= i <= chunk.len <= 2048,
         VALUES + width * chunk.len <= BUFFER,
         width <= MAX_WIDTH,
+        N::holds(width as nat),
         bytes@.len() == BUFFER,
         part.len() == chunk.len,
         holds_part(bytes@, part, Values::Read(width), chunk.ids),
@@ -185,7 +189,7 @@ fn collect_chunk(bytes: &[u8], chunk: Chunk, width: usize, pairs: &mut Vec<(u32,
             assert(width * (i + 1) == width * i + width) by (nonlinear_arith);
         }
         let (value, others) = le::split(values, width);
-        let v = Number::of(value);
+        let v = N::keep(value);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = pairs@;
@@ -202,7 +206,7 @@ fn collect_chunk(bytes: &[u8], chunk: Chunk, width: usize, pairs: &mut Vec<(u32,
             assert(now =~= was.push(part[i]));
             assert forall|k: int| 0 <= k < now.len() implies {
                 &&& (#[trigger] pairs@[start + k]).0 == now[k].0
-                &&& pairs@[start + k].1.value() == be(now[k].1)
+                &&& pairs@[start + k].1.spells() == be(now[k].1)
                 &&& now[k].1.len() == width
             } by {
                 if k < was.len() {

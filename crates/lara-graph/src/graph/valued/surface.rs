@@ -337,10 +337,14 @@ impl<M: Memory> Graph<M> {
         decreases listed@.len() - i,
         ))]
         while i < listed.len() {
-            let Some(&(a, b, label)) = listed.get(i) else {
+            let Some(edge) = listed.get(i) else {
                 break;
             };
-            edges.push(Edge::new_inner(a, label.label(), b));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                edge.lemma_edge();
+            }
+            edges.push(edge.whole());
             i += 1;
         }
         #[cfg(verus_keep_ghost)]
@@ -368,14 +372,11 @@ impl<M: Memory> Graph<M> {
             final(self).inv(),
             final(self).edges() == old(self).edges(),
             final(self).keeps_nodes(old(self)),
-            r is Ok ==> forall|i: int| 0 <= i < edges@.len() ==> (#[trigger] edges@[i]).0.number() < final(self).nodes()
-                && edges@[i].1.number() < final(self).nodes(),
+            r is Ok ==> forall|i: int| 0 <= i < edges@.len() ==> (#[trigger] edges@[i]).parts_of().0 < final(self).nodes()
+                && edges@[i].parts_of().2 < final(self).nodes(),
             r matches Err(e) ==> e.spec_index() < edges@.len() && final(self).nodes() == old(self).nodes(),
     ))]
-    pub(super) fn add_nodes_for(
-        &mut self,
-        edges: &[(NodeId, NodeId, EdgeLabel)],
-    ) -> Result<(), BatchError> {
+    pub(super) fn add_nodes_for(&mut self, edges: &[Plain]) -> Result<(), BatchError> {
         let top = highest(edges);
         let Some((top, index)) = top else {
             return Ok(());
@@ -1018,28 +1019,32 @@ impl Graph<HeapMemory> {
     where
         I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
     {
+        let edges = listed(edges);
         let mut graph = Self::new();
-        let listed = listed(edges);
-        graph.add_nodes_for(&listed)?;
-        // Plain edges, twelve bytes each: the load keeps them beside the halves it sorts.
-        let edges: Vec<Plain> = listed
-            .iter()
-            .map(|&(a, b, label)| Plain::new(a, label.label(), b))
-            .collect();
+        graph.add_nodes_for(&edges)?;
+        if let Some(loaded) = graph.load_packed(&edges) {
+            return Ok(loaded);
+        }
+        // Edges that do not pack, or one that cannot be added: this load says which.
+        let mut graph = Self::new();
+        graph.add_nodes_for(&edges)?;
         graph.load_plain(&edges)?;
         Ok(graph)
     }
 }
 
-/// The edges `edges` yields, in order. The proofs see none of them: the iterator is the
+/// The edges `edges` yields, in order, twelve bytes each. The proofs see none of them: the iterator is the
 /// caller's.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verifier::external_body)]
-fn listed<I>(edges: I) -> Vec<(NodeId, NodeId, EdgeLabel)>
+fn listed<I>(edges: I) -> Vec<Plain>
 where
     I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
 {
-    edges.into_iter().collect()
+    edges
+        .into_iter()
+        .map(|(a, b, label)| Plain::new(a, label.label(), b))
+        .collect()
 }
 
 /// The highest node either end of `edges` names, with the index of the first edge naming it.
@@ -1048,12 +1053,12 @@ where
     ensures
         r matches Some((t, at)) ==> at < edges@.len(),
         forall|k: int| 0 <= k < edges@.len() ==> match r {
-            Some((t, _)) => (#[trigger] edges@[k]).0.number() <= t && edges@[k].1.number() <= t,
+            Some((t, _)) => (#[trigger] edges@[k]).parts_of().0 <= t && edges@[k].parts_of().2 <= t,
             None => false,
         },
         edges@.len() > 0 ==> r is Some,
 ))]
-fn highest(edges: &[(NodeId, NodeId, EdgeLabel)]) -> Option<(u32, usize)> {
+fn highest(edges: &[Plain]) -> Option<(u32, usize)> {
     let mut top: Option<(u32, usize)> = None;
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -1061,7 +1066,7 @@ fn highest(edges: &[(NodeId, NodeId, EdgeLabel)]) -> Option<(u32, usize)> {
         i <= edges@.len(),
         top matches Some((t, at)) ==> at < edges@.len(),
         forall|k: int| 0 <= k < i ==> match top {
-            Some((t, _)) => (#[trigger] edges@[k]).0.number() <= t && edges@[k].1.number() <= t,
+            Some((t, _)) => (#[trigger] edges@[k]).parts_of().0 <= t && edges@[k].parts_of().2 <= t,
             None => false,
         },
         i > 0 ==> top is Some,
@@ -1070,10 +1075,11 @@ fn highest(edges: &[(NodeId, NodeId, EdgeLabel)]) -> Option<(u32, usize)> {
     decreases edges@.len() - i,
     ))]
     while i < edges.len() {
-        let Some(&(a, b, _)) = edges.get(i) else {
+        let Some(edge) = edges.get(i) else {
             break;
         };
-        let high = if a.id() > b.id() { a.id() } else { b.id() };
+        let (a, _, b) = edge.parts();
+        let high = if a > b { a } else { b };
         let higher = match top {
             Some((t, _)) => high > t,
             None => true,

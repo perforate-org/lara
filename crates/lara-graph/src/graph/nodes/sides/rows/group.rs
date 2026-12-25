@@ -8,6 +8,7 @@ use super::Row;
 use super::{edge, edges, lemma_edges_concat, lemma_edges_in, lemma_edges_push, row_ok, rows_ok};
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::Edge;
+use crate::store::spell::Keep;
 use alloc::vec;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -19,7 +20,7 @@ use vstd::prelude::*;
 verus! {
 
 /// How many of `s` start at node `v`.
-spec fn count(s: Seq<Row>, v: int) -> int
+spec fn count<N: Keep>(s: Seq<Row<N>>, v: int) -> int
     decreases s.len(),
 {
     if s.len() == 0 {
@@ -30,7 +31,7 @@ spec fn count(s: Seq<Row>, v: int) -> int
 }
 
 /// How many of `s` start at a node below `v`.
-spec fn below(s: Seq<Row>, v: int) -> int
+spec fn below<N: Keep>(s: Seq<Row<N>>, v: int) -> int
     decreases s.len(),
 {
     if s.len() == 0 {
@@ -41,7 +42,7 @@ spec fn below(s: Seq<Row>, v: int) -> int
 }
 
 /// The edges of the rows of `to` in the runs `0..m`: run `k` from `start[k]` up to `pos[k]`.
-spec fn runs(to: Seq<Row>, start: Seq<usize>, pos: Seq<usize>, m: int) -> Multiset<Edge>
+spec fn runs<N: Keep>(to: Seq<Row<N>>, start: Seq<usize>, pos: Seq<usize>, m: int) -> Multiset<Edge>
     decreases m,
 {
     if m <= 0 {
@@ -52,7 +53,7 @@ spec fn runs(to: Seq<Row>, start: Seq<usize>, pos: Seq<usize>, m: int) -> Multis
 }
 
 /// Counts are never negative, nor more than the rows.
-proof fn lemma_count_len(s: Seq<Row>, v: int)
+proof fn lemma_count_len<N: Keep>(s: Seq<Row<N>>, v: int)
     ensures
         0 <= count(s, v) <= s.len(),
         0 <= below(s, v) <= s.len(),
@@ -64,7 +65,7 @@ proof fn lemma_count_len(s: Seq<Row>, v: int)
 }
 
 /// The counts of a prefix are no more than those of the whole.
-proof fn lemma_count_prefix(s: Seq<Row>, v: int, i: int)
+proof fn lemma_count_prefix<N: Keep>(s: Seq<Row<N>>, v: int, i: int)
     requires
         0 <= i <= s.len(),
     ensures
@@ -81,7 +82,7 @@ proof fn lemma_count_prefix(s: Seq<Row>, v: int, i: int)
 }
 
 /// Those below `v + 1` are those below `v` and those at `v`.
-proof fn lemma_below_step(s: Seq<Row>, v: int)
+proof fn lemma_below_step<N: Keep>(s: Seq<Row<N>>, v: int)
     ensures
         below(s, v + 1) == below(s, v) + count(s, v),
         count(s, v) >= 0,
@@ -94,7 +95,7 @@ proof fn lemma_below_step(s: Seq<Row>, v: int)
 }
 
 /// None is below node 0, and all are below a node past all of theirs.
-proof fn lemma_below_ends(s: Seq<Row>, top: int)
+proof fn lemma_below_ends<N: Keep>(s: Seq<Row<N>>, top: int)
     requires
         forall|k: int| 0 <= k < s.len() ==> #[trigger] s[k].from < top,
     ensures
@@ -114,7 +115,7 @@ proof fn lemma_below_ends(s: Seq<Row>, top: int)
 
 /// Runs below `m` that miss position `pos[w]` keep their rows when it is written, and the run `w`
 /// gains the row written there as it grows over it.
-proof fn lemma_runs_write(to: Seq<Row>, start: Seq<usize>, pos: Seq<usize>, w: int, r: Row, m: int)
+proof fn lemma_runs_write<N: Keep>(to: Seq<Row<N>>, start: Seq<usize>, pos: Seq<usize>, w: int, r: Row<N>, m: int)
     requires
         0 <= m <= start.len(),
         m <= pos.len(),
@@ -149,7 +150,7 @@ proof fn lemma_runs_write(to: Seq<Row>, start: Seq<usize>, pos: Seq<usize>, w: i
 
 /// Runs below `m` that each end where the next starts, the first at 0, hold the rows of `to` up
 /// to where the last ends.
-proof fn lemma_runs_full(to: Seq<Row>, start: Seq<usize>, pos: Seq<usize>, m: int)
+proof fn lemma_runs_full<N: Keep>(to: Seq<Row<N>>, start: Seq<usize>, pos: Seq<usize>, m: int)
     requires
         0 <= m < start.len(),
         m <= pos.len(),
@@ -162,7 +163,7 @@ proof fn lemma_runs_full(to: Seq<Row>, start: Seq<usize>, pos: Seq<usize>, m: in
     decreases m,
 {
     if m == 0 {
-        assert(to.subrange(0, 0) =~= Seq::<Row>::empty());
+        assert(to.subrange(0, 0) =~= Seq::<Row<N>>::empty());
     } else {
         assert(start[m - 1] <= start[m]);
         lemma_runs_full(to, start, pos, m - 1);
@@ -174,7 +175,7 @@ proof fn lemma_runs_full(to: Seq<Row>, start: Seq<usize>, pos: Seq<usize>, m: in
 }
 
 /// Runs below `m` that start where they end are empty.
-proof fn lemma_runs_empty(to: Seq<Row>, start: Seq<usize>, pos: Seq<usize>, m: int)
+proof fn lemma_runs_empty<N: Keep>(to: Seq<Row<N>>, start: Seq<usize>, pos: Seq<usize>, m: int)
     requires
         0 <= m <= start.len(),
         m <= pos.len(),
@@ -186,7 +187,7 @@ proof fn lemma_runs_empty(to: Seq<Row>, start: Seq<usize>, pos: Seq<usize>, m: i
     broadcast use vstd::multiset::group_multiset_axioms;
     if m > 0 {
         lemma_runs_empty(to, start, pos, m - 1);
-        assert(to.subrange(start[m - 1] as int, pos[m - 1] as int) =~= Seq::<Row>::empty());
+        assert(to.subrange(start[m - 1] as int, pos[m - 1] as int) =~= Seq::<Row<N>>::empty());
     }
 }
 
@@ -217,7 +218,10 @@ proof fn lemma_starts_rise(start: Seq<usize>, top: int, a: int, b: int)
         nodes < usize::MAX && (forall|x: Edge| #[trigger] edges(rows@).count(x) > 0 ==> x.0 < nodes)
             ==> r is Some,
 ))]
-pub(in crate::graph::nodes) fn grouped(rows: Vec<Row>, nodes: usize) -> Option<Vec<Row>> {
+pub(in crate::graph::nodes) fn grouped<N: Keep>(
+    rows: Vec<Row<N>>,
+    nodes: usize,
+) -> Option<Vec<Row<N>>> {
     let Some(&first) = rows.first() else {
         return Some(rows);
     };
@@ -233,7 +237,7 @@ pub(in crate::graph::nodes) fn grouped(rows: Vec<Row>, nodes: usize) -> Option<V
         }
     }
     let mut start = starts(&rows, nodes)?;
-    let mut to: Vec<Row> = Vec::new();
+    let mut to: Vec<Row<N>> = Vec::new();
     to.resize(rows.len(), first);
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -270,13 +274,13 @@ pub(in crate::graph::nodes) fn grouped(rows: Vec<Row>, nodes: usize) -> Option<V
     clippy::as_conversions,
     reason = "Verus has no specification of `usize::try_from(u32)`; usize has at least 32 bits"
 )]
-fn starts(rows: &[Row], nodes: usize) -> Option<Vec<usize>> {
+fn starts<N: Keep>(rows: &[Row<N>], nodes: usize) -> Option<Vec<usize>> {
     let n = rows.len();
     let mut start: Vec<usize> = vec![0; nodes + 1];
     let mut i = 0;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(rows@.take(0) =~= Seq::<Row>::empty());
+        assert(rows@.take(0) =~= Seq::<Row<N>>::empty());
     }
     // How many rows start at each node, one place on.
     // Bound: slice: `n` is the rows' length.
@@ -363,7 +367,7 @@ fn starts(rows: &[Row], nodes: usize) -> Option<Vec<usize>> {
     clippy::as_conversions,
     reason = "Verus has no specification of `usize::try_from(u32)`; usize has at least 32 bits"
 )]
-fn scatter(from: &[Row], start: &mut [usize], to: &mut [Row]) {
+fn scatter<N: Keep>(from: &[Row<N>], start: &mut [usize], to: &mut [Row<N>]) {
     let n = from.len();
     let mut i = 0;
     #[cfg(verus_keep_ghost)]
@@ -378,7 +382,7 @@ fn scatter(from: &[Row], start: &mut [usize], to: &mut [Row]) {
         assert forall|a: int, b: int| 0 <= a <= b <= top implies #[trigger] begin[a] <= #[trigger] begin[b] by {
             lemma_starts_rise(begin, top, a, b);
         }
-        assert(from@.take(0) =~= Seq::<Row>::empty());
+        assert(from@.take(0) =~= Seq::<Row<N>>::empty());
         assert forall|u: int| 0 <= u < top implies #[trigger] start@[u] == begin[u] + count(from@.take(0), u) && start@[u] <= to@.len() by {
             assert(begin[u] <= begin[top]);
         }
@@ -455,19 +459,19 @@ fn scatter(from: &[Row], start: &mut [usize], to: &mut [Row]) {
 mod tests {
     use super::*;
     use crate::edge::Label;
-    use crate::store::spell::Number;
+    use crate::store::spell::Short;
     use proptest::prelude::*;
 
     /// Rows from the drawn `(from, to, value)`, of one label and one-byte values.
-    fn rows(drawn: &[(u32, u32, u8)]) -> Vec<Row> {
+    fn rows(drawn: &[(u32, u32, u8)]) -> Vec<Row<Short>> {
         drawn
             .iter()
-            .map(|&(from, to, value)| Row::new(from, to, Label::new(1), 1, Number::of(&[value])))
+            .map(|&(from, to, value)| Row::new(from, to, Label::new(1), 1, Short::keep(&[value])))
             .collect()
     }
 
     /// The rows as tuples, to compare.
-    fn seen(rows: &[Row]) -> Vec<(u32, u32, Number)> {
+    fn seen(rows: &[Row<Short>]) -> Vec<(u32, u32, Short)> {
         rows.iter().map(|r| (r.from, r.to, r.value)).collect()
     }
 
@@ -494,7 +498,7 @@ mod tests {
             past in 0_u32..3,
         ) {
             let mut given = rows(&drawn);
-            let row = Row::new(12 + past, 0, Label::new(1), 1, Number::of(&[0]));
+            let row = Row::new(12 + past, 0, Label::new(1), 1, Short::keep(&[0]));
             given.insert(at.index(given.len() + 1), row);
             prop_assert!(grouped(given, 12).is_none());
         }
@@ -502,7 +506,7 @@ mod tests {
 
     #[test]
     fn no_rows_group_as_none_with_no_nodes() {
-        assert!(grouped(Vec::new(), 0).unwrap().is_empty());
+        assert!(grouped(rows(&[]), 0).unwrap().is_empty());
         assert!(grouped(rows(&[(0, 0, 0)]), 0).is_none());
         assert!(grouped(rows(&[(0, 0, 0)]), usize::MAX).is_none());
     }
