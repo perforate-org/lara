@@ -21,7 +21,7 @@ const SMALL: Property<u8> = Property::new(1);
 const POSTED: NodeLabel = NodeLabel::new(70);
 
 /// The hash of the bytes the writes leave (FNV-1a), and their length.
-const KEPT: (u64, usize) = (1_246_233_419_821_608_549, 524_288);
+const KEPT: (u64, usize) = (7_388_643_785_585_008_476, 589_824);
 
 /// As [`KEPT`], for targets on both sides of 2^16.
 const KEPT_WIDE: (u64, usize) = (7_725_982_921_560_164_569, 4_456_448);
