@@ -5,7 +5,7 @@ use super::copy_after;
 #[cfg(verus_keep_ghost)]
 use super::evened::*;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::fence::leaf_for;
+use crate::bucket::hub::fence::leaf_for;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::hub::model::*;
 #[cfg(verus_keep_ghost)]

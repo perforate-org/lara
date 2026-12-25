@@ -205,14 +205,14 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(w));
-            let Some(spot) = bucket.find(&self.store, h.other, Want::Edge(value)) else {
+            let Some(spot) = bucket.find(&self.store, h.other, Want::Edge(&value)) else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     broadcast use vstd::seq_lib::group_to_multiset_ensures;
                     let es = bucket.edges_in(&self.store, w);
                     assert(es.to_multiset().count(e) > 0);
                     let j = choose|j: int| 0 <= j < es.len() && es[j] == e;
-                    assert(!Want::Edge(value).admits(es[j], h.other));
+                    assert(!Want::Edge(&value).admits(es[j], h.other));
                 }
                 return;
             };

@@ -7,7 +7,7 @@ use super::model::*;
 use super::shape::*;
 use super::spine::{lemma_kept_but, lemma_spine};
 use super::{Entry, Path};
-use crate::bucket::fence::fenced;
+use crate::bucket::hub::fence::fenced;
 use crate::bucket::run::{run_edges, run_of};
 use crate::bucket::search::{nth_of, run_ascending, word_of};
 use crate::bucket::{BODY, DIRECTORY_MAX, ENTRY, MAX_TAIL};

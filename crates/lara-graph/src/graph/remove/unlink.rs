@@ -262,6 +262,7 @@ impl<M: Memory> Graph<M> {
             e.1.len() == self.labels.width_of(key.label_of()).size(),
             want.admits(e, e.0),
             want is Target ==> e.1.len() == 0,
+            !(want is Among),
         ensures
             edge_of(t, key, b.edge_in(&self.store, s, self.labels.width_of(key.label_of()))) == edge_of(t, key, e),
     {
@@ -574,7 +575,8 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(w));
         at.0.read(&self.store, at.1, was);
-        let want = Want::carrying(was);
+        let was: &[u8] = was;
+        let want = Want::carrying(&was);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(was@ == e.1);

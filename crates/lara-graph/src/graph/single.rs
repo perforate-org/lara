@@ -1469,7 +1469,7 @@ impl<M: Memory> Graph<M> {
         if matches!(change, Change::Remove(_)) {
             self.stain();
         }
-        let want = Want::Edge(value);
+        let want = Want::Edge(&value);
         let r = self.change_edge(ends, (was, change, want), d);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1572,12 +1572,12 @@ impl<M: Memory> Graph<M> {
         // Found before the near end changes, so that the two searches wait for memory together.
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(width));
-        let Some(twin) = into.find(&self.store, source.id(), Want::Edge(was)) else {
+        let Some(twin) = into.find(&self.store, source.id(), Want::Edge(&was)) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let es = into.edges_in(&self.store, width);
                 let k = choose|k: int| 0 <= k < es.len() && es[k] == (source.number(), was@);
-                assert(!Want::Edge(was).admits(es[k], source.number()));
+                assert(!Want::Edge(&was).admits(es[k], source.number()));
             }
             return true;
         };

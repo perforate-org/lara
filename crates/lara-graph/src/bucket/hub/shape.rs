@@ -6,7 +6,7 @@ use super::model::*;
 use super::regroup::lemma_kept_page;
 use super::spine::{lemma_kept_but, lemma_spine};
 use super::{Entry, Path};
-use crate::bucket::fence::{
+use crate::bucket::hub::fence::{
     fence_of, fenced, fences_ascend, leaf_for, lemma_append_keeps, lemma_split_keeps,
 };
 use crate::bucket::run::{lemma_same_edges, lemma_sorted_run, run_edges, run_of, vals_of, zip};

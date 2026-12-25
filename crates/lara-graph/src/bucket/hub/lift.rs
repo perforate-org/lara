@@ -7,7 +7,7 @@ use super::regroup::{cut_tables, lemma_pages_apart, listing};
 use super::shape::*;
 use super::spine::lemma_hub_kept;
 use super::{Entry, Path};
-use crate::bucket::fence::{fence_of, fenced, fences_ascend};
+use crate::bucket::hub::fence::{fence_of, fenced, fences_ascend};
 use crate::bucket::search::word_of;
 use crate::bucket::{BODY, DIRECTORY_MAX, ENTRY};
 #[cfg(verus_keep_ghost)]

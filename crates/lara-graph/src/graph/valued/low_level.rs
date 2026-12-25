@@ -23,6 +23,8 @@ use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
 use crate::graph::adjacency::triples;
 #[cfg(verus_keep_ghost)]
+use crate::graph::{all_wide, unjoined_carrying, values_in, without_carrying};
+#[cfg(verus_keep_ghost)]
 use crate::graph::{ascending, labels_of, within};
 use crate::neighbors::Neighbors;
 #[cfg(verus_keep_ghost)]
@@ -1084,6 +1086,80 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
     ) -> Result<bool, Error> {
         self.graph
             .remove_undirected_edge_carrying(a, label.label(), b, value)
+    }
+
+    /// Removes, for each of `values`, one edge from `a` to `b` carrying it, at both ends,
+    /// returning how many there were. A value given twice removes two edges; one that no edge
+    /// carries, none.
+    ///
+    /// As [`Self::remove_edge_carrying`] for each value, but the edges between the two are read
+    /// once rather than once a value: of many parallel edges, many go at once in time that grows
+    /// with their number, not its square.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] when one of `values` is not as wide as `label`'s values; then no edge
+    /// is removed.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).graph().inv(),
+        ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
+            final(self).graph().inv(),
+            !all_wide(values@, old(self).graph().width_of(label.named()).size() as int)
+                ==> r == Err::<u32, Error>(Error::WrongWidth) && final(self).graph().edges() == old(self).graph().edges(),
+            all_wide(values@, old(self).graph().width_of(label.named()).size() as int) ==> r is Ok
+                && r->Ok_0 + final(self).graph().edges().len() == old(self).graph().edges().len()
+                && without_carrying(final(self).graph().edges(), old(self).graph().edges(), (a, label.named(), b), values_in(values@)),
+            final(self).graph().undirected() == old(self).graph().undirected(),
+            forall|l: Label| #[trigger] final(self).graph().width_of(l) == old(self).graph().width_of(l),
+            final(self).graph().keeps_nodes(&old(self).graph()),
+            final(self).graph().nodes() == old(self).graph().nodes(),
+    ))]
+    pub fn remove_edges_carrying<V>(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        values: &[&[u8]],
+    ) -> Result<u32, Error> {
+        self.graph
+            .remove_edges_carrying_inner(a, label.label(), b, values)
+    }
+
+    /// Removes, for each of `values`, one undirected edge between `a` and `b` carrying it, at both
+    /// of its ends, returning how many there were: [`Self::remove_edges_carrying`] for undirected
+    /// edges.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] when one of `values` is not as wide as `label`'s values; then no edge
+    /// is removed.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).graph().inv(),
+        ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
+            final(self).graph().inv(),
+            !all_wide(values@, old(self).graph().width_of(label.named()).size() as int)
+                ==> r == Err::<u32, Error>(Error::WrongWidth) && final(self).graph().undirected() == old(self).graph().undirected(),
+            all_wide(values@, old(self).graph().width_of(label.named()).size() as int) ==> r is Ok
+                && (if a == b { 1int } else { 2 }) * r->Ok_0 + final(self).graph().undirected().len() == old(self).graph().undirected().len()
+                && unjoined_carrying(final(self).graph().undirected(), old(self).graph().undirected(), (a, label.named(), b), values_in(values@)),
+            final(self).graph().edges() == old(self).graph().edges(),
+            forall|l: Label| #[trigger] final(self).graph().width_of(l) == old(self).graph().width_of(l),
+            final(self).graph().keeps_nodes(&old(self).graph()),
+            final(self).graph().nodes() == old(self).graph().nodes(),
+    ))]
+    pub fn remove_undirected_edges_carrying<V>(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        values: &[&[u8]],
+    ) -> Result<u32, Error> {
+        self.graph
+            .remove_undirected_edges_carrying_inner(a, label.label(), b, values)
     }
 
     /// Sets the value of one edge from `a` to `b` carrying `values.0` to `values.1`, at both

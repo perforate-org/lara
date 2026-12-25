@@ -5,7 +5,7 @@
 use super::model::*;
 use super::shape::*;
 use super::{Entry, Path};
-use crate::bucket::fence::{fence_of, fenced, fences_ascend};
+use crate::bucket::hub::fence::{fence_of, fenced, fences_ascend};
 use crate::bucket::search::word_of;
 use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX};
 use crate::store::ids::Ids;

@@ -1203,14 +1203,14 @@ impl Bucket {
                 }
                 run::find(store, run, u32::from(count), target)
             }
-            Want::Edge(value) => {
-                let arrays = (at, values_of(class, at, value.len(), ids));
+            Want::Edge(_) | Want::Among(_) => {
+                let arrays = (at, values_of(class, at, want.width(), ids));
                 let run = (arrays, ids);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(run.0 == arrays && run.1 == ids);
                 }
-                let found = run::find_edge(store, run, u32::from(count), target, value);
+                let found = run::find_edge(store, run, u32::from(count), target, want);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let edges = array_edges(store, self.head, width.size() as int);

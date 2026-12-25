@@ -145,6 +145,26 @@ fn values_at(edges: &mut BTreeMap<(usize, usize), Vec<u32>>, key: (usize, usize)
     edges.entry(key).or_default()
 }
 
+/// Takes one of each of `xs` away from `values`; how many were there.
+fn take_each(values: &mut Vec<u32>, xs: &[u32]) -> u32 {
+    let taken = xs.iter().filter(|&&x| take(values, x)).count();
+    u32::try_from(taken).unwrap()
+}
+
+/// Removes edges carrying each of `xs` between `ends`, directed and undirected, at once.
+fn remove_many(graph: &mut Graph, model: &mut Model, ends: (usize, usize), xs: [u32; 3]) {
+    let (a, b) = (node(ends.0), node(ends.1));
+    let mut low = LowLevelMut::new(graph);
+    let gone = xs.map(bytes);
+    let gone = gone.each_ref().map(|value| &value[..]);
+    let removed = low.remove_edges_carrying(a, b, VALUED, &gone);
+    let values = values_at(&mut model.valued, ends);
+    assert_eq!(removed, Ok(take_each(values, &xs)));
+    let removed = low.remove_undirected_edges_carrying(a, b, BOTH, &gone);
+    let values = values_at(&mut model.both, ordered(ends.0, ends.1));
+    assert_eq!(removed, Ok(take_each(values, &xs)));
+}
+
 /// Adds, sets, replaces or removes an edge between `ends`.
 fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Draws, ends: (usize, usize)) {
     let (a, b) = (node(ends.0), node(ends.1));
@@ -152,7 +172,7 @@ fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Draws, ends: (us
     let mut low = LowLevelMut::new(graph);
     let (x, y) = (value(random), value(random));
     let pair = ordered(ends.0, ends.1);
-    match random.below(10) {
+    match random.below(12) {
         0 | 1 => {
             let added = low.add_edge_with(a, b, VALUED, &bytes(x));
             if live {
@@ -217,6 +237,7 @@ fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Draws, ends: (us
             let removed = low.remove_undirected_edge_carrying(a, b, BOTH, &bytes(x));
             assert_eq!(removed, Ok(take(values_at(&mut model.both, pair), x)));
         }
+        10 | 11 => remove_many(graph, model, ends, [x, y, x]),
         8 => {
             let replaced = low.replace_edge_value(a, b, VALUED, (&bytes(x), &bytes(y)));
             let values = values_at(&mut model.valued, ends);

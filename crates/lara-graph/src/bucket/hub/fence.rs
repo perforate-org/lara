@@ -11,11 +11,11 @@
 //! Checked by Verus (`just verus`), on a model of the hub (its fences, and each leaf's
 //! targets):
 //!
-//! - [`entry_for`] returns the last leaf whose fence is not above the target (or the first);
+//! - [`entry_for`](super::listing::entry_for) returns the last leaf whose fence is not above the target (or the first);
 //! - `lemma_walk_finds`: an edge to the target lies in that leaf or in one reached by walking back
 //!   over fences equal to the target;
 //! - `lemma_insert_keeps`, `lemma_remove_keeps`, `lemma_fewer_keeps` and `lemma_split_keeps`:
-//!   inserting into the leaf [`entry_for`] names (lowering the first fence if the target is below
+//!   inserting into the leaf [`entry_for`](super::listing::entry_for) names (lowering the first fence if the target is below
 //!   it), removing, keeping only some of a leaf's targets, and splitting a sorted leaf at its
 //!   middle with the upper half's least target as its fence keep the fences right;
 //! - `lemma_append_keeps`: a leaf of targets past a leaf, listed after it with the least of them
@@ -23,25 +23,22 @@
 //!
 //! The hub's code ties this model to its pages (`hub::model`).
 
-use super::search::word;
-#[cfg(verus_keep_ghost)]
-use super::search::word_of;
-use super::{DIRECTORY_HEADER, ENTRY};
+use crate::bucket::search::word_of;
+use crate::bucket::{DIRECTORY_HEADER, ENTRY};
 use crate::store::Store;
 use crate::store::memory::Memory;
-#[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
 /// The fence of entry `k` of the directory at `directory`.
-pub(super) open spec fn fence_of<M: Memory>(store: &Store<M>, directory: int, k: int) -> u32 {
+pub(in crate::bucket) open spec fn fence_of<M: Memory>(store: &Store<M>, directory: int, k: int) -> u32 {
     word_of(store, directory + DIRECTORY_HEADER + ENTRY * k)
 }
 
 /// The first `count` fences of the directory at `directory` ascend.
-pub(super) open spec fn fences_ascend<M: Memory>(store: &Store<M>, directory: int, count: int) -> bool {
+pub(in crate::bucket) open spec fn fences_ascend<M: Memory>(store: &Store<M>, directory: int, count: int) -> bool {
     forall|a: int, b: int|
         0 <= a <= b < count ==> #[trigger] fence_of(store, directory, a) <= #[trigger] fence_of(
             store,
@@ -52,7 +49,7 @@ pub(super) open spec fn fences_ascend<M: Memory>(store: &Store<M>, directory: in
 
 /// The model's fences are right for its leaves: they ascend, and each leaf's targets are at
 /// least its fence and at most the next one's.
-pub(super) open spec fn fenced(fences: Seq<u32>, leaves: Seq<Seq<u32>>) -> bool {
+pub(in crate::bucket) open spec fn fenced(fences: Seq<u32>, leaves: Seq<Seq<u32>>) -> bool {
     &&& fences.len() == leaves.len()
     &&& fences.len() > 0
     &&& forall|a: int, b: int| 0 <= a <= b < fences.len() ==> #[trigger] fences[a] <= #[trigger] fences[b]
@@ -63,7 +60,7 @@ pub(super) open spec fn fenced(fences: Seq<u32>, leaves: Seq<Seq<u32>>) -> bool 
 }
 
 /// The leaf a target goes to: the last whose fence is not above it, or the first.
-pub(super) open spec fn leaf_for(fences: Seq<u32>, t: u32, k: int) -> bool {
+pub(in crate::bucket) open spec fn leaf_for(fences: Seq<u32>, t: u32, k: int) -> bool {
     &&& 0 <= k < fences.len()
     &&& (k == 0 || fences[k] <= t)
     &&& forall|j: int| k < j < fences.len() ==> #[trigger] fences[j] > t
@@ -71,7 +68,7 @@ pub(super) open spec fn leaf_for(fences: Seq<u32>, t: u32, k: int) -> bool {
 
 /// An edge to `t` lies in the leaf `t` goes to, or in an earlier one with every fence after it,
 /// up to that leaf, equal to `t`: walking back while the fence equals `t` reaches it.
-pub(super) proof fn lemma_walk_finds(fences: Seq<u32>, leaves: Seq<Seq<u32>>, t: u32, k: int, m: int)
+pub(in crate::bucket) proof fn lemma_walk_finds(fences: Seq<u32>, leaves: Seq<Seq<u32>>, t: u32, k: int, m: int)
     requires
         fenced(fences, leaves),
         leaf_for(fences, t, k),
@@ -95,7 +92,7 @@ pub(super) proof fn lemma_walk_finds(fences: Seq<u32>, leaves: Seq<Seq<u32>>, t:
 }
 
 /// The fences stay right when a leaf keeps only some of its targets.
-pub(super) proof fn lemma_fewer_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, x: Seq<u32>)
+pub(in crate::bucket) proof fn lemma_fewer_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, x: Seq<u32>)
     requires
         fenced(fences, leaves),
         0 <= k < leaves.len(),
@@ -118,7 +115,7 @@ pub(super) proof fn lemma_fewer_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k
 
 /// Inserting `t` into the leaf it goes to, lowering the first fence to `t` if `t` is below it,
 /// keeps the fences right.
-pub(super) proof fn lemma_insert_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, t: u32, k: int)
+pub(in crate::bucket) proof fn lemma_insert_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, t: u32, k: int)
     requires
         fenced(fences, leaves),
         leaf_for(fences, t, k),
@@ -158,7 +155,7 @@ pub(super) proof fn lemma_insert_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, 
 }
 
 /// Removing a target from a leaf keeps the fences right.
-pub(super) proof fn lemma_remove_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, i: int)
+pub(in crate::bucket) proof fn lemma_remove_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, i: int)
     requires
         fenced(fences, leaves),
         0 <= k < leaves.len(),
@@ -184,7 +181,7 @@ pub(super) proof fn lemma_remove_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, 
 
 /// Splitting the sorted leaf `k` at `h` (neither half empty), the upper half becoming a leaf of
 /// its own after it with its least target as fence, keeps the fences right.
-pub(super) proof fn lemma_split_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, h: int)
+pub(in crate::bucket) proof fn lemma_split_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, h: int)
     requires
         fenced(fences, leaves),
         0 <= k < leaves.len(),
@@ -225,7 +222,7 @@ pub(super) proof fn lemma_split_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k
 
 /// A leaf of targets `ts`, none below `t` nor above the fence after leaf `k`, listed after leaf
 /// `k` with `t` as its fence keeps the fences right when no target of leaf `k` is above `t`.
-pub(super) proof fn lemma_append_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, t: u32, ts: Seq<u32>)
+pub(in crate::bucket) proof fn lemma_append_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, t: u32, ts: Seq<u32>)
     requires
         fenced(fences, leaves),
         0 <= k < leaves.len(),
@@ -276,54 +273,3 @@ proof fn lemma_fence_inserted(fences: Seq<u32>, k: int, t: u32)
 }
 
 } // verus!
-
-/// The entry of the `count` (at least one) of the directory at `directory` whose leaf `target`
-/// goes to: the last whose fence is not above it, or the first.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        store.wf(),
-        store.owns(directory as int, DIRECTORY_HEADER + ENTRY * count),
-        count >= 1,
-        directory + DIRECTORY_HEADER + ENTRY * count <= u64::MAX,
-        fences_ascend(store, directory as int, count as int),
-    ensures
-        r < count,
-        r == 0 || fence_of(store, directory as int, r as int) <= target,
-        forall|j: int| r < j < count ==> #[trigger] fence_of(store, directory as int, j) > target,
-))]
-pub(super) fn entry_for<M: Memory>(
-    store: &Store<M>,
-    directory: u64,
-    count: u32,
-    target: u32,
-) -> u32 {
-    let (mut low, mut high) = (0, count);
-    // Bound: halves: a binary search.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            store.wf(),
-            store.owns(directory as int, DIRECTORY_HEADER + ENTRY * count),
-            low < high <= count,
-            directory + DIRECTORY_HEADER + ENTRY * count <= u64::MAX,
-            fences_ascend(store, directory as int, count as int),
-            low == 0 || fence_of(store, directory as int, low as int) <= target,
-            high == count || fence_of(store, directory as int, high as int) > target,
-        decreases high - low,
-    ))]
-    while high - low > 1 {
-        let mid = low + (high - low) / 2;
-        if word(store, directory + DIRECTORY_HEADER + u64::from(mid) * ENTRY) <= target {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|j: int| low < j < count implies #[trigger] fence_of(store, directory as int, j) > target by {
-            assert(fence_of(store, directory as int, high as int) <= fence_of(store, directory as int, j));
-        }
-    }
-    low
-}

@@ -1846,6 +1846,8 @@ pub use adjacency::ascending;
 #[cfg(verus_keep_ghost)]
 pub use count::{looped, loops, pairs};
 #[cfg(verus_keep_ghost)]
+pub use remove::{all_wide, left_of, unjoined_carrying, values_in, without_carrying};
+#[cfg(verus_keep_ghost)]
 pub use remove::{between, none_at, shrunk_at, unjoined, without};
 mod adjacency;
 pub use adjacency::LabelEdges;

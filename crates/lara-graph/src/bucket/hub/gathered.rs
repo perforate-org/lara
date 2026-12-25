@@ -7,7 +7,7 @@ use super::joined::{lemma_flat_join, lemma_remove_distinct};
 use super::model::*;
 use super::regroup::lemma_pages_apart;
 use super::shape::*;
-use crate::bucket::fence::{fence_of, fences_ascend};
+use crate::bucket::hub::fence::{fence_of, fences_ascend};
 use crate::bucket::search::word_of;
 use crate::bucket::{DIRECTORY_MAX, ENTRY};
 use crate::store::le::{lemma_u32, u32_bytes};

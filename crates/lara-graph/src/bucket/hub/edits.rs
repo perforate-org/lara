@@ -3,7 +3,7 @@
 
 use super::model::*;
 use super::{Entry, Path};
-use crate::bucket::fence::{
+use crate::bucket::hub::fence::{
     fence_of, fenced, fences_ascend, leaf_for, lemma_fewer_keeps, lemma_insert_keeps,
     lemma_walk_finds,
 };

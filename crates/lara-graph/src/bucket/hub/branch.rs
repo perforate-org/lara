@@ -14,7 +14,7 @@ use super::regroup::{
 };
 use super::shape::*;
 use crate::bucket::DIRECTORY_MAX;
-use crate::bucket::fence::fenced;
+use crate::bucket::hub::fence::fenced;
 use crate::bucket::search::word_of;
 #[cfg(verus_keep_ghost)]
 use crate::store::memory::Memory;
