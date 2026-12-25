@@ -283,10 +283,12 @@ unseen):
   `Graph::open_checked`, which checks them through; `Graph::load`, `Graph::read_from` and
   `Graph::open_file` do so, since a file may have been damaged.
 - The methods that call a closure: the `visit_*` methods of `LowLevel`, which hand each edge,
-  value or node to the caller's closure. Verus does not take closures that change what they
+  value or node to the caller's closure, and `LowLevel::edges_each`, which hands each node's
+  edges. Verus does not take closures that change what they
   capture, so each is a thin wrapper that wraps the closure in a sink and calls a proved read
   that takes sinks (`visit_values` and `visit_valued` instead walk the proved read of
-  `iter_edges` below, as its `fold` does); the reads, and every method that collects what they find (`edges_directed`,
+  `iter_edges` below, as its `fold` does, and `edges_each` hands out that read of each node, whose
+  looks at many nodes at once are proved); the reads, and every method that collects what they find (`edges_directed`,
   `neighbors_in_range`, `nodes_in_range`, `nodes_with_label`, `edge_labels`,
   `LowLevel::edge_degrees`, the `*_in_range_into` methods), are proved. Also outside: the lazy
   iterators of `node_indices` and of `edges_in_range` (which reads a batch at a time from either
