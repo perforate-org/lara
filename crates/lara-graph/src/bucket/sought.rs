@@ -1,14 +1,16 @@
-//! The values that edges to remove carry, each as often as an edge carrying it is to go.
+//! What a search in a bucket asks for, and where in the bucket an edge is.
 //!
 //! Many of the parallel edges between two nodes go in one walk over them: each edge met is looked
-//! up here, rather than each value sought among the edges. The values are chained by a hash of
-//! theirs, so that a look-up reads the few of one chain, unless values were chosen to share it.
+//! up in a [`Bag`] of the values to remove, rather than each value sought among the edges. The
+//! values are chained by a hash of theirs, so that a look-up reads the few of one chain, unless
+//! values were chosen to share it.
 //!
 //! # Proof
 //!
 //! Checked by Verus (`just verus`): [`Bag::holds`] and [`Bag::take`] say and change what
 //! [`Bag::rest`] is, the multiset of the values yet to be taken.
 
+use crate::store::ids::Ids;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{u64_of, window};
@@ -18,6 +20,207 @@ use alloc::vec::Vec;
 use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+
+/// Which edges a search finds: any to the target, or only one carrying a value too.
+///
+/// An edge's two halves are found apart, at each end; with parallel edges of differing values,
+/// the second half is looked up by the value the first carries, so that both are of one edge.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+pub(crate) enum Want<'a> {
+    /// Any edge to the target.
+    Target,
+    /// An edge to the target carrying this value.
+    Edge(&'a [u8]),
+    /// An edge to the target carrying a value of these.
+    Among(&'a Bag<'a>),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Want<'_> {
+    /// Edge `e` is one the search for `target` finds.
+    pub(crate) open spec fn admits(self, e: (u32, Seq<u8>), target: u32) -> bool {
+        &&& e.0 == target
+        &&& self.accepts(e.1)
+    }
+
+    /// An edge to the target carrying `value` is one the search finds.
+    pub(crate) open spec fn accepts(self, value: Seq<u8>) -> bool {
+        match self {
+            Want::Target => true,
+            Want::Edge(v) => value == v@,
+            Want::Among(bag) => bag.rest().count(value) > 0,
+        }
+    }
+
+    /// How many bytes a value sought has.
+    pub(crate) open spec fn width_of(self) -> int {
+        match self {
+            Want::Target => 0,
+            Want::Edge(v) => v@.len() as int,
+            Want::Among(bag) => bag.width_of(),
+        }
+    }
+
+    /// The values sought, if any, are `width` bytes.
+    pub(crate) open spec fn wide(self, width: int) -> bool {
+        &&& !(self is Target) ==> self.width_of() == width
+        &&& self matches Want::Among(bag) ==> bag.wf()
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<'a> Want<'a> {
+    /// How many bytes a value it admits has; 0 when it asks for none.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.width_of(),
+    ))]
+    #[inline]
+    pub(crate) const fn width(self) -> usize {
+        match self {
+            Want::Target => 0,
+            Want::Edge(v) => v.len(),
+            Want::Among(bag) => bag.width(),
+        }
+    }
+
+    /// Whether an edge to the target carrying `value` is one it admits.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self matches Want::Among(bag) ==> bag.wf(),
+        ensures
+            r == self.accepts(value@),
+    ))]
+    #[inline]
+    pub(super) fn takes(self, value: &[u8]) -> bool {
+        match self {
+            Want::Target => true,
+            Want::Edge(v) => le::same(value, v),
+            Want::Among(bag) => bag.holds(value),
+        }
+    }
+
+    /// The search for an edge carrying `value`. Without a value any edge to the target is the
+    /// one, and a search for the target alone finds the last, which moves the fewest when removed.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (if value@.len() == 0 { Want::Target } else { Want::Edge(value) }),
+    ))]
+    pub(crate) fn carrying(value: &'a [u8]) -> Self {
+        if value.is_empty() {
+            Want::Target
+        } else {
+            Want::Edge(value)
+        }
+    }
+}
+
+/// Where an edge was removed from a bucket, for the bucket to check whether it shrinks there.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Removed {
+    /// At this spot, whose leaf a hub still lists.
+    At(Spot),
+    /// An edge to this target.
+    To(u32),
+}
+
+/// Where one edge of a bucket is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Spot {
+    /// At this index of an inline or array bucket.
+    Index(u32),
+    /// In a hub's leaf.
+    Leaf {
+        /// The directory listing the leaf.
+        directory: u64,
+        /// The leaf's entry in it.
+        entry: u32,
+        /// The leaf page's offset.
+        leaf: u64,
+        /// How wide the leaf's targets are.
+        ids: Ids,
+        /// The edge's index in the leaf.
+        index: u32,
+    },
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Spot {
+    /// The spot one edge earlier in the same run, if there is one.
+    pub(crate) open spec fn earlier_of(self) -> Option<Spot> {
+        match self {
+            Spot::Index(i) => if i > 0 { Some(Spot::Index((i - 1) as u32)) } else { None },
+            Spot::Leaf { directory, entry, leaf, ids, index } => if index > 0 {
+                Some(Spot::Leaf { directory, entry, leaf, ids, index: (index - 1) as u32 })
+            } else {
+                None
+            },
+        }
+    }
+
+    /// The edge's index in its run.
+    pub(crate) open spec fn at(self) -> int {
+        match self {
+            Spot::Index(i) => i as int,
+            Spot::Leaf { index, .. } => index as int,
+        }
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Spot {
+    /// The index in an inline or array bucket, if the spot is in one.
+    #[inline]
+    pub(crate) const fn index(self) -> Option<u32> {
+        match self {
+            Self::Index(i) => Some(i),
+            Self::Leaf { .. } => None,
+        }
+    }
+
+    /// The spot one edge earlier in the same run, if there is one: after the edge at a spot is
+    /// removed, the one before it is still where it was.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.earlier_of(),
+    ))]
+    #[inline]
+    pub(crate) const fn earlier(self) -> Option<Self> {
+        match self {
+            Self::Index(i) => match i.checked_sub(1) {
+                Some(i) => Some(Self::Index(i)),
+                None => None,
+            },
+            Self::Leaf {
+                directory,
+                entry,
+                leaf,
+                ids,
+                index,
+            } => match index.checked_sub(1) {
+                Some(index) => Some(Self::Leaf {
+                    directory,
+                    entry,
+                    leaf,
+                    ids,
+                    index,
+                }),
+                None => None,
+            },
+        }
+    }
+}
 
 /// No value: the end of a chain.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -444,7 +647,7 @@ impl<'a> Bag<'a> {
         }
         #[cfg(verus_keep_ghost_body)]
         proof_with! {chains: Ghost(lists), rest: Ghost(rest)}
-        let bag = Self {
+        Self {
             values,
             firsts,
             nexts,
@@ -454,8 +657,7 @@ impl<'a> Bag<'a> {
             chains: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             rest: erased!(Ghost),
-        };
-        bag
+        }
     }
 
     /// Whether every value was taken.
@@ -673,7 +875,7 @@ fn chain(value: &[u8], chains: usize) -> usize {
             h = step(h, le::u64_at(value, at));
             at += 8;
         } else {
-            h = step(h, value[at] as u64);
+            h = step(h, u64::from(value[at]));
             at += 1;
         }
     }

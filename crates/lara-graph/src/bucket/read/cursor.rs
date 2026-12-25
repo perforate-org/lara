@@ -5,7 +5,7 @@
 use super::*;
 use super::{BUFFER, Chunk, Cursor, Spot, Values, chunk_areas, read_run};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::fence::leaf_for;
+use crate::bucket::hub::fence::leaf_for;
 use crate::bucket::hub::{self, Entry};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::hub::{hub_fences, hub_held, hub_targets, lemma_flat_push};
@@ -371,7 +371,16 @@ impl Cursor {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let edges = bucket_edges(store, self.bucket, width);
-                    lemma_run_read(store, buffer@, arrays_of(self.bucket.head_of(), w), values_at, n as int, w, values, ids);
+                    let arrays = arrays_of(self.bucket.head_of(), w);
+                    assert(arrays.0 == at);
+                    assert forall|k: int| 0 <= k < n implies {
+                        &&& #[trigger] target_at(buffer@, k, ids) == nth_of(store, arrays.0 as int, k, ids)
+                        &&& value_read(buffer@, k, values,
+                            bytes_of(store.owned(), (values_at + values.size() * k) as nat, values.size() as nat))
+                    } by {
+                        assert(target_at(buffer@, k, ids) == nth_of(store, run.0.0 as int, k, ids));
+                    }
+                    lemma_run_read(store, buffer@, arrays, values_at, n as int, w, values, ids);
                     assert(values matches Values::Read(v) ==> VALUES + v * n <= BUFFER);
                     assert(self.done(store, width) == edges);
                     lemma_whole_chunk(buffer@, edges, values, ids);

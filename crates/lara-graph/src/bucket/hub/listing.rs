@@ -1,9 +1,11 @@
-//! Listing entries in a directory: one more at a place, or a fresh page listing one.
+//! Listing entries in a directory: one more at a place, or a fresh page listing one; and finding
+//! the one whose leaf a target goes to, by the fences.
 
 #[cfg(verus_keep_ghost)]
 use super::*;
-use super::{ENTRY, Entry, entry_at, index, set_header, shift};
+use super::{DIRECTORY_HEADER, ENTRY, Entry, entry_at, index, set_header, shift};
 use crate::bucket::Scratch;
+use crate::bucket::search::word;
 use crate::store::memory::Memory;
 use crate::store::{Class, Store};
 
@@ -122,4 +124,55 @@ pub(super) fn start_page<M: Memory>(
         assert(table(store, page as int) =~= seq![*first]);
     }
     page
+}
+
+/// The entry of the `count` (at least one) of the directory at `directory` whose leaf `target`
+/// goes to: the last whose fence is not above it, or the first.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(directory as int, DIRECTORY_HEADER + ENTRY * count),
+        count >= 1,
+        directory + DIRECTORY_HEADER + ENTRY * count <= u64::MAX,
+        fences_ascend(store, directory as int, count as int),
+    ensures
+        r < count,
+        r == 0 || fence_of(store, directory as int, r as int) <= target,
+        forall|j: int| r < j < count ==> #[trigger] fence_of(store, directory as int, j) > target,
+))]
+pub(super) fn entry_for<M: Memory>(
+    store: &Store<M>,
+    directory: u64,
+    count: u32,
+    target: u32,
+) -> u32 {
+    let (mut low, mut high) = (0, count);
+    // Bound: halves: a binary search.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            store.wf(),
+            store.owns(directory as int, DIRECTORY_HEADER + ENTRY * count),
+            low < high <= count,
+            directory + DIRECTORY_HEADER + ENTRY * count <= u64::MAX,
+            fences_ascend(store, directory as int, count as int),
+            low == 0 || fence_of(store, directory as int, low as int) <= target,
+            high == count || fence_of(store, directory as int, high as int) > target,
+        decreases high - low,
+    ))]
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if word(store, directory + DIRECTORY_HEADER + u64::from(mid) * ENTRY) <= target {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j: int| low < j < count implies #[trigger] fence_of(store, directory as int, j) > target by {
+            assert(fence_of(store, directory as int, high as int) <= fence_of(store, directory as int, j));
+        }
+    }
+    low
 }

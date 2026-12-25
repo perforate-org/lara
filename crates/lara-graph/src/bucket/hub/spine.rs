@@ -5,7 +5,7 @@
 use super::model::*;
 use super::shape::lemma_directory_kept;
 use super::{Entry, Path};
-use crate::bucket::fence::{fence_of, fences_ascend};
+use crate::bucket::hub::fence::{fence_of, fences_ascend};
 use crate::bucket::search::word_of;
 use crate::store::Store;
 #[cfg(verus_keep_ghost)]

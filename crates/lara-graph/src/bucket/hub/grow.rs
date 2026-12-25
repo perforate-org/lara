@@ -1580,6 +1580,8 @@ pub(super) fn new_hub<M: Memory>(
         let nw = (n as int, width as int);
         let arrays = leaf_arrays(leaf, width as int, ids);
         assert(run_of(&before, from.0 as int, n as int, ids).skip(0) =~= run_of(&before, from.0 as int, n as int, ids));
+        assert(width as int * 0 == 0);
+        assert((from.1 + width as int * 0) as nat == from.1 as nat);
         lemma_moved_run(&copied, &before, (from, arrays), (0, n as int), width as int, (ids, ids));
         assert(run_edges(&before, from, n as int, width as int, ids).skip(0) =~= run_edges(&before, from, n as int, width as int, ids));
         lemma_hub_made(store, &copied, &before, run_edges(&before, from, n as int, width as int, ids), nw, (leaf, ids));

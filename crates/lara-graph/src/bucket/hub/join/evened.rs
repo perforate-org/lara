@@ -2,7 +2,7 @@
 //! them, which moves to the first edge of the right one. The hub keeps its edges and every fence
 //! but that one.
 
-use crate::bucket::fence::{fenced, leaf_for, lemma_fewer_keeps};
+use crate::bucket::hub::fence::{fenced, leaf_for, lemma_fewer_keeps};
 use crate::bucket::hub::joined::lemma_run_split;
 use crate::bucket::hub::model::*;
 use crate::bucket::hub::shape::lemma_moved_bytes;

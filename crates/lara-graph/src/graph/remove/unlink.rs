@@ -262,6 +262,7 @@ impl<M: Memory> Graph<M> {
             e.1.len() == self.labels.width_of(key.label_of()).size(),
             want.admits(e, e.0),
             want is Target ==> e.1.len() == 0,
+            !(want is Among),
         ensures
             edge_of(t, key, b.edge_in(&self.store, s, self.labels.width_of(key.label_of()))) == edge_of(t, key, e),
     {

@@ -38,6 +38,8 @@ mod branch;
 mod check;
 #[cfg(verus_keep_ghost)]
 mod edits;
+#[cfg(verus_keep_ghost)]
+pub(super) mod fence;
 mod fill;
 mod find;
 mod gather;
@@ -69,12 +71,6 @@ mod swell;
 
 #[cfg(verus_keep_ghost)]
 use super::array::{array_edges, array_ok, arrays_of, cap_of, extent_set, lemma_arrays, room_of};
-use super::fence::entry_for;
-#[cfg(verus_keep_ghost)]
-use super::fence::{
-    fence_of, fenced, fences_ascend, leaf_for, lemma_fewer_keeps, lemma_insert_keeps,
-    lemma_walk_finds,
-};
 #[cfg(verus_keep_ghost)]
 use super::head::FULL;
 #[cfg(verus_keep_ghost)]
@@ -119,6 +115,11 @@ use edits::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use edits::{lemma_order_below, lemma_tail_named};
 #[cfg(verus_keep_ghost)]
+use fence::{
+    fence_of, fenced, fences_ascend, leaf_for, lemma_fewer_keeps, lemma_insert_keeps,
+    lemma_walk_finds,
+};
+#[cfg(verus_keep_ghost)]
 pub(super) use fill::{hub_fits, leaves_for};
 pub(super) use find::find;
 use find::find_past;
@@ -138,6 +139,7 @@ pub(super) use held::{
 pub(super) use join::Joined;
 #[cfg(verus_keep_ghost)]
 use lift::*;
+use listing::entry_for;
 #[cfg(verus_keep_ghost)]
 pub(super) use lone::{lone_hub, lone_merged};
 #[cfg(verus_keep_ghost)]
