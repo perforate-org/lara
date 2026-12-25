@@ -8,6 +8,7 @@ use crate::edge::{Direction, Edge, Key, Label, MAX_LEN, NodeId};
 use crate::error::{BatchError, Error};
 #[cfg(verus_keep_ghost)]
 use crate::graph::bulk::plain::{Plain, whole_of};
+use crate::graph::bulk::{Rows, Way};
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::lemma_states_kept;
 use crate::graph::count::{Counts, link_counts};
@@ -27,7 +28,7 @@ use crate::record::{places, relisted, room_of, same_front};
 use crate::store::Store;
 #[cfg(verus_keep_ghost)]
 use crate::store::ids::Ids;
-use crate::store::memory::{Memory, Prefetch};
+use crate::store::memory::Memory;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
@@ -42,12 +43,7 @@ const TARGETS: u32 = 16;
 /// Edges a batch looks ahead at a time: enough for their memory waits to overlap, few enough for
 /// what they hint to stay in the cache until they are added.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const AHEAD: usize = 16;
-
-/// The bytes of memory from which a batch looks ahead. A smaller graph is in the cache, where
-/// looking ahead only costs its instructions.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-const FAR: u64 = 8 << 20;
+pub(super) const AHEAD: usize = 16;
 
 /// A bucket into a target at hand, put there while the edges at index `round` on left by one
 /// node: it counts only while they still do.
@@ -495,6 +491,10 @@ impl<M: Memory> Graph<M> {
     /// as [`Self::add_edge`] does when it has none. An edge that fails leaves the edges before it
     /// added and none after it.
     ///
+    /// Edges worth sorting ([`Self::sorts`]) are merged into the buckets they go to, a bucket at
+    /// a time; when that fails nothing changed, and they are added one at a time, up to the one
+    /// that fails.
+    ///
     /// # Errors
     ///
     /// As [`Self::add_edge_with`], for the edge at the error's index.
@@ -516,6 +516,9 @@ impl<M: Memory> Graph<M> {
             },
     ))]
     pub(crate) fn add_edges(&mut self, edges: &[Edge<'_>]) -> Result<(), BatchError> {
+        if self.sorts(edges) && self.load_rows(Rows::Whole(edges), Way::Join).is_ok() {
+            return Ok(());
+        }
         self.stain();
         let mut held: Option<Held> = None;
         let mut targets: Targets = [None; 16];
@@ -582,11 +585,7 @@ impl<M: Memory> Graph<M> {
     )]
     #[inline]
     fn hint_ahead(&self, edges: &[Edge<'_>], from: usize) {
-        // Asked first, a memory that takes no hints has all of this compiled away.
-        if !matches!(self.store.prefetch(0), Prefetch::Hinted)
-            || from % AHEAD != 0
-            || self.store.backed_len() < FAR
-        {
+        if from % AHEAD != 0 || !self.far() {
             return;
         }
         let end = if edges.len() - from < AHEAD {
@@ -1006,7 +1005,12 @@ impl<M: Memory> Graph<M> {
         reason = "most of the lines are the proof that the edge goes in and the bucket stays right"
     )]
     #[inline(never)]
-    fn put_into(&mut self, bucket: Bucket, ends: (NodeId, NodeId), value: &[u8]) -> Bucket {
+    pub(super) fn put_into(
+        &mut self,
+        bucket: Bucket,
+        ends: (NodeId, NodeId),
+        value: &[u8],
+    ) -> Bucket {
         let (owner, other) = ends;
         let width = self.labels.width(bucket.key().label());
         #[cfg(verus_keep_ghost)]

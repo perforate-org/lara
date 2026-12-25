@@ -867,6 +867,11 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
     /// Adds `edges` in order, each as [`Self::add_edge_with`] adds one, or with a value of zeros
     /// when it has none. An edge that fails leaves the edges before it added and none after it.
     ///
+    /// A large batch, about two edges for each node or a quarter of that in a graph larger than
+    /// the cache, or one of edges that share an end, is sorted first and merged into each node's
+    /// edges at once: up to three times as fast as adding them one at a time. Sorting takes up to
+    /// 64 bytes of heap for each edge while it lasts.
+    ///
     /// # Errors
     ///
     /// As [`Self::add_edge_with`], for the edge at the error's index.

@@ -13,6 +13,7 @@ use lara_graph::memory::Memory;
 use lara_graph::{EdgeLabel, Graph, NodeId};
 
 mod all_labels;
+mod batch;
 mod between;
 mod btree;
 mod churn;

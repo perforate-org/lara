@@ -42,7 +42,9 @@ mod order;
 mod plain;
 mod run;
 mod sort;
+mod swell;
 mod undo;
+mod worth;
 pub(crate) use plain::Plain;
 #[cfg(verus_keep_ghost)]
 use plain::whole_of;
@@ -135,6 +137,16 @@ enum Rows<'a> {
     Whole(&'a [Edge<'a>]),
     /// Edges that carry no value of their own.
     Plain(&'a [Plain]),
+}
+
+/// What a load does with the buckets its edges go to.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+enum Way {
+    /// Makes them all: a node that has one already is an error.
+    Fresh,
+    /// Joins the edges to those there are, and makes the others.
+    Join,
 }
 
 /// Where the values of the halves are: the edges loaded, and zeros for an edge that carries
@@ -663,7 +675,7 @@ impl<M: Memory> Graph<M> {
             },
     ))]
     pub(crate) fn bulk_load(&mut self, edges: &[Edge<'_>]) -> Result<(), BatchError> {
-        self.load_rows(Rows::Whole(edges))
+        self.load_rows(Rows::Whole(edges), Way::Fresh)
     }
 
     /// [`Self::bulk_load`] of the plain edges `edges`, which take less room than whole ones while
@@ -687,10 +699,12 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.lemma_plain_added(edges@);
         }
-        self.load_rows(Rows::Plain(edges))
+        self.load_rows(Rows::Plain(edges), Way::Fresh)
     }
 
-    /// [`Self::bulk_load`] of `edges`, whole or plain.
+    /// [`Self::bulk_load`] of `edges`, whole or plain, in the way `way`: [`Way::Join`] adds edges
+    /// to the buckets there are too, and an error of it may name another edge than the first that
+    /// fails.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -711,7 +725,11 @@ impl<M: Memory> Graph<M> {
         clippy::let_and_return,
         reason = "`proof_with!` gives the counts only to a `let`"
     )]
-    fn load_rows(&mut self, edges: Rows<'_>) -> Result<(), BatchError> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the halves loaded are the edges"
+    )]
+    fn load_rows(&mut self, edges: Rows<'_>, way: Way) -> Result<(), BatchError> {
         self.stain();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -757,19 +775,27 @@ impl<M: Memory> Graph<M> {
                 assert(origin.carries(hs[j]));
             }
         }
-        self.plan(&sorted)?;
+        if matches!(way, Way::Fresh) {
+            self.plan(&sorted)?;
+        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost grown = *self;
             assert forall|l: Label| #[trigger] self.width_of(l) == g0.width_of(l) by {
                 assert(g1.width_of(l) == g0.width_of(l));
             }
-            self.lemma_planned_kept(&grown, s);
+            if way is Fresh {
+                self.lemma_planned_kept(&grown, s);
+            }
+            assert(self.kept_from(&grown));
             assert forall|k: int| 0 <= k < sorted@.len() implies #[trigger] self.half_ok(sorted@[k].seen()) by {
                 assert(s[k] == sorted@[k].seen());
             }
         }
-        let loaded = self.load_runs(&sorted, origin);
+        let loaded = match way {
+            Way::Fresh => self.load_runs(&sorted, origin),
+            Way::Join => self.join_runs(&sorted, origin),
+        };
         if let Err(error) = loaded {
             #[cfg(verus_keep_ghost)]
             proof! {

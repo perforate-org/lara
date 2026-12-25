@@ -65,6 +65,7 @@ mod seek;
 mod shape;
 #[cfg(verus_keep_ghost)]
 mod spine;
+mod swell;
 
 #[cfg(verus_keep_ghost)]
 use super::array::{array_edges, array_ok, arrays_of, cap_of, extent_set, lemma_arrays, room_of};
