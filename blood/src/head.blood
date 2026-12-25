@@ -136,7 +136,8 @@ priv fn read_head(s: Store, at: u64, len: u64, width: u64) -> Head {
 
 /// Writes the head over the whole of a slot that has room for it.
 priv fn write_head(mut s: Store, at: u64, len: u64, width: u64, h: Head) {
-    zero(mut s, at, len)
+    // The other tiers fill a compact slot whole.
+    if h.tier == .Inline || len != HEAD_COMPACT { zero(mut s, at, len) }
     w16(mut s, at, h.rank / 4)
     let name = h.rank % 4
     match h.tier {

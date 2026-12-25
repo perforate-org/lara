@@ -143,6 +143,7 @@ priv fn ensure(mut s: Store, count: u64) fails { Error } {
         s.mem.reserve_u8(spare_bytes)
     }
     s.mem.resize_u8(len, 0)
+    s.freed.reserve(more)
     while s.freed.len() < backed + more { s.freed.push(0u16) }
 }
 

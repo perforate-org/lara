@@ -151,7 +151,6 @@ test "a hub of many leaves has directories above directories" {
     assert dir_level(g.store, h.at) == 1
     made.sort()
     assert ids(g.neighbors(node(0), any, .Outgoing)) == made
-    let first = made.view_of()[20_000..20_500].to_vec()
     check_sound(g)?
     let from = made[20_000]
     let to = made[30_000]

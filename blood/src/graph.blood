@@ -534,14 +534,17 @@ priv fn ensure_or_trap(mut s: Store) {
 }
 
 priv fn unlink(mut s: Store, a: u32, label: u16, b: u32, d: Direction) -> bool {
-    let out = rank_of(label, d)
+    if a >= node_count(s) { return false }
     let width = label_width(s, label.to_u64())
-    let .Some(h) = bucket_of(s, a, out) else { return false }
+    let rec = record_at(s, a)
+    let p = find_place(s, rec, rank_of(label, d))
+    if !p.found { return false }
+    let h = head_at(s, p)
     let .Some(at) = bucket_find(s, h, b.to_u64(), .None, width) else { return false }
     // Of parallel edges, the one that goes is the same at both ends.
     let value = spot_value(s, h, at, width)
     ensure_or_trap(mut s)
-    delete_half(mut s, a, out, b, value)
+    delete_at(mut s, rec, p, h, at, width)
     if d != .Undirected || a != b { delete_half(mut s, b, rank_of(label, opposite(d)), a, value) }
     count_unlink(mut s, d, a == b)
     true
@@ -551,8 +554,13 @@ priv fn delete_half(mut s: Store, v: u32, rank: u64, other: u32, value: [u8]) {
     let p = find_place(s, rec, rank)
     let h = head_at(s, p)
     let .Some(at) = bucket_find(s, h, other.to_u64(), .Some(value), value.len()) else { return }
-    bucket_delete(mut s, mut h, at, value.len())
-    if h.count == 0 { drop_head(mut s, rec, p) } else { put_head(mut s, rec, p, h) }
+    delete_at(mut s, rec, p, h, at, value.len())
+}
+/// Takes the edge at `at` out of the bucket `h`, whose head is at `p` of the record.
+priv fn delete_at(mut s: Store, rec: u64, p: Place, h: Head, at: Spot, width: u64) {
+    let left = h
+    bucket_delete(mut s, mut left, at, width)
+    if left.count == 0 { drop_head(mut s, rec, p) } else { put_head(mut s, rec, p, left) }
 }
 
 /// Deletes the node with its edges, labels and properties. Its id is not given out again.

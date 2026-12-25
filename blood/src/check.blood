@@ -231,13 +231,9 @@ priv fn arrange(mut all: Vec<Half>, nodes: u64, values: Vec<u8>, widths: Vec<u64
     let from: u64 = 0
     for n in 0..nodes {
         let to = ends[n]
-        let rising = true
-        for i in from + 1..to {
-            if half_cmp(out[i - 1], out[i], values, widths) == .Greater {
-                rising = false
-                break
-            }
-        }
+        let rising = for i in from + 1..to {
+            if half_cmp(out[i - 1], out[i], values, widths) == .Greater { break false }
+        } else { true }
         if !rising { std.slice.sort_unstable_by(mut out.slice_mut(from, to)) { x, y => half_cmp(x, y, values, widths) } }
         from = to
     }
