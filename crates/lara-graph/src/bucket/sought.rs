@@ -8,7 +8,7 @@
 //! # Proof
 //!
 //! Checked by Verus (`just verus`): [`Bag::holds`] and [`Bag::take`] say and change what
-//! [`Bag::rest`] is, the multiset of the values yet to be taken.
+//! `Bag::rest` is, the multiset of the values yet to be taken.
 
 use crate::store::ids::Ids;
 use crate::store::le;
