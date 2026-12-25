@@ -1,0 +1,286 @@
+// Labels of nodes. A node's own are in the last 7 bytes of its record: up to seven small ones packed
+// in the word itself, or a rising list in an extent the word points at. For the other way, from a
+// label to its nodes, there are postings:
+//
+//   root   1024 directories of 64 labels each
+//   cell   16 numbers: a count of nodes, 14 tables, and a page that lists the tables past those
+//   table  512 entries, one for each 32768 nodes: a count, a class and a place
+//   list   the nodes' low 15 bits, rising; past 2048 of them, a page of bits
+namespace lara
+
+const NODE_LABELS_MOST: u64 = 2047
+const CHUNK: u64 = 32768
+const CHUNKS: u64 = 512
+const BITMAP: u64 = 15
+const DIRECT: u64 = 14
+const LIST_LONGEST: u64 = 2048
+
+priv fn read_word(s: Store, v: u32) -> u64 { r64(s, record_at(s, v) + MARK) >> 8 }
+priv fn write_word(mut s: Store, v: u32, word: u64) {
+    let at = record_at(s, v) + MARK
+    let mark = r8(s, at)
+    w64(mut s, at, mark | word << 8)
+}
+
+priv fn labels_of(s: Store, v: u32) -> Vec<NodeLabel> {
+    let word = read_word(s, v)
+    let out: Vec<NodeLabel> = []
+    if word & 1 == 1 {
+        let at = (word >> 16) * 16
+        for i in 0..word >> 5 & 0x7FF { out.push(NodeLabel { id: r16(s, at + 2 * i).to_u16() }) }
+    } else if word != 0 {
+        let n = word >> 1 & 7
+        let bits = 52 / n
+        for i in 0..n { out.push(NodeLabel { id: (word >> (4 + bits * i) & ((1 << bits) - 1)).to_u16() }) }
+    }
+    out
+}
+
+/// The word that holds the labels in itself, where they are few and small enough.
+priv fn packed_labels(ls: [NodeLabel]) -> Option<u64> {
+    let n = ls.len()
+    if n == 0 { return .Some(0) }
+    if n > 7 { return .None }
+    let bits = 52 / n
+    let word = 2 * n
+    for i in 0..n {
+        if bits < 16 && ls[i].id.to_u64() >> bits != 0 { return .None }
+        word |= ls[i].id.to_u64() << (4 + bits * i)
+    }
+    .Some(word)
+}
+
+priv fn give_label_list(mut s: Store, word: u64) {
+    if word & 1 == 1 { give(mut s, word >> 1 & 15, (word >> 16) * 16) }
+}
+priv fn write_labels(mut s: Store, v: u32, ls: [NodeLabel]) {
+    let old = read_word(s, v)
+    if packed_labels(ls) is .Some(word) {
+        give_label_list(mut s, old)
+        write_word(mut s, v, word)
+        return
+    }
+    let class = class_fitting(2 * ls.len())
+    let at = (old >> 16) * 16
+    if old & 1 == 0 || old >> 1 & 15 != class {
+        give_label_list(mut s, old)
+        at = take(mut s, class)
+    }
+    for i in 0..ls.len() { w16(mut s, at + 2 * i, ls[i].id.to_u64()) }
+    write_word(mut s, v, 1 | class << 1 | ls.len() << 5 | at / 16 << 16)
+}
+
+/// The labels of the node, rising.
+pub fn Graph.node_labels(g: Graph, v: NodeId) -> Vec<NodeLabel> {
+    if v.id >= node_count(g.store) { [] } else { labels_of(g.store, v.id) }
+}
+pub fn Graph.has_node_label(g: Graph, v: NodeId, label: NodeLabel) -> bool {
+    v.id < node_count(g.store) && postings_have(g.store, label, v.id)
+}
+
+/// Gives the node a label, and says whether it was without.
+pub fn Graph.add_node_label(mut g: Graph, v: NodeId, label: NodeLabel) -> bool fails { Error } {
+    check_live(g.store, v.id)?
+    let ls = labels_of(g.store, v.id)
+    let i = std.slice.partition_point(ls, { l => l < label })
+    if i < ls.len() && ls[i] == label { return false }
+    if ls.len() == NODE_LABELS_MOST { fail Error.TooManyLabels }
+    ensure(mut g.store, 6)?
+    let more: Vec<NodeLabel> = []
+    for k in 0..i { more.push(ls[k]) }
+    more.push(label)
+    for k in i..ls.len() { more.push(ls[k]) }
+    write_labels(mut g.store, v.id, more)
+    postings_add(mut g.store, label, v.id)
+    true
+}
+/// Takes a label from the node, and says whether it had it.
+pub fn Graph.remove_node_label(mut g: Graph, v: NodeId, label: NodeLabel) -> bool fails { Error } {
+    if v.id >= node_count(g.store) { fail Error.UnknownNode }
+    let ls = labels_of(g.store, v.id)
+    let less: Vec<NodeLabel> = []
+    for l in ls { if l != label { less.push(l) } }
+    if less.len() == ls.len() { return false }
+    ensure(mut g.store, 1)?
+    write_labels(mut g.store, v.id, less)
+    postings_remove(mut g.store, label, v.id)
+    true
+}
+priv fn clear_node_labels(mut s: Store, v: u32) {
+    for l in labels_of(s, v) { postings_remove(mut s, l, v) }
+    write_labels(mut s, v, [])
+}
+
+/// How many nodes have the label.
+pub fn Graph.label_count(g: Graph, label: NodeLabel) -> u64 {
+    let cell = postings_cell(g.store, label)
+    if cell == 0 { 0 } else { r32(g.store, cell) }
+}
+/// The nodes that have the label, rising.
+pub fn Graph.nodes_with_label(g: Graph, label: NodeLabel) -> Vec<NodeId> {
+    let out: Vec<NodeId> = []
+    let cell = postings_cell(g.store, label)
+    if cell == 0 { return out }
+    for t in 0..DIRECT + 242 {
+        let table = postings_table(g.store, cell, t)
+        if table == 0 { continue }
+        for k in 0..CHUNKS {
+            let e = r64(g.store, table + 8 * k)
+            let first = (t * CHUNKS + k) * CHUNK
+            for x in chunk_members(g.store, e) { out.push(NodeId { id: (first + x).to_u32() }) }
+        }
+    }
+    out
+}
+
+priv fn entry_count(e: u64) -> u64 { e & 0xFFFF }
+priv fn entry_class(e: u64) -> u64 { e >> 16 & 15 }
+priv fn entry_place(e: u64) -> u64 { (e >> 20) * 16 }
+priv fn posting_entry(count: u64, class: u64, at: u64) -> u64 { count | class << 16 | at / 16 << 20 }
+
+priv fn chunk_members(s: Store, e: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if entry_count(e) == 0 { return out }
+    let at = entry_place(e)
+    if entry_class(e) != BITMAP {
+        for i in 0..entry_count(e) { out.push(r16(s, at + 2 * i)) }
+        return out
+    }
+    for w in 0..PAGE / 8 {
+        let word = r64(s, at + 8 * w)
+        while word != 0 {
+            out.push(64 * w + word.trailing_zeros())
+            word &= word - 1
+        }
+    }
+    out
+}
+
+/// The offset of the label's 16 numbers, or 0 where no label near it was ever given.
+priv fn postings_cell(s: Store, label: NodeLabel) -> u64 {
+    let root = r64(s, POSTINGS_AT)
+    if root == 0 { return 0 }
+    let dir = r32(s, root + 4 * (label.id.to_u64() / 64))
+    if dir == 0 { 0 } else { dir * PAGE + 64 * (label.id.to_u64() % 64) }
+}
+priv fn postings_table(s: Store, cell: u64, t: u64) -> u64 {
+    if t < DIRECT { return r32(s, cell + 4 + 4 * t) * PAGE }
+    let index = r32(s, cell + 60)
+    if index == 0 { 0 } else { r32(s, index * PAGE + 4 * (t - DIRECT)) * PAGE }
+}
+/// The page named by the number at `at`, made blank and named there if there is none.
+priv fn page_named(mut s: Store, at: u64) -> u64 {
+    let page = r32(s, at)
+    if page != 0 { return page * PAGE }
+    let made = take_blank_page(mut s)
+    w32(mut s, at, made / PAGE)
+    made
+}
+/// The same for a root, whose offset is kept whole.
+priv fn root_named(mut s: Store, at: u64) -> u64 {
+    if r64(s, at) == 0 {
+        let made = take_blank_page(mut s)
+        w64(mut s, at, made)
+    }
+    r64(s, at)
+}
+
+/// Where the entry of the node's chunk is, or 0.
+priv fn posting_at(s: Store, label: NodeLabel, v: u32) -> u64 {
+    let cell = postings_cell(s, label)
+    if cell == 0 { return 0 }
+    let chunk = v.to_u64() / CHUNK
+    let table = postings_table(s, cell, chunk / CHUNKS)
+    if table == 0 { 0 } else { table + 8 * (chunk % CHUNKS) }
+}
+priv fn postings_have(s: Store, label: NodeLabel, v: u32) -> bool {
+    let at = posting_at(s, label, v)
+    if at == 0 { return false }
+    let e = r64(s, at)
+    let x = v.to_u64() % CHUNK
+    if entry_count(e) == 0 { return false }
+    if entry_class(e) == BITMAP { return r8(s, entry_place(e) + x / 8) >> (x % 8) & 1 == 1 }
+    let i = ids_below(s, entry_place(e), false, entry_count(e), x)
+    i < entry_count(e) && r16(s, entry_place(e) + 2 * i) == x
+}
+
+/// Lists a node that is not listed. Five pages were made sure of.
+priv fn postings_add(mut s: Store, label: NodeLabel, v: u32) {
+    let root = root_named(mut s, POSTINGS_AT)
+    let dir = page_named(mut s, root + 4 * (label.id.to_u64() / 64))
+    let cell = dir + 64 * (label.id.to_u64() % 64)
+    let chunk = v.to_u64() / CHUNK
+    let t = chunk / CHUNKS
+    let table = if t < DIRECT {
+        page_named(mut s, cell + 4 + 4 * t)
+    } else {
+        let index = page_named(mut s, cell + 60)
+        page_named(mut s, index + 4 * (t - DIRECT))
+    }
+    let slot = table + 8 * (chunk % CHUNKS)
+    let e = r64(s, slot)
+    let n = entry_count(e)
+    let x = v.to_u64() % CHUNK
+    if n == 0 {
+        let at = take(mut s, 0)
+        w16(mut s, at, x)
+        w64(mut s, slot, posting_entry(1, 0, at))
+    } else if entry_class(e) == BITMAP {
+        set_bit(mut s, entry_place(e), x)
+        w64(mut s, slot, e + 1)
+    } else if n == LIST_LONGEST {
+        let members = chunk_members(s, e)
+        let bits = take_blank_page(mut s)
+        for m in members { set_bit(mut s, bits, m) }
+        set_bit(mut s, bits, x)
+        give(mut s, entry_class(e), entry_place(e))
+        w64(mut s, slot, posting_entry(n + 1, BITMAP, bits))
+    } else {
+        let class = entry_class(e)
+        let at = entry_place(e)
+        if 2 * n + 2 > CLASS_BYTES[class] {
+            let wide = take(mut s, class + 1)
+            move_bytes(mut s, wide, at, 2 * n)
+            give(mut s, class, at)
+            at = wide
+            class += 1
+        }
+        let i = ids_below(s, at, false, n, x)
+        block_insert(mut s, at, 0, false, n, i, x, [])
+        w64(mut s, slot, posting_entry(n + 1, class, at))
+    }
+    let count = r32(s, cell) + 1
+    w32(mut s, cell, count)
+}
+
+/// Takes a node that is listed off the label's list.
+priv fn postings_remove(mut s: Store, label: NodeLabel, v: u32) {
+    let slot = posting_at(s, label, v)
+    let e = r64(s, slot)
+    let x = v.to_u64() % CHUNK
+    let class = entry_class(e)
+    if entry_count(e) == 1 {
+        w64(mut s, slot, 0)
+        give(mut s, if class == BITMAP { PAGE_CLASS } else { class }, entry_place(e))
+    } else {
+        if class == BITMAP {
+            clear_bit(mut s, entry_place(e), x)
+        } else {
+            let i = ids_below(s, entry_place(e), false, entry_count(e), x)
+            block_delete(mut s, entry_place(e), 0, false, entry_count(e), i, 0)
+        }
+        w64(mut s, slot, e - 1)
+    }
+    let cell = postings_cell(s, label)
+    let count = r32(s, cell) - 1
+    w32(mut s, cell, count)
+}
+
+priv fn set_bit(mut s: Store, at: u64, x: u64) {
+    let byte = r8(s, at + x / 8) | 1 << (x % 8)
+    w8(mut s, at + x / 8, byte)
+}
+priv fn clear_bit(mut s: Store, at: u64, x: u64) {
+    let byte = r8(s, at + x / 8) & ~(1 << (x % 8))
+    w8(mut s, at + x / 8, byte)
+}

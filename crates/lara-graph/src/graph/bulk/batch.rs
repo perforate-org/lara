@@ -263,6 +263,16 @@ impl<M: Memory> Graph<M> {
         assert(self.width_of(e.label_of()) == other.width_of(e.label_of()));
     }
 
+    /// An edge given no value, of a label that carries none, has an empty one.
+    pub(super) proof fn lemma_bare_edge<'a>(&self, e: Edge<'a>)
+        requires
+            e.value_of() is None,
+            self.width_of(e.label_of()).size() == 0,
+        ensures
+            self.edge_from(e).3.len() == 0,
+    {
+    }
+
     /// `b` is node `n`'s bucket of `key`.
     spec fn holds_bucket(&self, n: NodeId, key: Key, b: Bucket) -> bool {
         &&& has_key(self.heads@, n.number() as int, key)

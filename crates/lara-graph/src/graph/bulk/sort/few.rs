@@ -4,6 +4,8 @@
 #[cfg(verus_keep_ghost)]
 use super::super::sorts_before;
 #[cfg(verus_keep_ghost)]
+use super::numbers::ascending;
+#[cfg(verus_keep_ghost)]
 use super::spread::{lemma_lex, sorted_by};
 use super::{Half, in_turn};
 #[cfg(verus_keep_ghost)]
@@ -32,8 +34,8 @@ proof fn lemma_turn(a: Half, b: Half)
     lemma_lex(rank_of(b.key) as int, b.other as int, rank_of(a.key) as int, a.other as int, two32());
 }
 
-/// Two halves changing places keeps the halves there are.
-proof fn lemma_swapped(s: Seq<Half>, j: int)
+/// Two items changing places keeps the items there are.
+pub(super) proof fn lemma_swapped<T>(s: Seq<T>, j: int)
     requires
         0 < j < s.len(),
     ensures
@@ -109,6 +111,57 @@ pub(super) fn sort_few(a: &mut [Half]) {
             if j > 0 {
                 lemma_turn(a@[j - 1], a@[j as int]);
             }
+        }
+        i += 1;
+    }
+}
+
+/// `a` in ascending order.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures
+        final(a)@.to_multiset() == old(a)@.to_multiset(),
+        ascending(final(a)@),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+pub(super) fn sort_few_numbers(a: &mut [u64]) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost was = a@;
+    }
+    let mut i: usize = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            1 <= i,
+            a@.len() == was.len(),
+            a@.to_multiset() == was.to_multiset(),
+            forall|p: int, q: int| #![trigger a@[p], a@[q]] 0 <= p <= q < i && q < a@.len() ==> a@[p] <= a@[q],
+        decreases a@.len() - i,
+    ))]
+    while i < a.len() {
+        let mut j = i;
+        // Bound: slice: `j` counts down an index into `a`.
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                j <= i < a@.len(),
+                a@.len() == was.len(),
+                a@.to_multiset() == was.to_multiset(),
+                forall|p: int, q: int| #![trigger a@[p], a@[q]] 0 <= p <= q <= i && p != j && q != j ==> a@[p] <= a@[q],
+                forall|q: int| j < q <= i ==> a@[j as int] <= #[trigger] a@[q],
+            decreases j,
+        ))]
+        while j > 0 && a[j - 1] > a[j] {
+            let (left, right) = (a[j - 1], a[j]);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_swapped(a@, j as int);
+            }
+            a[j - 1] = right;
+            a[j] = left;
+            j -= 1;
         }
         i += 1;
     }

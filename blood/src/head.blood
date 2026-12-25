@@ -1,0 +1,167 @@
+// The head of a bucket: which label and direction its edges have, and where they are.
+//
+// A bucket's edges are in one of three places. A few are inline, in the head itself. More are in an
+// array of their own, sorted by the other end. Past an array's size they are in a hub, whose leaves
+// are pages under a directory. A head is written into a slot of 3 to 23 bytes:
+//
+//   0..2   the edge label
+//   2      the direction, the tier in bits 2 and 3, and four bits that depend on the tier
+//   3..    inline: the other ends, then the values, each part with room for all that fit
+//          array:  a u16 count, a u8 class, a u40 offset in units of 16
+//          hub:    a u32 count, a u32 directory address, whose unit the four bits name
+namespace lara
+
+const HEAD_FULL: u64 = 23
+const HEAD_COMPACT: u64 = 11
+const HEAD_NAME: u64 = 3
+const MAX_INLINE: u64 = 10
+
+@derive(Copy, Eq)
+pub enum Direction {
+    Outgoing
+    Incoming
+    Undirected
+}
+
+@inline
+priv fn direction_bits(d: Direction) -> u64 {
+    match d { .Outgoing => 0, .Incoming => 1, .Undirected => 2 }
+}
+
+/// The direction in which the other end keeps the same edge.
+@inline
+priv fn opposite(d: Direction) -> Direction {
+    match d { .Outgoing => .Incoming, .Incoming => .Outgoing, .Undirected => .Undirected }
+}
+
+/// A label and a direction as one number, by which a record keeps its heads in order.
+@inline
+priv fn rank_of(label: u16, d: Direction) -> u64 { label.to_u64() * 4 + direction_bits(d) }
+
+const OUTGOING: u64 = 0
+const INCOMING: u64 = 1
+const UNDIRECTED: u64 = 2
+
+@derive(Copy, Eq)
+priv enum Tier {
+    Inline
+    Array
+    Hub
+}
+
+@derive(Copy)
+priv struct Head {
+    rank: u64
+    tier: Tier = .Inline
+    /// Whether the other ends take four bytes, and not two. A hub says so in each leaf.
+    long: bool = false
+    count: u64 = 0
+    ids: [u32; 10] = [0u32; 10]
+    vals: [u8; 20] = [0u8; 20]
+    /// The array's extent, or the hub's directory.
+    at: u64 = 0
+    class: u64 = 0
+}
+
+@inline
+priv fn id_bytes(long: bool) -> u64 { if long { 4 } else { 2 } }
+
+/// The bytes the head takes where the slots are cut to measure.
+@inline
+priv fn head_need(h: Head, width: u64) -> u64 {
+    if h.tier == .Inline { HEAD_NAME + h.count * (id_bytes(h.long) + width) } else { HEAD_COMPACT }
+}
+
+@inline
+priv fn head_rank(s: Store, at: u64) -> u64 { r16(s, at) * 4 + (r8(s, at + 2) & 3) }
+
+@inline
+priv fn r40(s: Store, at: u64) -> u64 { r32(s, at) | r8(s, at + 4) << 32 }
+
+/// The address of a hub's directory from the head's four bits and its number, and back. A directory
+/// is a page, the last 64 bytes of the first leaf's page, or an extent; an extent's address has a
+/// tag from 1 to 5 in its low bits, for the sizes from 2048 bytes down to 128.
+priv fn seat_address(code: u64, unit: u64) -> u64 {
+    match code {
+        0 => unit * PAGE,
+        1 => unit * PAGE + LEAF_BODY,
+        _ => unit * (4096 >> (code - 1)) + (code - 1),
+    }
+}
+priv fn seat_code(at: u64) -> u64 {
+    if at % PAGE == 0 { 0 } else if at % PAGE == LEAF_BODY { 1 } else { at % 16 + 1 }
+}
+priv fn seat_unit(at: u64) -> u64 {
+    let code = seat_code(at)
+    if code <= 1 { at / PAGE } else { at / (4096 >> (code - 1)) }
+}
+
+/// How many edges the head at `at` says the bucket has.
+priv fn head_count(s: Store, at: u64) -> u64 {
+    let info = r8(s, at + 2)
+    match info >> 2 & 3 { 2 => r16(s, at + 3), 3 => r32(s, at + 3), _ => info >> 4 }
+}
+
+priv fn read_head(s: Store, at: u64, len: u64, width: u64) -> Head {
+    let info = r8(s, at + 2)
+    let bits = info >> 4
+    let h = Head { rank: r16(s, at) * 4 + (info & 3) }
+    match info >> 2 & 3 {
+        2 => {
+            h.tier = .Array
+            h.long = bits == 1
+            h.count = r16(s, at + 3)
+            h.class = r8(s, at + 5)
+            h.at = r40(s, at + 6) * 16
+        }
+        3 => {
+            h.tier = .Hub
+            h.count = r32(s, at + 3)
+            h.at = seat_address(bits, r32(s, at + 7))
+        }
+        tier => {
+            h.long = tier == 0
+            h.count = bits
+            let each = id_bytes(h.long)
+            let values = at + HEAD_NAME + (len - HEAD_NAME) / (each + width) * each
+            for i in 0..bits {
+                let id_at = at + HEAD_NAME + i * each
+                h.ids[i] = (if h.long { r32(s, id_at) } else { r16(s, id_at) }).to_u32()
+            }
+            for i in 0..bits * width { h.vals[i] = s.mem[values + i] }
+        }
+    }
+    h
+}
+
+/// Writes the head over the whole of a slot that has room for it.
+priv fn write_head(mut s: Store, at: u64, len: u64, width: u64, h: Head) {
+    // The other tiers fill a compact slot whole.
+    if h.tier == .Inline || len != HEAD_COMPACT { zero(mut s, at, len) }
+    w16(mut s, at, h.rank / 4)
+    let name = h.rank % 4
+    match h.tier {
+        .Array => {
+            w8(mut s, at + 2, name | 2 << 2 | (if h.long { 1 } else { 0 }) << 4)
+            w16(mut s, at + 3, h.count)
+            w8(mut s, at + 5, h.class)
+            w32(mut s, at + 6, h.at / 16 & 0xFFFF_FFFF)
+            w8(mut s, at + 10, h.at / 16 >> 32)
+        }
+        .Hub => {
+            w8(mut s, at + 2, name | 3 << 2 | seat_code(h.at) << 4)
+            w32(mut s, at + 3, h.count)
+            w32(mut s, at + 7, seat_unit(h.at))
+        }
+        .Inline => {
+            w8(mut s, at + 2, name | (if h.long { 0 } else { 1 }) << 2 | h.count << 4)
+            let each = id_bytes(h.long)
+            let values = at + HEAD_NAME + (len - HEAD_NAME) / (each + width) * each
+            for i in 0..h.count {
+                let id_at = at + HEAD_NAME + i * each
+                if h.long { w32(mut s, id_at, h.ids[i].to_u64()) } else { w16(mut s, id_at, h.ids[i].to_u64()) }
+            }
+            for i in 0..h.count * width { s.mem[values + i] = h.vals[i] }
+        }
+    }
+}

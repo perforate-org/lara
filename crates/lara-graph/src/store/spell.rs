@@ -780,10 +780,12 @@ impl Spelled for bool {
 }
 
 pub(crate) mod ids;
+mod kept;
 pub(crate) mod le;
 mod numbers;
 mod wide;
 
+pub(crate) use kept::{Keep, Nothing, Short};
 pub(crate) use wide::Number;
 
 #[cfg(test)]

@@ -1,0 +1,81 @@
+// The file `crates/lara-graph/tests/fixtures/format_v1.lara`, which the Rust crate wrote and holds its
+// own format to. What it should hold is said by `sample` in that crate's `tests/format_v1.rs`.
+namespace lara
+
+const FIXTURE: str = "../crates/lara-graph/tests/fixtures/format_v1.lara"
+
+test "a file that the Rust crate wrote opens as the graph it was" {
+    provide { std.sys.Host } {
+        let g = Graph.load(FIXTURE)?
+        assert g.node_count() == 1400
+        assert g.live_node_count() == 1399
+        assert !g.is_live(node(8))
+        let out = g.neighbors(node(0), PLAIN, .Outgoing)
+        let want: Vec<u64> = []
+        for b in 1..1200 { if b % 7 != 1 && b != 8 { want.push(b) } }
+        assert ids(out) == want
+        let degrees: Vec<(u64, u64)> = [(1, 1), (2, 2), (3, 3), (4, 5), (5, 9), (6, 17), (7, 40), (9, 199), (10, 450)]
+        for x in degrees { assert g.degree(node(x.0), PLAIN, .Outgoing) == x.1 }
+        assert g.degree(node(17), EdgeLabel<()> { id: 2 }, .Undirected) == 13
+        assert g.neighbors(node(1300), PLAIN, .Outgoing).len() == 3
+
+        for b in 0..700 {
+            assert g.edge_value(node(11), node(b + 20), WEIGHT)? is .Some(x) && x == b.to_f32() / 8.0
+        }
+        assert g.edge_value(node(12), node(13), EdgeLabel<bool> { id: 3 })? is .Some(x) && x
+        for b in 0..30 {
+            assert g.edge_value(node(14), node(b + 40), FAR_LABEL)? is .Some(x) && x == b << 40
+            assert g.edge_bytes(node(b + 40), node(14), 65535, .Outgoing) is .Some(x)
+                && x == Vec.filled(16, b.to_u8())
+        }
+        for b in 0..150 {
+            assert g.edge_bytes(node(19), node(b + 200), 100, .Outgoing) is .Some(x) && x == Vec.filled(32, b.to_u8())
+        }
+        let named: Vec<u16> = []
+        for l in 10..24u16 { named.push(l) }
+        assert g.edge_labels(node(15), .Outgoing) == named
+
+        assert ids(g.nodes_with_label(NodeLabel { id: 4000 })) == [5, 1399]
+        assert g.label_count(NodeLabel { id: 64 }) == 466
+        let stamp: Property<i64> = Property { id: 0 }
+        let near = g.nodes_in_range(stamp, .Included(-1000), .Included(2000))?
+        assert near.map({ x => x.0.id.to_u64() }) == [500, 501, 502]
+        assert g.property(node(10), stamp)? is .None
+        assert g.property(node(601), Property<f64> { id: 1 })? is .Some(x) && x == -19.25
+        assert g.property(node(1399), Property<u8> { id: 900 })? is .Some(x) && x == 200
+        assert g.property_bytes(node(250), 4) is .Some(x) && x == Vec.filled(32, 250u8)
+
+        // A graph that is only read is written back as it was.
+        assert g.to_bytes() == std.sys.Fs.read(FIXTURE)?
+    }
+}
+
+test "a file that the Rust crate wrote takes changes" {
+    provide { std.sys.Host } {
+        let g = Graph.load(FIXTURE)?
+        let new = g.add_node()?
+        g.add_edge(node(0), new, PLAIN)?
+        g.add_edge_with_value(new, node(14), FAR_LABEL, 9)?
+        g.set_property_bytes(new, 4, told_value(1, 32))?
+        g.remove_node(node(11))?
+        check_sound(g)?
+        for v in 0..g.node_count() { if g.is_live(node(v)) { g.remove_node(node(v))? } }
+        assert g.edge_count() == 0
+        check_sound(g)?
+    }
+}
+
+test "a saved graph loads as the graph it was" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("lara")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "graph.lara")
+        let g = Graph.new()
+        g.add_nodes(3)?
+        g.add_edge(node(0), node(2), PLAIN)?
+        g.save(path)?
+        let again = Graph.load(path)?
+        assert ids(again.neighbors(node(2), PLAIN, .Incoming)) == [0]
+        assert (try Graph.load("$path.missing")) is .Err(_)
+    }
+}

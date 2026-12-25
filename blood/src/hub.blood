@@ -1,0 +1,430 @@
+// A bucket of many edges: leaves of one page each, under a directory that tells which leaf a target
+// is in.
+//
+// A leaf holds its other ends from the page's start and their values after room for as many ends as
+// fit, 4032 bytes in all. Its ends rise; after them it may have a tail in no order, which this
+// implementation reads and folds in but never writes. A directory is a u32, its length and its level,
+// and entries of 12 bytes: the leaf's fence, its page, and the lengths of its two parts. No end in a
+// leaf is below its fence or above the next one's.
+//
+// Up to 335 leaves are under one directory of level 0. Past that, directories of level 0 are under
+// one of level 1, and those under one of level 2. The topmost directory is the one the head points
+// at. While it lists four leaves or fewer it is in the last 64 bytes of the first leaf's page, and
+// then in an extent, until it takes a page.
+namespace lara
+
+const LEAF_BODY: u64 = 4032
+const DIR_MOST: u64 = 335
+const NOOK_MOST: u64 = 4
+const SHORT_IDS: u64 = 65536
+
+/// Edges out of their place: the other ends and, in the same order, the bytes of their values.
+priv struct Run {
+    ids: Vec<u32>
+    vals: Vec<u8>
+}
+
+@derive(Copy)
+priv struct Entry {
+    fence: u64
+    leaf: u64
+    sorted: u64 = 0
+    tail: u64 = 0
+    long: bool = false
+}
+
+/// The way from the topmost directory to a leaf: a directory and an index in it for each level.
+@derive(Copy)
+priv struct Path {
+    level: u64
+    dirs: [u64; 3] = [0u64; 3]
+    at: [u64; 3] = [0u64; 3]
+}
+
+@inline
+priv fn leaf_cap(long: bool, width: u64) -> u64 { LEAF_BODY / (id_bytes(long) + width) }
+
+@inline
+priv fn read_id(s: Store, at: u64, long: bool, i: u64) -> u64 {
+    if long { r32(s, at + 4 * i) } else { r16(s, at + 2 * i) }
+}
+@inline
+priv fn write_id(mut s: Store, at: u64, long: bool, i: u64, id: u64) {
+    if long { w32(mut s, at + 4 * i, id) } else { w16(mut s, at + 2 * i, id) }
+}
+
+/// The `i`-th end of a block whose bytes were borrowed, so that its place is not looked up each time.
+@inline
+priv fn block_id(ids: [u8], long: bool, i: u64) -> u32 {
+    if long { std.bytes.load_u32_le(ids, 4 * i) } else { std.bytes.load_u16_le(ids, 2 * i).to_u32() }
+}
+
+/// How many of `n` rising ends are below `target`.
+priv fn ids_below(s: Store, at: u64, long: bool, n: u64, target: u64) -> u64 {
+    let low: u64 = 0
+    let high = n
+    while low < high {
+        let mid = (low + high) / 2
+        if read_id(s, at, long, mid) < target { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+/// Puts an edge in at `i` of the `n` in a block with room for `cap`.
+priv fn block_insert(
+    mut s: Store, at: u64, cap: u64, long: bool, n: u64, i: u64, target: u64, value: [u8]
+) {
+    let each = id_bytes(long)
+    let width = value.len()
+    let values = at + cap * each
+    move_bytes(mut s, at + (i + 1) * each, at + i * each, (n - i) * each)
+    write_id(mut s, at, long, i, target)
+    move_bytes(mut s, values + (i + 1) * width, values + i * width, (n - i) * width)
+    write_from(mut s, values + i * width, value)
+}
+priv fn block_delete(mut s: Store, at: u64, cap: u64, long: bool, n: u64, i: u64, width: u64) {
+    let each = id_bytes(long)
+    let values = at + cap * each
+    move_bytes(mut s, at + i * each, at + (i + 1) * each, (n - i - 1) * each)
+    move_bytes(mut s, values + i * width, values + (i + 1) * width, (n - i - 1) * width)
+}
+
+priv fn read_run(s: Store, mut run: Run, at: u64, cap: u64, long: bool, n: u64, width: u64) {
+    let ids: [u8] = s.mem.view_range(at, at + n * id_bytes(long))
+    run.ids.reserve(n)
+    for i in 0..n { run.ids.push(block_id(ids, long, i)) }
+    let values = at + cap * id_bytes(long)
+    if width > 0 && n > 0 { run.vals.push_bytes(s.mem.view_range(values, values + n * width)) }
+}
+priv fn write_run(mut s: Store, at: u64, cap: u64, long: bool, run: Run, from: u64, n: u64, width: u64) {
+    for i in 0..n { write_id(mut s, at, long, i, run.ids[from + i].to_u64()) }
+    if width > 0 && n > 0 {
+        s.mem.copy_from_slice(at + cap * id_bytes(long), run.vals, from * width, n * width)
+    }
+}
+priv fn run_insert(mut run: Run, target: u64, value: [u8]) {
+    let i = std.slice.partition_point(run.ids, { x => x.to_u64() <= target })
+    let n = run.ids.len()
+    run.ids.push(0u32)
+    run.ids.copy_within(i + 1, i, n - i)
+    run.ids[i] = target.to_u32()
+    let width = value.len()
+    if width > 0 {
+        run.vals.resize_u8((n + 1) * width, 0)
+        run.vals.copy_within((i + 1) * width, i * width, (n - i) * width)
+        run.vals.copy_from_slice(i * width, value, 0, width)
+    }
+}
+/// The run's edges by rising end, where `sorted` of them are in order already.
+priv fn run_sorted(move run: Run, sorted: u64, width: u64) -> Run {
+    if sorted == run.ids.len() { return move run }
+    let keys: Vec<u64> = []
+    for i in 0..run.ids.len() { keys.push(run.ids[i].to_u64() << 32 | i) }
+    keys.sort_unstable()
+    let out = Run { ids: Vec.with_capacity(keys.len()), vals: Vec.with_capacity_u8(run.vals.len()) }
+    for k in keys {
+        let i = k & 0xFFFF_FFFF
+        out.ids.push(run.ids[i])
+        if width > 0 { out.vals.push_bytes(run.vals.view_range(i * width, (i + 1) * width)) }
+    }
+    out
+}
+
+@inline
+priv fn dir_len(s: Store, dir: u64) -> u64 { r16(s, dir) }
+@inline
+priv fn dir_level(s: Store, dir: u64) -> u64 { r16(s, dir + 2) }
+@inline
+priv fn entry_at(dir: u64, k: u64) -> u64 { dir + 4 + 12 * k }
+
+@inline
+priv fn read_entry(s: Store, dir: u64, k: u64) -> Entry {
+    let at = entry_at(dir, k)
+    let tail = r16(s, at + 10)
+    Entry {
+        fence: r32(s, at), leaf: r32(s, at + 4) * PAGE, sorted: r16(s, at + 8), tail: tail & 0x7FFF, long: tail >= 0x8000
+    }
+}
+priv fn write_entry(mut s: Store, dir: u64, k: u64, e: Entry) {
+    let at = entry_at(dir, k)
+    w32(mut s, at, e.fence)
+    w32(mut s, at + 4, e.leaf / PAGE)
+    w16(mut s, at + 8, e.sorted)
+    w16(mut s, at + 10, e.tail | (if e.long { 0x8000 } else { 0 }))
+}
+priv fn read_dir(s: Store, dir: u64) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for k in 0..dir_len(s, dir) { out.push(read_entry(s, dir, k)) }
+    out
+}
+priv fn write_dir(mut s: Store, dir: u64, level: u64, entries: [Entry]) {
+    w32(mut s, dir, entries.len() | level << 16)
+    for k in 0..entries.len() { write_entry(mut s, dir, k, entries[k]) }
+}
+
+/// The class of the extent a directory is in, or the page class.
+priv fn seat_class(dir: u64) -> u64 { if dir % PAGE == 0 { PAGE_CLASS } else { 15 - 2 * (dir % 16) } }
+priv fn seat_room(dir: u64) -> u64 {
+    if dir % PAGE == 0 { return DIR_MOST }
+    if dir % PAGE == LEAF_BODY { return NOOK_MOST }
+    (CLASS_BYTES[seat_class(dir)] - dir % 16 - 4) / 12
+}
+priv fn give_seat(mut s: Store, dir: u64) {
+    if dir != 0 && dir % PAGE != LEAF_BODY { give(mut s, seat_class(dir), dir - dir % 16) }
+}
+
+/// Writes the topmost directory where it is, or where it now belongs, and says where that is. `old`
+/// is 0 for a hub that is being made.
+priv fn seat_top(mut s: Store, old: u64, level: u64, entries: Vec<Entry>) -> u64 {
+    let n = entries.len()
+    let nook = entries[0].leaf + LEAF_BODY
+    let keep = if old == 0 {
+        false
+    } else if old % PAGE == LEAF_BODY {
+        old == nook && n <= NOOK_MOST
+    } else {
+        n <= seat_room(old) && (level > 0 || 4 * n > seat_room(old))
+    }
+    if keep {
+        write_dir(mut s, old, level, entries)
+        return old
+    }
+    give_seat(mut s, old)
+    let seat = if level > 0 {
+        take_page(mut s)
+    } else if n <= NOOK_MOST {
+        nook
+    } else {
+        // The smallest extent with room, whose tags fall from 5 as the sizes double.
+        let tag: u64 = 5
+        while tag > 0 && seat_room(tag) < n { tag -= 1 }
+        if tag == 0 { take_page(mut s) } else { take(mut s, 15 - 2 * tag) + tag }
+    }
+    write_dir(mut s, seat, level, entries)
+    seat
+}
+
+/// The way to the last leaf whose fence is at most `target`, or to the first leaf.
+priv fn descend(s: Store, top: u64, target: u64) -> Path {
+    let p = Path { level: dir_level(s, top) }
+    let dir = top
+    let l = p.level + 1
+    while l > 0 {
+        l -= 1
+        let low: u64 = 0
+        let high = dir_len(s, dir)
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if r32(s, entry_at(dir, mid)) <= target { low = mid } else { high = mid }
+        }
+        p.dirs[l] = dir
+        p.at[l] = low
+        if l > 0 { dir = r32(s, entry_at(dir, low) + 4) * PAGE }
+    }
+    p
+}
+priv fn first_leaf(s: Store, top: u64) -> Path {
+    let p = descend(s, top, 0)
+    while step_back(s, mut p) {}
+    p
+}
+@inline
+priv fn path_entry(s: Store, p: Path) -> Entry { read_entry(s, p.dirs[0], p.at[0]) }
+
+/// Moves the way to the leaf before, or says that there is none.
+priv fn step_back(s: Store, mut p: Path) -> bool {
+    for l in 0..p.level + 1 {
+        if p.at[l] > 0 {
+            p.at[l] -= 1
+            let m = l
+            while m > 0 {
+                let child = r32(s, entry_at(p.dirs[m], p.at[m]) + 4) * PAGE
+                m -= 1
+                p.dirs[m] = child
+                p.at[m] = dir_len(s, child) - 1
+            }
+            return true
+        }
+    }
+    false
+}
+/// Moves the way to the leaf after, or says that there is none.
+priv fn step_on(s: Store, mut p: Path) -> bool {
+    for l in 0..p.level + 1 {
+        if p.at[l] + 1 < dir_len(s, p.dirs[l]) {
+            p.at[l] += 1
+            let m = l
+            while m > 0 {
+                let child = r32(s, entry_at(p.dirs[m], p.at[m]) + 4) * PAGE
+                m -= 1
+                p.dirs[m] = child
+                p.at[m] = 0
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn leaf_run(s: Store, e: Entry, width: u64) -> Run {
+    let run = Run { ids: [], vals: [] }
+    read_run(s, mut run, e.leaf, leaf_cap(e.long, width), e.long, e.sorted + e.tail, width)
+    run_sorted(move run, e.sorted, width)
+}
+
+/// Writes `n` edges of the run as the whole of a leaf.
+priv fn write_leaf(mut s: Store, leaf: u64, run: Run, from: u64, n: u64, width: u64) -> Entry {
+    let long = run.ids[from + n - 1].to_u64() >= SHORT_IDS
+    write_run(mut s, leaf, leaf_cap(long, width), long, run, from, n, width)
+    Entry { fence: run.ids[from].to_u64(), leaf, sorted: n, long }
+}
+
+/// Lays a run in leaves, the first of them `first` unless that is 0.
+priv fn write_leaves(mut s: Store, first: u64, run: Run, fill: u64, width: u64) -> Vec<Entry> {
+    let total = run.ids.len()
+    let long = run.ids[total - 1].to_u64() >= SHORT_IDS
+    let parts = pages_for(total, leaf_cap(long, width) * fill / 100)
+    let out: Vec<Entry> = []
+    for k in 0..parts {
+        let from = total * k / parts
+        let leaf = if k == 0 && first != 0 { first } else { take_page(mut s) }
+        out.push(write_leaf(mut s, leaf, run, from, total * (k + 1) / parts - from, width))
+    }
+    out
+}
+
+/// A hub of the run's edges.
+priv fn hub_from_run(mut s: Store, run: Run, fill: u64, width: u64) -> u64 {
+    let entries = write_leaves(mut s, 0, run, fill, width)
+    let level: u64 = 0
+    while entries.len() > DIR_MOST {
+        let parts = pages_for(entries.len(), DIR_MOST * fill / 100)
+        let above: Vec<Entry> = []
+        for k in 0..parts {
+            let from = entries.len() * k / parts
+            let dir = take_page(mut s)
+            write_dir(mut s, dir, level, entries.view_of()[from..entries.len() * (k + 1) / parts])
+            above.push(Entry { fence: if k == 0 { 0 } else { entries[from].fence }, leaf: dir })
+        }
+        entries = move above
+        level += 1
+    }
+    seat_top(mut s, 0, level, entries)
+}
+
+priv fn hub_insert(mut s: Store, top: u64, target: u64, value: [u8]) -> u64 {
+    let width = value.len()
+    let p = descend(s, top, target)
+    let e = path_entry(s, p)
+    let cap = leaf_cap(e.long, width)
+    if e.tail == 0 && e.sorted < cap && (e.long || target < SHORT_IDS) {
+        let i = ids_below(s, e.leaf, e.long, e.sorted, target + 1)
+        block_insert(mut s, e.leaf, cap, e.long, e.sorted, i, target, value)
+        e.sorted += 1
+        // Only the first leaf of all is reached by a target below its fence.
+        if target < e.fence { e.fence = target }
+        write_entry(mut s, p.dirs[0], p.at[0], e)
+        return top
+    }
+    let run = leaf_run(s, e, width)
+    let after = p
+    if run.ids.len() == cap && target >= run.ids[cap - 1].to_u64() && !step_on(s, mut after) {
+        // Edges added in order fill each leaf, where halves would leave them half empty.
+        let one = Run { ids: [target.to_u32()], vals: [] }
+        one.vals.push_bytes(value)
+        let leaf = take_page(mut s)
+        let next = write_leaf(mut s, leaf, one, 0, 1, width)
+        let entries: Vec<Entry> = [Entry { sorted: cap, tail: 0, ..e }, next]
+        write_run(mut s, e.leaf, cap, e.long, run, 0, cap, width)
+        return replace_entry(mut s, p, entries)
+    }
+    run_insert(mut run, target, value)
+    let entries = write_leaves(mut s, e.leaf, run, 100, width)
+    if e.fence < entries[0].fence { entries[0].fence = e.fence }
+    replace_entry(mut s, p, entries)
+}
+
+/// Puts `entries` where the entry at the end of the way is, splitting the directories that this
+/// overfills, and says where the topmost directory now is.
+priv fn replace_entry(mut s: Store, p: Path, move entries: Vec<Entry>) -> u64 {
+    let l: u64 = 0
+    loop {
+        let dir = p.dirs[l]
+        let all: Vec<Entry> = []
+        for k in 0..dir_len(s, dir) {
+            if k == p.at[l] { for e in entries { all.push(e) } } else { all.push(read_entry(s, dir, k)) }
+        }
+        if all.len() <= DIR_MOST {
+            if l == p.level { return seat_top(mut s, dir, l, all) }
+            write_dir(mut s, dir, l, all)
+            return p.dirs[p.level]
+        }
+        let half = all.len() / 2
+        let right = take_page(mut s)
+        write_dir(mut s, dir, l, all.view_of()[..half])
+        write_dir(mut s, right, l, all.view_of()[half..])
+        let fence = if l == p.level { 0 } else { r32(s, entry_at(p.dirs[l + 1], p.at[l + 1])) }
+        entries = [Entry { fence, leaf: dir }, Entry { fence: all[half].fence, leaf: right }]
+        if l == p.level { return seat_top(mut s, 0, l + 1, entries) }
+        l += 1
+    }
+}
+
+/// Takes the edge at `i` of the leaf at the end of the way out, and says where the topmost directory
+/// now is.
+priv fn hub_delete(mut s: Store, p: Path, i: u64, width: u64) -> u64 {
+    let top = p.dirs[p.level]
+    let dir = p.dirs[0]
+    let k = p.at[0]
+    let e = read_entry(s, dir, k)
+    let cap = leaf_cap(e.long, width)
+    block_delete(mut s, e.leaf, cap, e.long, e.sorted + e.tail, i, width)
+    if i < e.sorted { e.sorted -= 1 } else { e.tail -= 1 }
+    write_entry(mut s, dir, k, e)
+    let left = e.sorted + e.tail
+    let count = dir_len(s, dir)
+    if count == 1 || left * 4 >= cap { return top }
+    // Few are left: they join a leaf beside theirs, where that leaves room to grow.
+    let a = if k + 1 < count { k } else { k - 1 }
+    let first = read_entry(s, dir, a)
+    let second = read_entry(s, dir, a + 1)
+    let both = first.sorted + first.tail + second.sorted + second.tail
+    if both > leaf_cap(true, width) / 2 { return top }
+    let all = read_dir(s, dir)
+    let run = leaf_run(s, first, width)
+    let more = leaf_run(s, second, width)
+    run.ids.append_copy(more.ids)
+    run.vals.append_copy(more.vals)
+    all[a] = if both == 0 { Entry { sorted: 0, tail: 0, ..first } } else { write_leaf(mut s, first.leaf, run, 0, both, width) }
+    all[a].fence = first.fence
+    let _ = all.remove(a + 1) ?? first
+    if p.level == 0 { top = seat_top(mut s, top, 0, all) } else { write_dir(mut s, dir, 0, all) }
+    give_page(mut s, second.leaf)
+    top
+}
+
+priv fn hub_run(s: Store, top: u64, width: u64) -> Run {
+    let run = Run { ids: [], vals: [] }
+    let p = first_leaf(s, top)
+    loop {
+        let e = path_entry(s, p)
+        if e.tail == 0 {
+            read_run(s, mut run, e.leaf, leaf_cap(e.long, width), e.long, e.sorted, width)
+        } else {
+            let more = leaf_run(s, e, width)
+            run.ids.append_copy(more.ids)
+            run.vals.append_copy(more.vals)
+        }
+        if !step_on(s, mut p) { break }
+    }
+    run
+}
+
+/// Gives back every page and extent of the directory and of what is under it.
+priv fn hub_free(mut s: Store, dir: u64) {
+    let level = dir_level(s, dir)
+    for e in read_dir(s, dir) {
+        if level == 0 { give_page(mut s, e.leaf) } else { hub_free(mut s, e.leaf) }
+    }
+    give_seat(mut s, dir)
+}

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::edge::Edge;
+use crate::graph::bulk::Plain;
 use crate::node::label::NodeLabel;
 
 /// What every bucket of the first `n` nodes holds, as sorted (other end, value) pairs.
@@ -468,4 +469,46 @@ fn a_large_batch_that_runs_out_of_memory_keeps_the_edges_before() {
         assert_eq!(contents(&g, 30), contents(&reference, 30));
     }
     assert!(failed > 0);
+}
+
+/// Plain edges among `n` nodes, some self-loops and parallel ones, of three labels.
+fn plain_edges(rng: &mut Rng, n: u32, len: usize) -> Vec<Plain> {
+    random_edges(rng, n, len)
+        .iter()
+        .map(|&(u, l, v, _)| Plain::new(node(u), label(l), node(v)))
+        .collect()
+}
+
+fn with_nodes(n: u32) -> Graph<HeapMemory> {
+    let mut graph = Graph::new();
+    graph.add_nodes_inner(n).unwrap();
+    graph
+}
+
+#[test]
+fn edges_loaded_packed_are_those_loaded_whole() {
+    let mut rng = Rng(23);
+    for (n, len) in [(1, 1), (3, 40), (300, 20), (300, 9000), (5000, 9000)] {
+        let edges = plain_edges(&mut rng, n, len);
+        let packed = with_nodes(n).load_packed(&edges).unwrap();
+        let mut whole = with_nodes(n);
+        whole.load_plain(&edges).unwrap();
+        assert_eq!(contents(&packed, n), contents(&whole, n));
+        assert_eq!(packed.edge_count_inner(), whole.edge_count_inner());
+    }
+}
+
+#[test]
+fn edges_that_do_not_pack_are_not_loaded_packed() {
+    let edge = Plain::new(node(0), label(1), node(1));
+    assert!(with_nodes(2).load_packed(&[]).is_none());
+    assert!(with_nodes(1).load_packed(&[edge]).is_none());
+    let mut valued = with_nodes(2);
+    valued
+        .declare_width(label(1), Width::new(4).unwrap())
+        .unwrap();
+    assert!(valued.load_packed(&[edge]).is_none());
+    // A node that has a bucket already.
+    let linked = with_nodes(2).load_packed(&[edge]).unwrap();
+    assert!(linked.load_packed(&[edge]).is_none());
 }

@@ -28,12 +28,22 @@ impl Plain {
         }
     }
 
+    /// The source, the label and the target.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.parts_of(),
+    ))]
+    #[inline]
+    pub(in crate::graph) const fn parts(&self) -> (u32, Label, u32) {
+        (self.source.id(), self.label, self.target.id())
+    }
+
     /// The edge, whole.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == self.edge::<'a>(),
     ))]
-    const fn whole<'a>(&self) -> Edge<'a> {
+    pub(in crate::graph) const fn whole<'a>(&self) -> Edge<'a> {
         Edge::new_inner(self.source, self.label, self.target)
     }
 }
@@ -85,9 +95,17 @@ impl Plain {
         Edge::plain(self.source, self.label, self.target)
     }
 
-    /// A plain edge is directed and carries no value of its own.
+    /// The numbers of the source and the target, with the label between them.
+    pub(crate) closed spec fn parts_of(self) -> (u32, Label, u32) {
+        (self.source.number(), self.label, self.target.number())
+    }
+
+    /// A plain edge is directed, carries no value of its own and has its parts.
     pub(crate) proof fn lemma_edge<'a>(self)
         ensures
+            self.edge::<'a>().source_of().number() == self.parts_of().0,
+            self.edge::<'a>().label_of() == self.parts_of().1,
+            self.edge::<'a>().target_of().number() == self.parts_of().2,
             self.edge::<'a>().value_of() is None,
             self.edge::<'a>().direction_of() == crate::edge::Direction::Outgoing,
     {

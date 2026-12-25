@@ -1,0 +1,120 @@
+namespace lara
+
+test "node labels are those given, both ways" {
+    let d = Dice { state: 21 }
+    let g = Graph.new()
+    g.add_nodes(200)?
+    // Small ones that stay in the record, and large ones that do not.
+    let names: Vec<u64> = [0, 1, 5, 63, 64, 100, 127, 128, 700, 4000, 65535]
+    let told: Vec<Vec<bool>> = Vec.filled(200, Vec.filled(names.len(), false))
+    for step in 0..12000 {
+        let v = roll(mut d, 200)
+        let l = roll(mut d, names.len())
+        let label = NodeLabel { id: names[l].to_u16() }
+        if roll(mut d, 2) == 0 {
+            assert g.add_node_label(node(v), label)? == !told[v][l]
+            told[v][l] = true
+        } else {
+            assert g.remove_node_label(node(v), label)? == told[v][l]
+            told[v][l] = false
+        }
+        if step % 3000 == 0 { check_sound(g)? }
+    }
+    g.remove_node(node(3))?
+    for l in 0..names.len() {
+        told[3][l] = false
+        let want: Vec<u64> = []
+        for v in 0..200 {
+            assert g.has_node_label(node(v), NodeLabel { id: names[l].to_u16() }) == told[v][l]
+            if told[v][l] { want.push(v) }
+        }
+        assert ids(g.nodes_with_label(NodeLabel { id: names[l].to_u16() })) == want
+        assert g.label_count(NodeLabel { id: names[l].to_u16() }) == want.len()
+    }
+    for v in 0..200 {
+        let want: Vec<u64> = []
+        for l in 0..names.len() { if told[v][l] { want.push(names[l]) } }
+        assert g.node_labels(node(v)).map({ l => l.id.to_u64() }) == want
+    }
+    check_sound(g)?
+}
+
+test "a node can have two thousand labels and no more" {
+    let g = Graph.new()
+    let v = g.add_node()?
+    for l in 0..2047 { assert g.add_node_label(v, NodeLabel { id: (l * 31).to_u16() })? }
+    assert (try g.add_node_label(v, NodeLabel { id: 1 })) is .Err(e) && e == .TooManyLabels
+    check_sound(g)?
+    g.remove_node(v)?
+    check_sound(g)?
+}
+
+test "a label of many nodes is a page of bits, and a list again never" {
+    let g = Graph.new()
+    let label = NodeLabel { id: 12 }
+    g.add_nodes(80_000)?
+    for v in 0..80_000 { if v % 3 != 1 { g.add_node_label(node(v), label)? } }
+    check_sound(g)?
+    assert g.label_count(label) == 53_333
+    for v in 0..80_000 { if v % 3 == 0 && v > 20 { assert g.remove_node_label(node(v), label)? } }
+    let have = g.nodes_with_label(label)
+    assert have.len() == g.label_count(label)
+    assert ids(have).view_of()[..5].to_vec() == [0, 2, 3, 5, 6]
+    check_sound(g)?
+    for v in have { assert g.remove_node_label(v, label)? }
+    assert g.nodes_with_label(label).len() == 0
+    check_sound(g)?
+}
+
+test "properties of each type are kept, sorted and taken away" {
+    let g = Graph.new()
+    let count: u64 = 1500
+    g.add_nodes(count)?
+    let stamp: Property<i64> = Property { id: 0 }
+    let score: Property<f64> = Property { id: 1 }
+    let small: Property<i8> = Property { id: 300 }
+    for v in 0..count {
+        if v % 5 == 4 { continue }
+        g.set_property(node(v), stamp, v.to_i64() * 1000 - 500_000)?
+        g.set_property(node(v), score, v.to_f64() - 620.25)?
+        g.set_property(node(v), small, v.to_i8())?
+    }
+    check_sound(g)?
+    assert g.property(node(10), stamp)? is .Some(x) && x == -490_000
+    assert g.property(node(10), score)? is .Some(x) && x == -610.25
+    assert g.property(node(200), small)? is .Some(x) && x == -56
+    assert g.property(node(4), stamp)? is .None
+    let near = g.nodes_in_range(stamp, .Excluded(-1000), .Included(2000))?
+    assert near.map({ x => x.0.id.to_u64() }) == [500, 501, 502]
+    let negative = g.nodes_in_range(score, .Unbounded, .Excluded(-618.0))?
+    assert negative.map({ x => x.0.id.to_u64() }) == [0, 1, 2]
+    let as_unsigned: Property<u64> = Property { id: 0 }
+    assert (try g.property(node(1), as_unsigned)) is .Err(e) && e == .WrongKind
+    let as_int: Property<i32> = Property { id: 0 }
+    assert (try g.set_property(node(1), as_int, 1)) is .Err(e) && e == .WrongWidth
+    // The last value taken from a block gives its extents back.
+    for v in 0..count { assert g.remove_property(node(v), score)? == (v % 5 != 4) }
+    g.remove_node(node(0))?
+    assert g.nodes_in_range(score, .Unbounded, .Unbounded)?.len() == 0
+    assert (try g.set_property(node(0), stamp, 1)) is .Err(e) && e == .Deleted
+    check_sound(g)?
+}
+
+test "values of any width are kept as bytes" {
+    let g = Graph.new()
+    g.add_nodes(600)?
+    for width in 1..33 {
+        for v in 0..600 {
+            if v % 7 == 0 { g.set_property_bytes(node(v), width.to_u16(), told_value(v, width))? }
+        }
+    }
+    check_sound(g)?
+    for width in 1..33 {
+        for v in 0..600 {
+            let have = g.property_bytes(node(v), width.to_u16())
+            if v % 7 == 0 { assert have is .Some(b) && b == told_value(v, width) } else { assert have is .None }
+        }
+    }
+    let wide: Vec<u8> = Vec.zeroed_u8(33)
+    assert (try g.set_property_bytes(node(1), 90, wide)) is .Err(e) && e == .WrongWidth
+}

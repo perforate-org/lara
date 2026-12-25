@@ -1,0 +1,219 @@
+// The edges of one node, label and direction, wherever they are: in the head, in an array, or in a
+// hub. A bucket moves up a place when an edge does not fit, and down when few are left.
+namespace lara
+
+const ARRAY_MOST_LONG: u64 = 512
+const ARRAY_MOST_SHORT: u64 = 1024
+
+/// An edge of a bucket: its index in the head, the array or the leaf, and the way to that leaf.
+@derive(Copy)
+priv struct Spot {
+    index: u64
+    path: Path = Path { level: 0 }
+}
+
+@inline
+priv fn array_cap(class: u64, long: bool, width: u64) -> u64 {
+    let bytes = CLASS_BYTES[class]
+    (if bytes < LEAF_BODY { bytes } else { LEAF_BODY }) / (id_bytes(long) + width)
+}
+priv fn array_most(long: bool, width: u64) -> u64 {
+    let most = if long { ARRAY_MOST_LONG } else { ARRAY_MOST_SHORT }
+    let cap = leaf_cap(long, width)
+    if cap < most { cap } else { most }
+}
+
+priv fn inline_run(h: Head, width: u64) -> Run {
+    let run = Run { ids: [], vals: [] }
+    for i in 0..h.count { run.ids.push(h.ids[i]) }
+    for i in 0..h.count * width { run.vals.push(h.vals[i]) }
+    run
+}
+
+/// The bucket's edges by rising end.
+priv fn bucket_run(s: Store, h: Head, width: u64) -> Run {
+    match h.tier {
+        .Inline => inline_run(h, width),
+        .Array => {
+            let run = Run { ids: [], vals: [] }
+            read_run(s, mut run, h.at, array_cap(h.class, h.long, width), h.long, h.count, width)
+            run
+        }
+        .Hub => hub_run(s, h.at, width),
+    }
+}
+
+/// Gives back what the bucket holds beside its head.
+priv fn bucket_free(mut s: Store, h: Head) {
+    match h.tier {
+        .Inline => (),
+        .Array => give(mut s, h.class, h.at),
+        .Hub => hub_free(mut s, h.at),
+    }
+}
+
+/// Lays a run where its length says. A hub's leaves are filled to `fill` in a hundred.
+priv fn bucket_from_run(mut s: Store, rank: u64, run: Run, fill: u64, width: u64) -> Head {
+    let count = run.ids.len()
+    let h = Head { rank, count }
+    if count == 0 { return h }
+    h.long = run.ids[count - 1].to_u64() >= SHORT_IDS
+    let bytes = count * (id_bytes(h.long) + width)
+    if HEAD_NAME + bytes <= HEAD_FULL {
+        for i in 0..count { h.ids[i] = run.ids[i] }
+        for i in 0..count * width { h.vals[i] = run.vals[i] }
+    } else if count <= array_most(h.long, width) {
+        h.tier = .Array
+        h.class = class_fitting(bytes)
+        h.at = take(mut s, h.class)
+        write_run(mut s, h.at, array_cap(h.class, h.long, width), h.long, run, 0, count, width)
+    } else {
+        h.tier = .Hub
+        h.long = false
+        h.at = hub_from_run(mut s, run, fill, width)
+    }
+    h
+}
+
+priv fn bucket_insert(mut s: Store, mut h: Head, target: u64, value: [u8]) {
+    let width = value.len()
+    let long = h.long || target >= SHORT_IDS
+    let need = (h.count + 1) * (id_bytes(long) + width)
+    match h.tier {
+        .Inline => if HEAD_NAME + need <= HEAD_FULL {
+            let i = h.count
+            while i > 0 && h.ids[i - 1].to_u64() > target {
+                h.ids[i] = h.ids[i - 1]
+                for b in 0..width { h.vals[i * width + b] = h.vals[(i - 1) * width + b] }
+                i -= 1
+            }
+            h.ids[i] = target.to_u32()
+            for b in 0..width { h.vals[i * width + b] = value[b] }
+            h.long = long
+            h.count += 1
+            return
+        },
+        .Array => {
+            let cap = array_cap(h.class, h.long, width)
+            if long == h.long && h.count < cap && h.count < array_most(long, width) {
+                let i = ids_below(s, h.at, long, h.count, target + 1)
+                block_insert(mut s, h.at, cap, long, h.count, i, target, value)
+                h.count += 1
+                return
+            }
+        },
+        .Hub => {
+            h.at = hub_insert(mut s, h.at, target, value)
+            h.count += 1
+            return
+        },
+    }
+    let run = bucket_run(s, h, width)
+    run_insert(mut run, target, value)
+    bucket_free(mut s, h)
+    h = bucket_from_run(mut s, h.rank, run, 100, width)
+}
+
+priv fn bucket_delete(mut s: Store, mut h: Head, at: Spot, width: u64) {
+    match h.tier {
+        .Inline => {
+            for i in at.index + 1..h.count {
+                h.ids[i - 1] = h.ids[i]
+                for b in 0..width { h.vals[(i - 1) * width + b] = h.vals[i * width + b] }
+            }
+            h.count -= 1
+            if h.count == 0 { h.long = false }
+            return
+        },
+        .Array => {
+            block_delete(mut s, h.at, array_cap(h.class, h.long, width), h.long, h.count, at.index, width)
+            h.count -= 1
+            let bytes = h.count * (id_bytes(h.long) + width)
+            // Down by two classes at once, or into a compact slot, so that no edge goes back and forth.
+            if HEAD_NAME + bytes > HEAD_COMPACT && class_fitting(bytes) + 2 > h.class { return }
+        },
+        .Hub => {
+            h.at = hub_delete(mut s, at.path, at.index, width)
+            h.count -= 1
+            if h.count > array_most(true, width) / 2 { return }
+        },
+    }
+    let run = bucket_run(s, h, width)
+    bucket_free(mut s, h)
+    h = bucket_from_run(mut s, h.rank, run, 100, width)
+}
+
+/// The edge to `target`, the one that carries `want` where that is given.
+priv fn bucket_find(s: Store, h: Head, target: u64, want: Option<view [u8]>, width: u64) -> Option<Spot> {
+    match h.tier {
+        .Inline => {
+            for i in 0..h.count {
+                if h.ids[i].to_u64() == target && inline_carries(h, i, want, width) { return .Some(Spot { index: i }) }
+            }
+            .None
+        }
+        .Array => {
+            let values = h.at + array_cap(h.class, h.long, width) * id_bytes(h.long)
+            let i = ids_below(s, h.at, h.long, h.count, target)
+            while i < h.count && read_id(s, h.at, h.long, i) == target {
+                if carries(s, values + i * width, want, width) { return .Some(Spot { index: i }) }
+                i += 1
+            }
+            .None
+        }
+        .Hub => {
+            let p = descend(s, h.at, target)
+            loop {
+                let e = path_entry(s, p)
+                let values = e.leaf + leaf_cap(e.long, width) * id_bytes(e.long)
+                let i = ids_below(s, e.leaf, e.long, e.sorted, target)
+                while i < e.sorted && read_id(s, e.leaf, e.long, i) == target {
+                    if carries(s, values + i * width, want, width) { return .Some(Spot { index: i, path: p }) }
+                    i += 1
+                }
+                for j in e.sorted..e.sorted + e.tail {
+                    if read_id(s, e.leaf, e.long, j) == target && carries(s, values + j * width, want, width) {
+                        return .Some(Spot { index: j, path: p })
+                    }
+                }
+                // A leaf before can end with the target only where this one begins with it.
+                if e.fence != target || !step_back(s, mut p) { return .None }
+            }
+        }
+    }
+}
+@inline
+priv fn carries(s: Store, at: u64, want: Option<view [u8]>, width: u64) -> bool {
+    match want { .Some(v) => std.bytes.eq(s.mem.view_range(at, at + width), v), .None => true }
+}
+@inline
+priv fn inline_carries(h: Head, i: u64, want: Option<view [u8]>, width: u64) -> bool {
+    match want { .Some(v) => std.bytes.eq(h.vals[i * width..(i + 1) * width], v), .None => true }
+}
+
+priv fn spot_value_at(s: Store, h: Head, at: Spot, width: u64) -> u64 {
+    if h.tier == .Array {
+        return h.at + array_cap(h.class, h.long, width) * id_bytes(h.long) + at.index * width
+    }
+    let e = path_entry(s, at.path)
+    e.leaf + leaf_cap(e.long, width) * id_bytes(e.long) + at.index * width
+}
+priv fn spot_value(s: Store, h: Head, at: Spot, width: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if h.tier == .Inline {
+        for b in 0..width { out.push(h.vals[at.index * width + b]) }
+    } else if width > 0 {
+        let from = spot_value_at(s, h, at, width)
+        out.push_bytes(s.mem.view_range(from, from + width))
+    }
+    out
+}
+priv fn set_spot_value(mut s: Store, mut h: Head, at: Spot, value: [u8]) {
+    let width = value.len()
+    if h.tier == .Inline {
+        for b in 0..width { h.vals[at.index * width + b] = value[b] }
+    } else {
+        let to = spot_value_at(s, h, at, width)
+        write_from(mut s, to, value)
+    }
+}

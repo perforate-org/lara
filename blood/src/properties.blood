@@ -1,0 +1,271 @@
+// Properties of nodes: a column of values for each, in blocks of 256 nodes, so that a range of
+// values is found by block and then by node.
+//
+//   root   256 directories of 256 columns each, then one past the last column declared
+//   cell   the width of the values, the first index page, a page that lists the others, the kind
+//   index  1024 tables; table 512 entries, one for each block
+//   head   256 bits that say which nodes have a value, where the values are, and the least and the
+//          greatest value, between which all of the block's are
+//
+// An entry is an extent's offset and, in its low four bits, its class. Values are spelled so that
+// their bytes sort as they do. The values of a block of more than 16 bytes each are in two extents.
+namespace lara
+
+const BLOCK: u64 = 256
+const BLOCKS: u64 = 512
+const TABLES: u64 = 1024
+const DECLARED: u64 = 1024
+const HEAD_VALUES: u64 = 32
+const WIDEST: u64 = 32
+
+@inline
+priv fn property_cell(s: Store, id: u64) -> u64 {
+    let root = r64(s, COLUMNS_AT)
+    if root == 0 { return 0 }
+    let dir = r32(s, root + 4 * (id / 256))
+    if dir == 0 { 0 } else { dir * PAGE + 16 * (id % 256) }
+}
+/// What the property's values are, or a width of 0 where it was never declared.
+priv fn property_shape(s: Store, id: u64) -> Shape {
+    let cell = property_cell(s, id)
+    if cell == 0 { return Shape { width: 0, kind: .RawBytes } }
+    let tag = r32(s, cell + 12)
+    Shape { width: r32(s, cell), kind: if tag < 6 { KINDS[tag] } else { .RawBytes } }
+}
+
+/// Whether the property holds such values, or `false` where it is not declared.
+@inline
+priv fn check_property(s: Store, id: u64, want: Shape) -> bool fails { Error } {
+    let have = property_shape(s, id)
+    if have.width == 0 { return false }
+    if have.width != want.width { fail Error.WrongWidth }
+    if want.kind != .RawBytes && want.kind != have.kind { fail Error.WrongKind }
+    true
+}
+priv fn declare_property_shape(mut s: Store, id: u64, shape: Shape) fails { Error } {
+    if shape.width == 0 || shape.width > WIDEST { fail Error.WrongWidth }
+    ensure(mut s, 2)?
+    let root = root_named(mut s, COLUMNS_AT)
+    let dir = page_named(mut s, root + 4 * (id / 256))
+    if r32(s, root + DECLARED) <= id { w32(mut s, root + DECLARED, id + 1) }
+    w32(mut s, dir + 16 * (id % 256), shape.width)
+    w32(mut s, dir + 16 * (id % 256) + 12, kind_tag(shape.kind))
+}
+
+/// Says ahead of its values what a property's are. The first value set says it too.
+pub fn Graph.declare_property<V: Value>(mut g: Graph, property: Property<V>) fails { Error } {
+    let id = property.id.to_u64()
+    if !check_property(g.store, id, shape_for<V>())? { declare_property_shape(mut g.store, id, shape_for<V>())? }
+}
+
+pub fn Graph.set_property<V: Value>(mut g: Graph, v: NodeId, property: Property<V>, value: V) fails { Error } {
+    let bytes: Vec<u8> = []
+    V.write_sortable(value, mut bytes)
+    set_property_as(mut g.store, v.id, property.id.to_u64(), shape_for<V>(), bytes)?
+}
+/// Sets a value given as bytes, 1 to 32 of them. A property's bytes sort from the first on.
+pub fn Graph.set_property_bytes(mut g: Graph, v: NodeId, property: u16, value: [u8]) fails { Error } {
+    set_property_as(mut g.store, v.id, property.to_u64(), Shape { width: value.len(), kind: .RawBytes }, value)?
+}
+pub fn Graph.property<V: Value>(g: Graph, v: NodeId, property: Property<V>) -> Option<V> fails { Error } {
+    if v.id >= node_count(g.store) { fail Error.UnknownNode }
+    if !check_property(g.store, property.id.to_u64(), shape_for<V>())? { return .None }
+    let at = property_at(g.store, v, property.id.to_u64())
+    if at == 0 { .None } else { .Some(V.read_sortable(g.store.mem.view_range(at, at + V.width()))) }
+}
+/// Where the node's value is, or 0 where it has none.
+priv fn property_at(s: Store, v: NodeId, id: u64) -> u64 {
+    let cell = property_cell(s, id)
+    if cell == 0 || v.id >= node_count(s) { return 0 }
+    let head = block_head(s, cell, v.id.to_u64() / BLOCK)
+    let x = v.id.to_u64() % BLOCK
+    if head == 0 || !block_has(s, head, x) { return 0 }
+    block_value(s, head, r32(s, cell), x)
+}
+pub fn Graph.property_bytes(g: Graph, v: NodeId, property: u16) -> Option<Vec<u8>> {
+    let at = property_at(g.store, v, property.to_u64())
+    if at == 0 { return .None }
+    let width = r32(g.store, property_cell(g.store, property.to_u64()))
+    let out: Vec<u8> = []
+    out.push_bytes(g.store.mem.view_range(at, at + width))
+    .Some(out)
+}
+/// Takes the node's value away, and says whether there was one.
+pub fn Graph.remove_property<V: Value>(mut g: Graph, v: NodeId, property: Property<V>) -> bool fails { Error } {
+    if v.id >= node_count(g.store) { fail Error.UnknownNode }
+    if !check_property(g.store, property.id.to_u64(), shape_for<V>())? { return false }
+    clear_property(mut g.store, v.id, property.id.to_u64())
+}
+/// Takes away the node's value of a property of any type.
+pub fn Graph.remove_property_bytes(mut g: Graph, v: NodeId, property: u16) -> bool {
+    v.id < node_count(g.store) && clear_property(mut g.store, v.id, property.to_u64())
+}
+
+/// The nodes whose value is in the range, by rising node, with their values.
+pub fn Graph.nodes_in_range<V: Value>(
+    g: Graph, property: Property<V>, low: Bound<V>, high: Bound<V>
+) -> Vec<(NodeId, V)> fails { Error } {
+    let out: Vec<(NodeId, V)> = []
+    if !check_property(g.store, property.id.to_u64(), shape_for<V>())? { return out }
+    let least = sortable_bound(low)
+    let most = sortable_bound(high)
+    visit_values(g.store, property.id.to_u64(), least, most) { n, value => out.push((NodeId { id: n }, V.read_sortable(value))) }
+    out
+}
+priv fn sortable_bound<V: Value>(b: Bound<V>) -> Bound<Vec<u8>> {
+    let bytes: Vec<u8> = []
+    match b {
+        .Included(v) => {
+            V.write_sortable(v, mut bytes)
+            .Included(move bytes)
+        }
+        .Excluded(v) => {
+            V.write_sortable(v, mut bytes)
+            .Excluded(move bytes)
+        }
+        .Unbounded => .Unbounded,
+    }
+}
+priv fn above(value: [u8], low: Bound<Vec<u8>>) -> bool {
+    match low {
+        .Included(b) => std.slice.cmp(value, b) != .Less,
+        .Excluded(b) => std.slice.cmp(value, b) == .Greater,
+        .Unbounded => true,
+    }
+}
+priv fn below(value: [u8], high: Bound<Vec<u8>>) -> bool {
+    match high {
+        .Included(b) => std.slice.cmp(value, b) != .Greater,
+        .Excluded(b) => std.slice.cmp(value, b) == .Less,
+        .Unbounded => true,
+    }
+}
+priv fn visit_values(s: Store, id: u64, low: Bound<Vec<u8>>, high: Bound<Vec<u8>>, f: |u32, [u8]| -> ()) {
+    let cell = property_cell(s, id)
+    let width = r32(s, cell)
+    for i in 0..32 {
+        let index = property_index(s, cell, i)
+        if index == 0 { continue }
+        for j in 0..TABLES {
+            let table = r32(s, index + 4 * j) * PAGE
+            if table == 0 { continue }
+            for k in 0..BLOCKS {
+                let e = r64(s, table + 8 * k)
+                if e == 0 { continue }
+                let head = e - e % 16
+                let bounds = head + block_floor(width)
+                // No value of the block is outside its bounds, so most blocks are passed over whole.
+                if !below(s.mem.view_range(bounds, bounds + width), high) { continue }
+                if !above(s.mem.view_range(bounds + width, bounds + 2 * width), low) { continue }
+                let first = ((i * TABLES + j) * BLOCKS + k) * BLOCK
+                for x in 0..BLOCK {
+                    if !block_has(s, head, x) { continue }
+                    let at = block_value(s, head, width, x)
+                    let value = s.mem.view_range(at, at + width)
+                    if above(value, low) && below(value, high) { f((first + x).to_u32(), value) }
+                }
+            }
+        }
+    }
+}
+
+priv fn is_wide(width: u64) -> bool { width > 16 }
+/// Where a block's bounds are, after its bits and the entries of its values.
+priv fn block_floor(width: u64) -> u64 { if is_wide(width) { 48 } else { 40 } }
+/// How many values one extent holds.
+priv fn block_part(width: u64) -> u64 { if is_wide(width) { BLOCK / 2 } else { BLOCK } }
+
+priv fn property_index(s: Store, cell: u64, i: u64) -> u64 {
+    if i == 0 { return r32(s, cell + 4) * PAGE }
+    let top = r32(s, cell + 8)
+    if top == 0 { 0 } else { r32(s, top * PAGE + 4 * i) * PAGE }
+}
+priv fn block_slot(s: Store, cell: u64, block: u64) -> u64 {
+    let t = block / BLOCKS
+    let index = property_index(s, cell, t / TABLES)
+    if index == 0 { return 0 }
+    let table = r32(s, index + 4 * (t % TABLES))
+    if table == 0 { 0 } else { table * PAGE + 8 * (block % BLOCKS) }
+}
+@inline
+priv fn block_head(s: Store, cell: u64, block: u64) -> u64 {
+    let slot = block_slot(s, cell, block)
+    if slot == 0 { 0 } else { r64(s, slot) & ~15 }
+}
+@inline
+priv fn block_has(s: Store, head: u64, x: u64) -> bool { r8(s, head + x / 8) >> (x % 8) & 1 == 1 }
+@inline
+priv fn block_value(s: Store, head: u64, width: u64, x: u64) -> u64 {
+    let part = block_part(width)
+    (r64(s, head + HEAD_VALUES + 8 * (x / part)) & ~15) + x % part * width
+}
+
+priv fn set_property_as(mut s: Store, v: u32, id: u64, shape: Shape, value: [u8]) fails { Error } {
+    check_live(s, v)?
+    if !check_property(s, id, shape)? { declare_property_shape(mut s, id, shape)? }
+    // An index of the first page or two of the others, a table, a head and two extents of values.
+    ensure(mut s, 6)?
+    let width = shape.width
+    let cell = property_cell(s, id)
+    let block = v.to_u64() / BLOCK
+    let t = block / BLOCKS
+    let index = if t < TABLES {
+        page_named(mut s, cell + 4)
+    } else {
+        let top = page_named(mut s, cell + 8)
+        page_named(mut s, top + 4 * (t / TABLES))
+    }
+    let table = page_named(mut s, index + 4 * (t % TABLES))
+    let slot = table + 8 * (block % BLOCKS)
+    if r64(s, slot) == 0 { start_block(mut s, slot, width) }
+    let head = r64(s, slot) & ~15
+    let bounds = head + block_floor(width)
+    if std.slice.cmp(value, s.mem.view_range(bounds, bounds + width)) == .Less { write_from(mut s, bounds, value) }
+    if std.slice.cmp(value, s.mem.view_range(bounds + width, bounds + 2 * width)) == .Greater {
+        write_from(mut s, bounds + width, value)
+    }
+    let x = v.to_u64() % BLOCK
+    set_bit(mut s, head, x)
+    let at = block_value(s, head, width, x)
+    write_from(mut s, at, value)
+}
+priv fn start_block(mut s: Store, slot: u64, width: u64) {
+    let floor = block_floor(width)
+    let class = class_fitting(floor + 2 * width)
+    let head = take(mut s, class)
+    zero(mut s, head, CLASS_BYTES[class])
+    let values = class_fitting(block_part(width) * width)
+    for k in 0..BLOCK / block_part(width) {
+        let at = take(mut s, values)
+        w64(mut s, head + HEAD_VALUES + 8 * k, at + values)
+    }
+    // Bounds that hold nothing: the least at the top, the greatest at the bottom.
+    for i in 0..width { w8(mut s, head + floor + i, 0xFF) }
+    w64(mut s, slot, head + class)
+}
+
+priv fn clear_property(mut s: Store, v: u32, id: u64) -> bool {
+    let cell = property_cell(s, id)
+    if cell == 0 { return false }
+    let slot = block_slot(s, cell, v.to_u64() / BLOCK)
+    if slot == 0 || r64(s, slot) == 0 { return false }
+    let e = r64(s, slot)
+    let head = e & ~15
+    let x = v.to_u64() % BLOCK
+    if !block_has(s, head, x) { return false }
+    clear_bit(mut s, head, x)
+    if r64(s, head) | r64(s, head + 8) | r64(s, head + 16) | r64(s, head + 24) == 0 {
+        for k in 0..BLOCK / block_part(r32(s, cell)) {
+            let values = r64(s, head + HEAD_VALUES + 8 * k)
+            give(mut s, values % 16, values & ~15)
+        }
+        w64(mut s, slot, 0)
+        give(mut s, e % 16, head)
+    }
+    true
+}
+priv fn clear_properties(mut s: Store, v: u32) {
+    let root = r64(s, COLUMNS_AT)
+    if root == 0 { return }
+    for id in 0..r32(s, root + DECLARED) { clear_property(mut s, v, id) }
+}

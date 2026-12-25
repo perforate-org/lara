@@ -1,0 +1,55 @@
+namespace lara
+
+/// Numbers that look random and are the same on every run. A test on `std.Tape` runs on the VM, whose
+/// memory these graphs outgrow.
+priv struct Dice { state: u64 }
+@overflow(wrap)
+priv fn next_roll(mut d: Dice) -> u64 {
+    d.state += 0x9E37_79B9_7F4A_7C15
+    let z: u64 = d.state
+    z = (z ^ z >> 30) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ z >> 27) * 0x94D0_49BB_1331_11EB
+    z ^ z >> 31
+}
+priv fn roll(mut d: Dice, below: u64) -> u64 { next_roll(mut d) % below }
+
+test "extents taken and given back leave no page behind" {
+    let d = Dice { state: 1 }
+    let s = store_new()
+    let held: Vec<(u64, u64)> = []
+    for _ in 0..600 {
+        ensure(mut s, 4)?
+        if held.len() > 0 && roll(mut d, 3) == 0 {
+            let i = roll(mut d, held.len())
+            let gone = held.swap_remove(i)?
+            give(mut s, gone.0, gone.1)
+        } else {
+            let class = roll(mut d, 15)
+            let at = take(mut s, class)
+            zero(mut s, at, CLASS_BYTES[class])
+            held.push((class, at))
+        }
+    }
+    held.sort_by { a, b => a.1.cmp(b.1) }
+    for i in 1..held.len() {
+        assert held[i - 1].1 + CLASS_BYTES[held[i - 1].0] <= held[i].1
+    }
+    for x in held { give(mut s, x.0, x.1) }
+    // What is left is the page each class is still carving.
+    let carving: u64 = 0
+    for c in 0..CLASSES {
+        if field(s, F_SLAB_BUMPS + c) != 0 { carving += 1 }
+    }
+    assert field(s, F_MINTED) - 1 - field(s, F_FREE_COUNT) == carving
+}
+
+test "nodes over many pages have records of their own" {
+    let s = store_new()
+    assert grow_nodes(mut s, 1)? == 0
+    assert grow_nodes(mut s, 300)? == 1
+    assert grow_nodes(mut s, 140_000)? == 301
+    assert node_count(s) == 140_301
+    assert record_at(s, 1) - record_at(s, 0) == 32
+    assert record_at(s, 128) % PAGE == 0
+    assert s.node_pages.len() == 1097
+}

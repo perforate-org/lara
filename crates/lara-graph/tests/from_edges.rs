@@ -30,7 +30,13 @@ fn edges(count: u32, nodes: u32, labels: u16) -> Vec<(NodeId, NodeId, EdgeLabel)
 
 #[test]
 fn a_graph_from_edges_is_the_graph_of_the_edges_added_one_by_one() {
-    for (count, nodes, labels) in [(0, 1, 1), (1, 1, 1), (500, 40, 3), (4000, 16, 30)] {
+    for (count, nodes, labels) in [
+        (0, 1, 1),
+        (1, 1, 1),
+        (500, 40, 3),
+        (4000, 16, 30),
+        (30_000, 20_000, 2),
+    ] {
         let edges = edges(count, nodes, labels);
         let loaded = Graph::from_edges(edges.iter().copied()).unwrap();
         let mut added = Graph::new();

@@ -1,0 +1,311 @@
+// The bytes of a graph: one flat memory of 4096-byte pages, given out as whole pages or cut into
+// extents of fourteen sizes. Everything a graph holds is in this memory, so its bytes are its file.
+//
+//   page 0        the header: the magic, 84 counters and roots, the edge-label table's first part
+//   page 1..      whatever has been minted: node pages, extents, hub leaves, directories
+//
+// A page that is given back goes on a linked list and is taken from there before a new one is minted.
+namespace lara
+
+const PAGE: u64 = 4096
+/// Memory grows by this many pages at a time, the 64 KiB of a WebAssembly page.
+const GROW_PAGES: u64 = 16
+const MAX_PAGES: u64 = 0xFFFF_FFFF
+
+/// "LRA" and the layout's version, 1.
+const MAGIC: u64 = 0x0141_524C
+const LAYOUT_VERSION: u64 = 1
+
+// The header's counters, each a u64 at `8 + 8 * field`.
+const F_MINTED: u64 = 0
+const F_FREE_HEAD: u64 = 1
+const F_FREE_COUNT: u64 = 2
+const F_NODES: u64 = 3
+const F_NODE_ROOTS: u64 = 4
+const F_SLAB_HEADS: u64 = 36
+const F_SLAB_BUMPS: u64 = 50
+const F_SLAB_PAGES: u64 = 64
+const F_DIRECTED: u64 = 78
+const F_ENDS: u64 = 79
+const F_LOOPS: u64 = 80
+const F_STALE: u64 = 81
+const F_DELETING: u64 = 82
+const F_DELETED: u64 = 83
+
+/// Where the roots of the node-label postings and of the property columns are kept.
+const POSTINGS_AT: u64 = 1024
+const COLUMNS_AT: u64 = 1032
+
+/// The extent classes. Class 14 is a whole page.
+const CLASSES: u64 = 14
+const PAGE_CLASS: u64 = 14
+const CLASS_BYTES: [u64; 15] = [16, 32, 48, 64, 96, 128, 192, 256, 400, 512, 816, 1024, 1360, 2048, 4096]
+
+/// Why a graph refused a change.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// Every page id is taken.
+    AddressSpaceExhausted
+    /// Every node id is taken.
+    NodeIdsExhausted
+    /// A node is not in the graph.
+    UnknownNode
+    /// A node is deleted, or is being deleted.
+    Deleted
+    /// A value is not as wide as its label or its property declares.
+    WrongWidth
+    /// A value is not of the kind its label or its property declares.
+    WrongKind
+    /// A node has edges of as many labels and directions as it can hold.
+    TooManyKeys
+    /// A node has as many edges of one label and direction as it can hold.
+    BucketFull
+    /// A node would have more than 2047 labels.
+    TooManyLabels
+    /// Edges of the label were added with another width.
+    LabelInUse
+}
+
+priv struct Store {
+    mem: Vec<u8>
+    /// How many extents of each page are on a free list, so that a page free in full is seen.
+    freed: Vec<u16>
+    /// The number of every page of node records, in order.
+    node_pages: Vec<u32>
+    /// Room for the list of a record while it is laid out anew.
+    scratch: Vec<u8>
+}
+
+@inline
+priv fn r8(s: Store, at: u64) -> u64 { s.mem[at].to_u64() }
+@inline
+priv fn r16(s: Store, at: u64) -> u64 { std.bytes.load_u16_le(s.mem, at).to_u64() }
+@inline
+priv fn r32(s: Store, at: u64) -> u64 { std.bytes.load_u32_le(s.mem, at).to_u64() }
+@inline
+priv fn r64(s: Store, at: u64) -> u64 { std.bytes.load_u64_le(s.mem, at) }
+@inline
+priv fn w8(mut s: Store, at: u64, x: u64) { s.mem[at] = x.to_u8() }
+@inline
+priv fn w16(mut s: Store, at: u64, x: u64) { s.mem.put_u16_le(at, x.to_u16()) }
+@inline
+priv fn w32(mut s: Store, at: u64, x: u64) { s.mem.put_u32_le(at, x.to_u32()) }
+@inline
+priv fn w64(mut s: Store, at: u64, x: u64) { s.mem.put_u64_le(at, x) }
+
+@inline
+priv fn write_from(mut s: Store, at: u64, bytes: [u8]) {
+    if bytes.len() > 0 { s.mem.copy_from_slice(at, bytes, 0, bytes.len()) }
+}
+@inline
+priv fn move_bytes(mut s: Store, to: u64, from: u64, count: u64) {
+    if count > 0 { s.mem.copy_within(to, from, count) }
+}
+priv fn zero(mut s: Store, at: u64, count: u64) {
+    std.slice.fill(mut s.mem.slice_mut(at, at + count), 0u8)
+}
+
+@inline
+priv fn field(s: Store, f: u64) -> u64 { r64(s, 8 + 8 * f) }
+@inline
+priv fn set_field(mut s: Store, f: u64, x: u64) { w64(mut s, 8 + 8 * f, x) }
+@inline
+priv fn field_up(mut s: Store, f: u64, by: u64) {
+    let x = field(s, f) + by
+    set_field(mut s, f, x)
+}
+@inline
+priv fn field_down(mut s: Store, f: u64, by: u64) {
+    let x = field(s, f) - by
+    set_field(mut s, f, x)
+}
+
+priv fn store_new() -> Store {
+    let s = Store {
+        mem: Vec.zeroed_u8(GROW_PAGES * PAGE), freed: Vec.filled(GROW_PAGES, 0u16), node_pages: [], scratch: []
+    }
+    w64(mut s, 0, MAGIC)
+    set_field(mut s, F_MINTED, 1)
+    s
+}
+
+/// Makes sure that `count` more pages can be taken, so that a change begun is a change finished.
+priv fn ensure(mut s: Store, count: u64) fails { Error } {
+    let backed = s.mem.len() / PAGE
+    let spare = field(s, F_FREE_COUNT) + backed - field(s, F_MINTED)
+    if spare >= count { return }
+    let more = (count - spare + GROW_PAGES - 1) / GROW_PAGES * GROW_PAGES
+    if backed + more > MAX_PAGES { fail Error.AddressSpaceExhausted }
+    let len = (backed + more) * PAGE
+    if len > s.mem.cap() {
+        // By half again, since each growth copies what is there.
+        let spare_bytes = len - s.mem.len() + s.mem.len() / 2
+        s.mem.reserve_u8(spare_bytes)
+    }
+    s.mem.resize_u8(len, 0)
+    s.freed.reserve(more)
+    while s.freed.len() < backed + more { s.freed.push(0u16) }
+}
+
+/// The offset of a page that is the caller's, holding whatever it held. Room was made with `ensure`.
+priv fn take_page(mut s: Store) -> u64 {
+    let head = field(s, F_FREE_HEAD)
+    if head != 0 {
+        let next = r32(s, head * PAGE)
+        set_field(mut s, F_FREE_HEAD, next)
+        field_down(mut s, F_FREE_COUNT, 1)
+        return head * PAGE
+    }
+    let page = field(s, F_MINTED)
+    assert (page + 1) * PAGE <= s.mem.len()
+    set_field(mut s, F_MINTED, page + 1)
+    page * PAGE
+}
+
+priv fn take_blank_page(mut s: Store) -> u64 {
+    let at = take_page(mut s)
+    zero(mut s, at, PAGE)
+    at
+}
+
+priv fn give_page(mut s: Store, at: u64) {
+    let head = field(s, F_FREE_HEAD)
+    w32(mut s, at, head)
+    set_field(mut s, F_FREE_HEAD, at / PAGE)
+    field_up(mut s, F_FREE_COUNT, 1)
+}
+
+/// The smallest class of at least `bytes` bytes, which are at most a page's.
+priv fn class_fitting(bytes: u64) -> u64 {
+    loop (c: u64 = 0) {
+        if CLASS_BYTES[c] >= bytes { break c }
+        continue(c + 1)
+    }
+}
+
+/// The bytes of a page before its first extent. Where there are any, the pages of the class are
+/// linked through them, so that a page free in full can be found and unlinked.
+@inline
+priv fn front_bytes(class: u64) -> u64 { PAGE % CLASS_BYTES[class] }
+
+priv fn take(mut s: Store, class: u64) -> u64 {
+    if class == PAGE_CLASS { return take_page(mut s) }
+    let head = field(s, F_SLAB_HEADS + class)
+    if head != 0 {
+        let next = r64(s, head)
+        set_field(mut s, F_SLAB_HEADS + class, next)
+        s.freed[head / PAGE] -= 1
+        return head
+    }
+    let at = field(s, F_SLAB_BUMPS + class)
+    if at == 0 {
+        let page = take_page(mut s)
+        s.freed[page / PAGE] = 0
+        if front_bytes(class) > 0 { link_front(mut s, class, page) }
+        at = page + front_bytes(class)
+    }
+    let after = at + CLASS_BYTES[class]
+    set_field(mut s, F_SLAB_BUMPS + class, if after % PAGE == 0 { 0 } else { after })
+    at
+}
+
+priv fn give(mut s: Store, class: u64, at: u64) {
+    if class == PAGE_CLASS {
+        give_page(mut s, at)
+        return
+    }
+    let head = field(s, F_SLAB_HEADS + class)
+    w64(mut s, at, head)
+    w64(mut s, at + 8, 0)
+    if head != 0 { w64(mut s, head + 8, at) }
+    set_field(mut s, F_SLAB_HEADS + class, at)
+    let page = at / PAGE
+    s.freed[page] += 1
+    if s.freed[page] == PAGE / CLASS_BYTES[class] { release_page(mut s, class, page * PAGE) }
+}
+
+/// Takes every extent of `page` off its free list and gives the page back.
+priv fn release_page(mut s: Store, class: u64, page: u64) {
+    let size = CLASS_BYTES[class]
+    let at = page + front_bytes(class)
+    while at < page + PAGE {
+        let next = r64(s, at)
+        if field(s, F_SLAB_HEADS + class) == at {
+            set_field(mut s, F_SLAB_HEADS + class, next)
+        } else {
+            let prior = r64(s, at + 8)
+            w64(mut s, prior, next)
+            if next != 0 { w64(mut s, next + 8, prior) }
+        }
+        at += size
+    }
+    if front_bytes(class) > 0 { unlink_front(mut s, class, page) }
+    s.freed[page / PAGE] = 0
+    give_page(mut s, page)
+}
+
+priv fn link_front(mut s: Store, class: u64, page: u64) {
+    let head = field(s, F_SLAB_PAGES + class)
+    w64(mut s, page, 0)
+    w64(mut s, page + 8, head)
+    if head != 0 { w64(mut s, head, page) }
+    set_field(mut s, F_SLAB_PAGES + class, page)
+}
+
+priv fn unlink_front(mut s: Store, class: u64, page: u64) {
+    let prior = r64(s, page)
+    let next = r64(s, page + 8)
+    if prior == 0 { set_field(mut s, F_SLAB_PAGES + class, next) } else { w64(mut s, prior + 8, next) }
+    if next != 0 { w64(mut s, next, prior) }
+}
+
+// The table of nodes: 32 bytes for each, 128 to a page, their pages listed in table pages and those
+// in root pages, up to 32 of which the header names.
+
+const RECORD: u64 = 32
+const PER_NODE_PAGE: u64 = 128
+const FANOUT: u64 = 1024
+const NODE_ROOTS: u64 = 32
+const MAX_NODES: u64 = 0xFFFF_FFFF
+
+@inline
+priv fn node_count(s: Store) -> u64 { field(s, F_NODES) }
+
+@inline
+priv fn record_at(s: Store, node: u32) -> u64 {
+    let n = node.to_u64()
+    s.node_pages[n / PER_NODE_PAGE].to_u64() * PAGE + n % PER_NODE_PAGE * RECORD
+}
+
+priv fn pages_for(count: u64, each: u64) -> u64 { (count + each - 1) / each }
+
+/// Adds `count` nodes without edges and says the first one's id.
+priv fn grow_nodes(mut s: Store, count: u64) -> u64 fails { Error } {
+    let first = node_count(s)
+    if count > MAX_NODES - first { fail Error.NodeIdsExhausted }
+    let have = s.node_pages.len()
+    let want = pages_for(first + count, PER_NODE_PAGE)
+    let tables = pages_for(want, FANOUT)
+    let new_tables = tables - pages_for(have, FANOUT)
+    let new_roots = pages_for(tables, FANOUT) - pages_for(pages_for(have, FANOUT), FANOUT)
+    ensure(mut s, want - have + new_tables + new_roots)?
+    for k in have..want {
+        let t = k / FANOUT
+        let root_field = F_NODE_ROOTS + t / FANOUT
+        if k % FANOUT == 0 {
+            if t % FANOUT == 0 {
+                let root = take_blank_page(mut s)
+                set_field(mut s, root_field, root / PAGE)
+            }
+            let table = take_blank_page(mut s)
+            let at = field(s, root_field) * PAGE + 4 * (t % FANOUT)
+            w32(mut s, at, table / PAGE)
+        }
+        let page = take_blank_page(mut s)
+        let table = r32(s, field(s, root_field) * PAGE + 4 * (t % FANOUT))
+        w32(mut s, table * PAGE + 4 * (k % FANOUT), page / PAGE)
+        s.node_pages.push((page / PAGE).to_u32())
+    }
+    set_field(mut s, F_NODES, first + count)
+    first
+}

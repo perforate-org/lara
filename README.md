@@ -19,6 +19,9 @@ value of up to 32 bytes; parallel edges are a multiset. Nodes carry any set of `
 **Status**: 0.1, not yet on crates.io, and not yet used in production. The persistent layout is
 settled, but may still change before a release; see [Persistent layout](#persistent-layout).
 
+[`blood/`](blood/README.md) holds an experiment: the same graph written in
+[Blood](https://blood-lang.org/), which reads and writes the same files.
+
 ## Install
 
 ```toml

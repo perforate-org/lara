@@ -1,0 +1,518 @@
+// Opening the bytes of a graph. Every byte is checked before it is trusted: each page and extent is
+// claimed by one owner, each part is laid as this library lays it, and the two ends of every edge
+// say the same. Bytes that pass can be read and changed without another check.
+namespace lara
+
+/// Why bytes were not opened.
+@derive(Copy, Eq, Show)
+pub enum OpenError {
+    /// The bytes do not begin as a graph's do.
+    NotAGraph
+    /// They are of a layout that this library does not read.
+    UnsupportedVersion { version: u64 }
+    /// What they say does not hold together.
+    Damaged
+}
+
+/// Whose 16 bytes each are: a bit is set once something has claimed them.
+priv struct Claims { words: Vec<u64> }
+
+/// Claims bytes that nothing else has.
+priv fn claim(mut c: Claims, at: u64, len: u64) fails { OpenError } {
+    let end = c.words.len() * 1024
+    ok(at % 16 == 0 && at <= end && len <= end - at)?
+    for u in at / 16..(at + len) / 16 {
+        let bit = 1u64 << (u % 64)
+        ok(c.words[u / 64] & bit == 0)?
+        c.words[u / 64] |= bit
+    }
+}
+priv fn claim_page(mut c: Claims, page: u64) -> u64 fails { OpenError } {
+    ok(page != 0 && page <= MAX_PAGES)?
+    claim(mut c, page * PAGE, PAGE)?
+    page * PAGE
+}
+priv fn claim_extent(mut c: Claims, class: u64, at: u64, need: u64) fails { OpenError } {
+    ok(class <= PAGE_CLASS && (class < PAGE_CLASS || at % PAGE == 0))?
+    ok(need <= CLASS_BYTES[class])?
+    claim(mut c, at, CLASS_BYTES[class])?
+}
+@inline
+priv fn ok(holds: bool) fails { OpenError } { if !holds { fail OpenError.Damaged } }
+
+/// Opens a graph on its bytes, those of `Graph.to_bytes` or of a file that the Rust crate saved.
+pub fn Graph.open(move bytes: Vec<u8>) -> Graph fails { OpenError } {
+    if bytes.len() < PAGE || r64_of(bytes, 0) & 0xFF_FFFF != MAGIC & 0xFF_FFFF { fail OpenError.NotAGraph }
+    let version = r64_of(bytes, 0) >> 24 & 0xFF
+    if version != LAYOUT_VERSION { fail OpenError.UnsupportedVersion { version } }
+    ok(r64_of(bytes, 0) == MAGIC && bytes.len() % (GROW_PAGES * PAGE) == 0)?
+    let backed = bytes.len() / PAGE
+    let g = Graph { store: Store { mem: move bytes, freed: Vec.filled(backed, 0u16), node_pages: [], scratch: [] } }
+    let c = Claims { words: Vec.filled(backed * 4, 0u64) }
+    check_pages(g.store, mut c, backed)?
+    check_slabs(mut g.store, mut c)?
+    check_node_table(mut g.store, mut c)?
+    for k in 0..16 {
+        let page = r32(g.store, LABEL_PAGES_AT + 4 * k)
+        if page != 0 { claim_page(mut c, page)? }
+    }
+    check_postings(g.store, mut c)?
+    check_columns(g.store, mut c)?
+    check_records(mut g.store, mut c)?
+    g
+}
+priv fn r64_of(bytes: Vec<u8>, at: u64) -> u64 { std.bytes.load_u64_le(bytes, at) }
+
+priv fn check_pages(s: Store, mut c: Claims, backed: u64) fails { OpenError } {
+    let minted = field(s, F_MINTED)
+    ok(minted >= 1 && minted <= backed)?
+    claim(mut c, 0, PAGE)?
+    // Nothing is laid past the last page minted.
+    claim(mut c, minted * PAGE, (backed - minted) * PAGE)?
+    let next = field(s, F_FREE_HEAD)
+    let count: u64 = 0
+    while next != 0 {
+        claim_page(mut c, next)?
+        next = r32(s, next * PAGE)
+        count += 1
+    }
+    ok(count == field(s, F_FREE_COUNT))?
+}
+
+priv fn check_slabs(mut s: Store, mut c: Claims) fails { OpenError } {
+    for class in 0..CLASSES {
+        let size = CLASS_BYTES[class]
+        let prior: u64 = 0
+        let at = field(s, F_SLAB_HEADS + class)
+        while at != 0 {
+            claim(mut c, at, size)?
+            ok(prior == 0 || r64(s, at + 8) == prior)?
+            s.freed[at / PAGE] += 1
+            prior = at
+            at = r64(s, at)
+        }
+        let bump = field(s, F_SLAB_BUMPS + class)
+        if bump != 0 {
+            let rest = PAGE - bump % PAGE
+            ok(bump >= PAGE && rest % size == 0)?
+            claim(mut c, bump, rest)?
+        }
+        prior = 0
+        let page = field(s, F_SLAB_PAGES + class)
+        ok(page == 0 || front_bytes(class) > 0)?
+        while page != 0 {
+            ok(page % PAGE == 0)?
+            claim(mut c, page, front_bytes(class))?
+            ok(r64(s, page) == prior)?
+            prior = page
+            page = r64(s, page + 8)
+        }
+    }
+}
+
+priv fn check_node_table(mut s: Store, mut c: Claims) fails { OpenError } {
+    let count = node_count(s)
+    ok(count <= MAX_NODES)?
+    let pages = pages_for(count, PER_NODE_PAGE)
+    let table: u64 = 0
+    for k in 0..pages {
+        let t = k / FANOUT
+        if k % FANOUT == 0 {
+            let root = field(s, F_NODE_ROOTS + t / FANOUT)
+            if t % FANOUT == 0 { claim_page(mut c, root)? }
+            table = claim_page(mut c, r32(s, root * PAGE + 4 * (t % FANOUT)))?
+        }
+        let page = r32(s, table + 4 * (k % FANOUT))
+        claim_page(mut c, page)?
+        s.node_pages.push(page.to_u32())
+    }
+    if count % PER_NODE_PAGE != 0 {
+        let last = s.node_pages[pages - 1].to_u64() * PAGE
+        check_blank(s, last + count % PER_NODE_PAGE * RECORD, last + PAGE)?
+    }
+}
+priv fn check_blank(s: Store, from: u64, to: u64) fails { OpenError } {
+    for at in from..to { ok(s.mem[at] == 0)? }
+}
+
+/// An edge as one of its ends keeps it: the source's end first, whichever keeps it.
+@derive(Copy)
+priv struct Half {
+    source: u32
+    target: u32
+    label: u32
+    value: u64
+}
+
+/// The two halves of every edge, to be held against each other once all are read.
+priv struct Halves {
+    out: Vec<Half>
+    into: Vec<Half>
+    both: Vec<Half>
+    /// The values' bytes, one after another.
+    values: Vec<u8>
+}
+
+priv fn check_records(mut s: Store, mut c: Claims) fails { OpenError } {
+    let halves = Halves { out: [], into: [], both: [], values: [] }
+    let labeled: Vec<u64> = Vec.filled(65536, 0u64)
+    let marked: [u64; 3] = [0u64; 3]
+    for n in 0..node_count(s) {
+        let v = n.to_u32()
+        let rec = record_at(s, v)
+        check_node_labels(s, mut c, v, mut labeled)?
+        let mark = r8(s, rec + MARK)
+        ok(mark <= MARK_DELETED)?
+        marked[mark] += 1
+        check_list(s, mut c, rec)?
+        let last: u64 = 0
+        let places = all_places(s, rec)
+        for i in 0..places.len() {
+            let rank = head_rank(s, places[i].at)
+            ok(rank % 4 <= UNDIRECTED && label_used(s, rank / 4))?
+            ok(i == 0 || rank > last)?
+            last = rank
+            let count = check_bucket(s, mut c, places[i], v, mut halves)?
+            // The Rust crate can leave a bucket of no edges in the record of a deleted node.
+            ok(mark != MARK_DELETED || count == 0)?
+        }
+    }
+    for l in 0..65536 { ok(labeled[l] == count_listed(s, NodeLabel { id: l.to_u16() }))? }
+
+    let edges = halves.out.len()
+    let ends = halves.both.len()
+    let loops: u64 = 0
+    for h in halves.both { if h.source == h.target { loops += 1 } }
+    let mirrored: Vec<Half> = Vec.with_capacity(ends)
+    for h in halves.both { mirrored.push(Half { source: h.target, target: h.source, ..h }) }
+    let out = std.mem.take(mut halves.out)
+    let into = std.mem.take(mut halves.into)
+    let both = std.mem.take(mut halves.both)
+    check_same(s, mut out, mut into, halves.values)?
+    check_same(s, mut both, mut mirrored, halves.values)?
+
+    ok(field(s, F_STALE) <= 1)?
+    if field(s, F_STALE) == 0 {
+        ok(field(s, F_DIRECTED) == edges && field(s, F_ENDS) == ends && field(s, F_LOOPS) == loops)?
+        ok(field(s, F_DELETING) == marked[1] && field(s, F_DELETED) == marked[2])?
+    }
+    // Counts that whoever wrote the bytes did not finish are now known.
+    set_field(mut s, F_STALE, 0)
+    set_field(mut s, F_DIRECTED, edges)
+    set_field(mut s, F_ENDS, ends)
+    set_field(mut s, F_LOOPS, loops)
+    set_field(mut s, F_DELETING, marked[1])
+    set_field(mut s, F_DELETED, marked[2])
+}
+
+priv fn half_value(values: Vec<u8>, h: Half, width: u64) -> [u8] { values.view_range(h.value, h.value + width) }
+/// Compares two edges of one source by label, by target and then by value.
+@inline
+priv fn half_cmp(a: Half, b: Half, values: Vec<u8>, widths: Vec<u64>) -> Ordering {
+    let x = a.label.to_u64() << 32 | a.target.to_u64()
+    let y = b.label.to_u64() << 32 | b.target.to_u64()
+    if x != y { return x.cmp(y) }
+    let width = widths[a.label.to_u64()]
+    if width == 0 { return .Equal }
+    std.slice.cmp(half_value(values, a, width), half_value(values, b, width))
+}
+/// Puts the edges in order: by source, by counting, and then those of each source.
+priv fn arrange(mut all: Vec<Half>, nodes: u64, values: Vec<u8>, widths: Vec<u64>) {
+    if all.len() == 0 { return }
+    let ends: Vec<u64> = Vec.filled(nodes + 1, 0u64)
+    for h in all { ends[h.source.to_u64() + 1] += 1 }
+    for n in 0..nodes { ends[n + 1] += ends[n] }
+    let out: Vec<Half> = Vec.filled(all.len(), all[0])
+    for h in all {
+        let n = h.source.to_u64()
+        out[ends[n]] = h
+        ends[n] += 1
+    }
+    let from: u64 = 0
+    for n in 0..nodes {
+        let to = ends[n]
+        let rising = for i in from + 1..to {
+            if half_cmp(out[i - 1], out[i], values, widths) == .Greater { break false }
+        } else { true }
+        if !rising { std.slice.sort_unstable_by(mut out.slice_mut(from, to)) { x, y => half_cmp(x, y, values, widths) } }
+        from = to
+    }
+    all = move out
+}
+/// Checks that both ends keep the same edges, between nodes that there are.
+priv fn check_same(s: Store, mut a: Vec<Half>, mut b: Vec<Half>, values: Vec<u8>) fails { OpenError } {
+    ok(a.len() == b.len())?
+    let widths: Vec<u64> = []
+    for l in 0..65536u64 { widths.push(label_width(s, l)) }
+    arrange(mut a, node_count(s), values, widths)
+    arrange(mut b, node_count(s), values, widths)
+    for i in 0..a.len() {
+        ok(a[i].source == b[i].source && half_cmp(a[i], b[i], values, widths) == .Equal)?
+    }
+}
+
+/// Checks the record's form and what it points at for its heads, so that the heads can be read.
+priv fn check_list(s: Store, mut c: Claims, rec: u64) fails { OpenError } {
+    if shape_of(s, rec) != 3 {
+        ok(r8(s, rec) <= 2)?
+        return
+    }
+    if is_tree(s, rec) {
+        let dir = r64(s, rec + 8)
+        let leaves = r16(s, rec + 16)
+        ok(dir % PAGE == 0 && leaves > 0 && leaves <= TREE_LEAVES)?
+        claim_page(mut c, dir / PAGE)?
+        let total: u64 = 0
+        for k in 0..leaves {
+            let leaf = claim_page(mut c, tree_leaf(s, dir, k) / PAGE)?
+            let count = tree_word(s, dir, k) >> 24
+            ok(count > 0 && count <= LIST_MOST && tree_word(s, dir, k) & 0xFF_FFFF == head_rank(s, leaf))?
+            total += count
+        }
+        ok(total == r32(s, rec + 4))?
+        return
+    }
+    let count = r8(s, rec + 1)
+    let class = r8(s, rec + 2)
+    let base = list_base(s, rec)
+    let used = r64(s, rec + 16) >> 40
+    ok(count > 0 && count <= LIST_MOST && used >= list_prefix(count))?
+    claim_extent(mut c, class, base, used)?
+    let hints = r64(s, rec) >> 24 | r64(s, rec + 8) >> 40 << 40
+    let sizes = r64(s, rec + 16)
+    let at = base + list_prefix(count)
+    for i in 0..count {
+        let len = r8(s, base + i)
+        ok(len >= HEAD_NAME && len <= HEAD_FULL && at + len <= base + used)?
+        let hint = head_rank(s, at) & 0xFF
+        if i < HINTS {
+            ok(hints >> (8 * i) & 0xFF == hint && sizes >> (5 * i) & 0x1F == len)?
+        } else {
+            ok(r8(s, base + count + i - HINTS) == hint)?
+        }
+        at += len
+    }
+    ok(at == base + used)?
+}
+
+/// Checks a bucket, keeps its edges to be held against those of their other ends, and counts them.
+priv fn check_bucket(s: Store, mut c: Claims, p: Place, v: u32, mut halves: Halves) -> u64 fails { OpenError } {
+    let rank = head_rank(s, p.at)
+    let width = label_width(s, rank / 4)
+    let info = r8(s, p.at + 2)
+    if info >> 2 & 3 < 2 {
+        let count = info >> 4
+        let long = info >> 2 & 3 == 0
+        ok(count <= (p.len - HEAD_NAME) / (id_bytes(long) + width) && (count > 0 || !long) && count <= MAX_INLINE)?
+    } else {
+        ok(p.len >= HEAD_COMPACT)?
+        if info >> 2 & 3 == 2 { ok(info >> 4 <= 1)? } else { ok(info >> 4 <= 6)? }
+    }
+    let h = head_at(s, p)
+    match h.tier {
+        .Inline => (),
+        .Array => {
+            claim_extent(mut c, h.class, h.at, 0)?
+            ok(h.count <= array_cap(h.class, h.long, width))?
+        }
+        .Hub => check_hub(s, mut c, h, width)?,
+    }
+    let run = bucket_run(s, h, width)
+    ok(run.ids.len() == h.count)?
+    let from = halves.values.len()
+    halves.values.push_bytes(run.vals)
+    for i in 0..run.ids.len() {
+        let other = run.ids[i]
+        ok(i == 0 || run.ids[i - 1] <= other)?
+        ok(other < node_count(s))?
+        let incoming = rank % 4 == INCOMING
+        let half = Half {
+            source: if incoming { other } else { v }, target: if incoming { v } else { other }, label: (rank / 4).to_u32(),
+            value: from + i * width,
+        }
+        if incoming { halves.into.push(half) } else if rank % 4 == OUTGOING { halves.out.push(half) } else { halves.both.push(half) }
+    }
+    h.count
+}
+
+priv fn check_hub(s: Store, mut c: Claims, h: Head, width: u64) fails { OpenError } {
+    let top = h.at
+    if top % PAGE != 0 {
+        if top % PAGE == LEAF_BODY { claim(mut c, top - LEAF_BODY, PAGE)? } else {
+            claim_extent(mut c, seat_class(top), top - top % 16, 0)?
+        }
+    } else {
+        claim(mut c, top, PAGE)?
+    }
+    let level = dir_level(s, top)
+    ok(level <= 2 && (level == 0 || top % PAGE == 0))?
+    ok(dir_len(s, top) >= 1 && dir_len(s, top) <= seat_room(top))?
+    let dirs: Vec<u64> = [top]
+    let l = level
+    while l > 0 {
+        let below: Vec<u64> = []
+        for d in 0..dirs.len() {
+            let prior: u64 = 0
+            for k in 0..dir_len(s, dirs[d]) {
+                let e = read_entry(s, dirs[d], k)
+                claim_page(mut c, e.leaf / PAGE)?
+                ok(dir_level(s, e.leaf) == l - 1 && dir_len(s, e.leaf) >= 1 && dir_len(s, e.leaf) <= DIR_MOST)?
+                ok(e.fence == (if d == 0 && k == 0 { 0 } else { read_entry(s, e.leaf, 0).fence }))?
+                ok(e.fence >= prior)?
+                prior = e.fence
+                below.push(e.leaf)
+            }
+        }
+        dirs = move below
+        l -= 1
+    }
+    let fence: u64 = 0
+    let most: u64 = 0
+    let total: u64 = 0
+    for d in dirs {
+        for k in 0..dir_len(s, d) {
+            let e = read_entry(s, d, k)
+            if top % PAGE == LEAF_BODY && k == 0 { ok(e.leaf == top - LEAF_BODY)? } else { claim_page(mut c, e.leaf / PAGE)? }
+            ok(e.sorted + e.tail <= leaf_cap(e.long, width))?
+            ok(e.fence >= fence && e.fence >= most)?
+            fence = e.fence
+            for i in 0..e.sorted + e.tail {
+                let id = read_id(s, e.leaf, e.long, i)
+                ok(id >= fence)?
+                ok(i == 0 || i >= e.sorted || read_id(s, e.leaf, e.long, i - 1) <= id)?
+                if id > most { most = id }
+            }
+            total += e.sorted + e.tail
+        }
+    }
+    ok(total == h.count)?
+}
+
+priv fn check_node_labels(s: Store, mut c: Claims, v: u32, mut labeled: Vec<u64>) fails { OpenError } {
+    let word = read_word(s, v)
+    if word & 1 == 1 {
+        let count = word >> 5 & 0x7FF
+        claim_extent(mut c, word >> 1 & 15, (word >> 16) * 16, 2 * count)?
+    } else {
+        ok(word == 0 || word >> 1 & 7 != 0)?
+    }
+    let ls = labels_of(s, v)
+    for i in 0..ls.len() {
+        ok(i == 0 || ls[i - 1] < ls[i])?
+        ok(postings_have(s, ls[i], v))?
+        labeled[ls[i].id.to_u64()] += 1
+    }
+}
+priv fn count_listed(s: Store, label: NodeLabel) -> u64 {
+    let cell = postings_cell(s, label)
+    if cell == 0 { 0 } else { r32(s, cell) }
+}
+
+priv fn check_postings(s: Store, mut c: Claims) fails { OpenError } {
+    let root = r64(s, POSTINGS_AT)
+    if root == 0 { return }
+    ok(root % PAGE == 0)?
+    claim(mut c, root, PAGE)?
+    for d in 0..1024 {
+        if r32(s, root + 4 * d) == 0 { continue }
+        let dir = claim_page(mut c, r32(s, root + 4 * d))?
+        for j in 0..64 {
+            let cell = dir + 64 * j
+            if r32(s, cell + 60) != 0 { claim_page(mut c, r32(s, cell + 60))? }
+            let total: u64 = 0
+            for t in 0..256u64 {
+                let table = postings_table(s, cell, t)
+                if table == 0 { continue }
+                claim(mut c, table, PAGE)?
+                for k in 0..CHUNKS { total += check_chunk(s, mut c, r64(s, table + 8 * k))? }
+            }
+            ok(total == r32(s, cell))?
+        }
+    }
+}
+priv fn check_chunk(s: Store, mut c: Claims, e: u64) -> u64 fails { OpenError } {
+    let count = entry_count(e)
+    if count == 0 { return 0 }
+    if entry_class(e) == BITMAP {
+        ok(entry_place(e) % PAGE == 0)?
+        claim(mut c, entry_place(e), PAGE)?
+    } else {
+        ok(count <= LIST_LONGEST)?
+        claim_extent(mut c, entry_class(e), entry_place(e), 2 * count)?
+    }
+    let members = chunk_members(s, e)
+    ok(members.len() == count)?
+    for i in 0..count { ok(members[i] < CHUNK && (i == 0 || members[i - 1] < members[i]))? }
+    count
+}
+
+priv fn check_columns(s: Store, mut c: Claims) fails { OpenError } {
+    let root = r64(s, COLUMNS_AT)
+    if root == 0 { return }
+    ok(root % PAGE == 0)?
+    claim(mut c, root, PAGE)?
+    ok(r32(s, root + DECLARED) <= 65536)?
+    for d in 0..256 {
+        if r32(s, root + 4 * d) == 0 { continue }
+        let dir = claim_page(mut c, r32(s, root + 4 * d))?
+        for j in 0..256 {
+            let cell = dir + 16 * j
+            let width = r32(s, cell)
+            if width == 0 {
+                ok(r32(s, cell + 4) == 0 && r32(s, cell + 8) == 0)?
+                continue
+            }
+            ok(width <= WIDEST && 256 * d + j < r32(s, root + DECLARED))?
+            if r32(s, cell + 8) != 0 { claim_page(mut c, r32(s, cell + 8))? }
+            for i in 0..32 {
+                let index = property_index(s, cell, i)
+                if index == 0 { continue }
+                claim(mut c, index, PAGE)?
+                for t in 0..TABLES {
+                    if r32(s, index + 4 * t) == 0 { continue }
+                    let table = claim_page(mut c, r32(s, index + 4 * t))?
+                    for k in 0..BLOCKS { check_block(s, mut c, width, r64(s, table + 8 * k))? }
+                }
+            }
+        }
+    }
+}
+priv fn check_block(s: Store, mut c: Claims, width: u64, e: u64) fails { OpenError } {
+    if e == 0 { return }
+    let head = e & ~15
+    let floor = block_floor(width)
+    claim_extent(mut c, e % 16, head, floor + 2 * width)?
+    for k in 0..BLOCK / block_part(width) {
+        let values = r64(s, head + HEAD_VALUES + 8 * k)
+        claim_extent(mut c, values % 16, values & ~15, block_part(width) * width)?
+    }
+    let low = s.mem.view_range(head + floor, head + floor + width)
+    let high = s.mem.view_range(head + floor + width, head + floor + 2 * width)
+    for x in 0..BLOCK {
+        if !block_has(s, head, x) { continue }
+        let at = block_value(s, head, width, x)
+        let value = s.mem.view_range(at, at + width)
+        ok(std.slice.cmp(low, value) != .Greater && std.slice.cmp(value, high) != .Greater)?
+    }
+}
+
+/// How many bytes the graph takes, which are as many as its file's.
+pub fn Graph.byte_len(g: Graph) -> u64 { g.store.mem.len() }
+/// The graph's bytes, as `open` and the Rust crate's `Graph::read_from` take them.
+pub fn Graph.to_bytes(g: Graph) -> Vec<u8> { g.store.mem.clone() }
+
+/// Why a file was not loaded.
+@derive(Eq, Show)
+pub enum LoadError {
+    Io(std.sys.IoError)
+    Open(OpenError)
+}
+
+/// Writes the graph to a file: after a crash it holds what it held or the whole graph.
+pub fn Graph.save(g: Graph, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, g.store.mem)?
+}
+pub fn Graph.load(path: str) -> Graph needs { std.sys.Fs } fails { LoadError } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { e => fail LoadError.Io(e) }
+    try { Graph.open(move bytes)? } catch { e => fail LoadError.Open(e) }
+}
