@@ -952,7 +952,7 @@ impl Bucket {
     }
 
     /// The bytes a packed entry needs for the bucket to take `more` edges, when its place has
-    /// too few: an inline head in a packed list grows before it spills.
+    /// too few: an inline head in a packed list grows to an array head's size before it spills.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             width.size() <= MAX_WIDTH,
@@ -985,8 +985,8 @@ impl Bucket {
     }
 
     /// The bytes to give the entry of an inline bucket in a packed list that lacks the room for
-    /// an edge more: room for one more past that while the head holds them inline, so that half
-    /// as many entries move.
+    /// an edge more: room for one more past that, inline or in an array, so that half as many
+    /// entries move.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             width.size() <= MAX_WIDTH,
@@ -1011,24 +1011,20 @@ impl Bucket {
             self.head.lemma_count_tier();
             self.head.lemma_takes_coming(width, Ids::holding_spec(target), coming);
         }
-        let size = self.wants(width, (1, coming))?;
-        let most = u64::from(Slot::Full.cap(coming, width.len()));
-        if u64::from(self.count()) + 2 <= most {
-            let roomier = self.head.fit(width, (2, coming));
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if roomier < 11 {
-                    self.head.lemma_takes_fewer(width, (2, coming), (1, coming), roomier as int);
-                }
+        let _lacking = self.wants(width, (1, coming))?;
+        let size = self.head.fit(width, (2, coming));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if size < 11 {
+                self.head.lemma_takes_fewer(width, (2, coming), (1, coming), size as int);
             }
-            Some(roomier)
-        } else {
-            Some(size)
         }
+        Some(size)
     }
 
     /// The bytes to give the entry of an inline bucket in a packed list that removals left with
-    /// room for two edges more or more: room for one more, as a list laid anew gives it.
+    /// room for three edges more or more: room for two more, as [`Self::widening`] gives it before
+    /// the edge that asked for it, so that an edge added and removed again moves nothing.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             width.size() <= MAX_WIDTH,
@@ -1052,7 +1048,13 @@ impl Bucket {
         let Place::Packed { size, .. } = self.place else {
             return None;
         };
-        let fit = self.head.fit(width, (1, ids));
+        let fit = self.head.fit(width, (2, ids));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if fit < 11 {
+                self.head.lemma_takes_fewer(width, (2, ids), (1, ids), fit as int);
+            }
+        }
         if fit < size { Some(fit) } else { None }
     }
 

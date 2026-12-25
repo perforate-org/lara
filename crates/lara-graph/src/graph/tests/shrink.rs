@@ -424,6 +424,45 @@ fn shrinking_lists_move_to_smaller_extents() {
     }
 }
 
+/// The bytes that the head of `node`'s edges out of `kind` takes in the node's packed list.
+fn entry_size(g: &Graph, node: NodeId, kind: u16) -> u8 {
+    let bucket = g
+        .bucket(node, Key::new(label(kind), Direction::Outgoing))
+        .unwrap();
+    let (_, size, _) = bucket.place_of_packed().unwrap();
+    size
+}
+
+/// A bucket in a list leaves its head once it needs more bytes there than an array's head takes, and
+/// an edge added and removed again leaves its entry as it was, so that the list stays where it is.
+#[test]
+fn heads_in_a_list_stay_as_small_as_an_arrays() {
+    const ARRAYS: u8 = 11;
+    const FAR: u32 = 70_000;
+    let mut g = Graph::new();
+    g.add_nodes_inner(FAR + 100).unwrap();
+    // Targets of two bytes each, then of four.
+    for (at, first) in [(0, 10), (1, FAR)] {
+        for kind in 0..3 {
+            g.add_edge_inner(node(at), label(kind), node(first))
+                .unwrap();
+        }
+        for more in 1..12 {
+            let other = node(first + more);
+            g.add_edge_inner(node(at), label(1), other).unwrap();
+            let size = entry_size(&g, node(at), 1);
+            assert!(size <= ARRAYS, "{size} bytes for {more} edges and one");
+            assert!(g.remove_edge_inner(node(at), label(1), other));
+            assert_eq!(entry_size(&g, node(at), 1), size, "{more} edges and one");
+            g.add_edge_inner(node(at), label(1), other).unwrap();
+            assert_eq!(
+                g.degree_inner(node(at), label(1), Direction::Outgoing),
+                more + 1
+            );
+        }
+    }
+}
+
 /// Nodes whose trees' leaves empty to a quarter merge them with their neighbours and give the
 /// pages back, until a tree folds into a list: other nodes' trees grow on the pages.
 #[test]

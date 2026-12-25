@@ -972,7 +972,9 @@ impl Head {
     }
 
     /// The bytes of a packed entry for the head with room for `more` inline edges past those it
-    /// holds: inline edges while a full slot would take them, else an array's or a hub's head.
+    /// holds: inline edges while they take no more than an array's or a hub's head would, else
+    /// that head. A wider entry would hold a few edges more, but each one put in or taken out
+    /// would lay the list anew.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             width.size() <= MAX_WIDTH,
@@ -990,7 +992,7 @@ impl Head {
         };
         let wide = ids.or(more.1);
         let stride = wide.len() + width.len();
-        let most = usize::from(Slot::Full.cap(wide, width.len()));
+        let most = usize::from(Slot::Compact.cap(wide, width.len()));
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(held * (ids.size() + width.size()) <= 255 * 36) by (nonlinear_arith)
@@ -1000,8 +1002,8 @@ impl Head {
         let want = held + usize::from(more.0);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(most * stride <= 20) by (nonlinear_arith)
-                requires most == 20usize / stride, stride >= 2;
+            assert(most * stride <= 8) by (nonlinear_arith)
+                requires most == 8usize / stride, stride >= 2;
         }
         let size = if want <= most {
             #[cfg(verus_keep_ghost)]

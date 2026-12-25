@@ -34,8 +34,8 @@ pub(in crate::graph) enum Left {
     Empty,
     /// No edges, and the bucket left the record with the last of them.
     Gone,
-    /// Edges, and an inline head with room for two more or more: the head takes the room a list
-    /// laid anew gives it ([`Graph::refit`]).
+    /// Edges, and an inline head with room for three more or more: the head gives some of it back
+    /// ([`Graph::refit`]).
     Roomy,
     /// Edges, in place as they are.
     Held,
@@ -158,8 +158,8 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Gives `node`'s bucket of `key`, an inline one in a packed list that removals left with
-    /// room for two edges more or more, room for one more, as a list laid anew gives it: the list
-    /// is laid anew, and moves to a smaller extent if it fits one with room to spare.
+    /// room for three edges more or more, room for two more: the list is laid anew, and moves to a
+    /// smaller extent if it fits one with room to spare.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).inv(),
