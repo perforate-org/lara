@@ -138,6 +138,12 @@ impl Memory for Reserved {
     fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
         self.0.get(self.range(offset, len))
     }
+
+    fn copy_within(&mut self, from: u64, to: u64, len: usize) -> bool {
+        let to = self.range(to, len).start;
+        self.0.copy_within(self.range(from, len), to);
+        true
+    }
 }
 
 pub fn latency(workload: &Workload) {

@@ -2,7 +2,7 @@
 //! system writes the pages back to the file.
 
 use super::file::{copied, opened, pages_of};
-use super::{Durable, Memory, PAGE_SIZE, Prefetch, prefetch_in};
+use super::{Durable, Memory, PAGE_SIZE, Prefetch, copy_in, prefetch_in};
 use crate::error::GrowFailed;
 use core::cell::OnceCell;
 use memmap2::MmapMut;
@@ -157,6 +157,13 @@ impl Memory for MmapMemory {
     fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
         let start = usize::try_from(offset).ok()?;
         self.bytes().get(start..start.checked_add(len)?)
+    }
+
+    fn copy_within(&mut self, from: u64, to: u64, len: usize) -> bool {
+        match self.map.as_deref_mut() {
+            Some(bytes) => copy_in(bytes, from, to, len),
+            None => false,
+        }
     }
 
     fn write(&mut self, offset: u64, buf: &[u8]) {

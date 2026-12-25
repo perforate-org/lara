@@ -74,6 +74,8 @@ priv struct Store {
     node_pages: Vec<u32>
     /// Room for the list of a record while it is laid out anew.
     scratch: Vec<u8>
+    /// What was read only to have its memory fetched, kept so that the read is not left out.
+    touched: u64 = 0
 }
 
 @inline

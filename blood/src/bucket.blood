@@ -114,35 +114,6 @@ priv fn bucket_insert(mut s: Store, mut h: Head, target: u64, value: [u8]) {
     h = bucket_from_run(mut s, h.rank, run, 100, width)
 }
 
-priv fn bucket_delete(mut s: Store, mut h: Head, at: Spot, width: u64) {
-    match h.tier {
-        .Inline => {
-            for i in at.index + 1..h.count {
-                h.ids[i - 1] = h.ids[i]
-                for b in 0..width { h.vals[(i - 1) * width + b] = h.vals[i * width + b] }
-            }
-            h.count -= 1
-            if h.count == 0 { h.long = false }
-            return
-        },
-        .Array => {
-            block_delete(mut s, h.at, array_cap(h.class, h.long, width), h.long, h.count, at.index, width)
-            h.count -= 1
-            let bytes = h.count * (id_bytes(h.long) + width)
-            // Down by two classes at once, or into a compact slot, so that no edge goes back and forth.
-            if HEAD_NAME + bytes > HEAD_COMPACT && class_fitting(bytes) + 2 > h.class { return }
-        },
-        .Hub => {
-            h.at = hub_delete(mut s, at.path, at.index, width)
-            h.count -= 1
-            if h.count > array_most(true, width) / 2 { return }
-        },
-    }
-    let run = bucket_run(s, h, width)
-    bucket_free(mut s, h)
-    h = bucket_from_run(mut s, h.rank, run, 100, width)
-}
-
 /// The edge to `target`, the one that carries `want` where that is given.
 priv fn bucket_find(s: Store, h: Head, target: u64, want: Option<view [u8]>, width: u64) -> Option<Spot> {
     match h.tier {
@@ -161,25 +132,26 @@ priv fn bucket_find(s: Store, h: Head, target: u64, want: Option<view [u8]>, wid
             }
             .None
         }
-        .Hub => {
-            let p = descend(s, h.at, target)
-            loop {
-                let e = path_entry(s, p)
-                let values = e.leaf + leaf_cap(e.long, width) * id_bytes(e.long)
-                let i = ids_below(s, e.leaf, e.long, e.sorted, target)
-                while i < e.sorted && read_id(s, e.leaf, e.long, i) == target {
-                    if carries(s, values + i * width, want, width) { return .Some(Spot { index: i, path: p }) }
-                    i += 1
-                }
-                for j in e.sorted..e.sorted + e.tail {
-                    if read_id(s, e.leaf, e.long, j) == target && carries(s, values + j * width, want, width) {
-                        return .Some(Spot { index: j, path: p })
-                    }
-                }
-                // A leaf before can end with the target only where this one begins with it.
-                if e.fence != target || !step_back(s, mut p) { return .None }
+        .Hub => hub_find(s, h.at, target, want, width),
+    }
+}
+priv fn hub_find(s: Store, top: u64, target: u64, want: Option<view [u8]>, width: u64) -> Option<Spot> {
+    let p = descend(s, top, target)
+    loop {
+        let e = path_entry(s, p)
+        let values = e.leaf + leaf_cap(e.long, width) * id_bytes(e.long)
+        let i = ids_below(s, e.leaf, e.long, e.sorted, target)
+        while i < e.sorted && read_id(s, e.leaf, e.long, i) == target {
+            if carries(s, values + i * width, want, width) { return .Some(Spot { index: i, path: p }) }
+            i += 1
+        }
+        for j in e.sorted..e.sorted + e.tail {
+            if read_id(s, e.leaf, e.long, j) == target && carries(s, values + j * width, want, width) {
+                return .Some(Spot { index: j, path: p })
             }
         }
+        // A leaf before can end with the target only where this one begins with it.
+        if e.fence != target || !step_back(s, mut p) { return .None }
     }
 }
 @inline
