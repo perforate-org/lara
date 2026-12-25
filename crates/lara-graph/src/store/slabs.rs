@@ -459,6 +459,19 @@ impl Class {
         }
     }
 
+    /// Whether the extents of a smaller class hold `bytes`.
+    #[inline]
+    pub(crate) const fn exceeds(self, bytes: u64) -> bool {
+        // Sizes rise with the class, so the one below decides.
+        match self.0 {
+            0 => false,
+            class => match Self::of(class - 1) {
+                Some(below) => bytes <= below.bytes(),
+                None => false,
+            },
+        }
+    }
+
     /// The bytes of the class's extents.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires

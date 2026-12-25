@@ -1000,6 +1000,7 @@ impl Bucket {
                 &&& self.head_of().fits(self.place_of().slot_of()) ==> self.head_of().is_inline()
             },
     ))]
+    #[inline]
     pub(crate) fn widening(&self, width: Width, target: u32) -> Option<u8> {
         let coming = match self.head.tier {
             Tier::Inline { ids, .. } => ids.or(Ids::holding(target)),

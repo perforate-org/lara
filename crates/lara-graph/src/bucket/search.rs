@@ -280,7 +280,6 @@ spec fn parted<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target:
 fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) -> (u32, u32) {
     let (at, ids) = run;
     let (mut low, mut high) = (0, count);
-    let mut before = 0;
     // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -292,7 +291,6 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
             run_ascending(store, at as int, count as int, ids),
             forall|k: int| 0 <= k < low ==> #[trigger] nth_of(store, at as int, k as int, ids) <= target,
             high < count ==> nth_of(store, at as int, high as int, ids) > target,
-            low > 0 ==> before == nth_of(store, at as int, low - 1, ids),
         decreases high - low,
     ))]
     while high - low > WINDOW {
@@ -303,7 +301,6 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
         let _right = store.prefetch(at + ids.offset(mid + (high - mid) / 2));
         let here = nth(store, at, mid, ids);
         if here <= target {
-            before = here;
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|k: int| 0 <= k <= mid implies #[trigger] nth_of(store, at as int, k as int, ids) <= target by {
@@ -324,6 +321,14 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
         }
     }
     let bytes = window(store, from, n, ids);
+    // Read again rather than carried through the search above, whose steps the compiler would then
+    // make wait for each target instead of guessing the half: slower where targets come from main
+    // memory.
+    let mut before = if low == 0 {
+        0
+    } else {
+        nth(store, at, low - 1, ids)
+    };
     let mut k = 0;
     // Bound: constant: at most `WINDOW` words.
     #[cfg_attr(verus_keep_ghost, verus_spec(

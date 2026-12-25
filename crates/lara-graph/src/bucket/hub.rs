@@ -182,7 +182,7 @@ use vstd::prelude::*;
     reason = "Verus has no `u64::from(usize)` or `u32::try_from(u64)`; both are below 4097"
 )]
 pub(super) fn leaf_cap(ids: Ids, width: usize) -> u32 {
-    (BODY / (ids.bytes() + width as u64)) as u32
+    ids.edges_in(BODY, width) as u32
 }
 
 /// Where the value of edge `i` of the leaf at `leaf` is.

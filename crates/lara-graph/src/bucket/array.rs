@@ -373,7 +373,7 @@ pub(super) fn cap(class: Class, width: usize, ids: Ids) -> u32 {
     }
     let bytes = class.bytes();
     let room = if bytes < BODY { bytes } else { BODY };
-    (room / (ids.bytes() + width as u64)) as u32
+    ids.edges_in(room, width) as u32
 }
 
 /// Where the values of an array of `class` at `at` start.
@@ -442,11 +442,21 @@ pub(super) fn value_at(class: Class, at: u64, i: u32, width: usize, ids: Ids) ->
         r <= leaf_cap_of(width as int, ids),
 ))]
 pub(super) fn most(ids: Ids, width: usize) -> u32 {
-    let words = match ids {
+    words_most(ids).min(hub::leaf_cap(ids, width))
+}
+
+/// How many targets an array holds at most, each `ids` wide.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r <= 2 * ARRAY_MAX,
+))]
+#[inline]
+pub(super) const fn words_most(ids: Ids) -> u32 {
+    match ids {
         Ids::Short => 2 * ARRAY_MAX,
         Ids::Long => ARRAY_MAX,
-    };
-    words.min(hub::leaf_cap(ids, width))
+    }
 }
 
 /// Copies the `from.2` edges of the array of class `from.0` at `from.1`, with `edge` inserted at

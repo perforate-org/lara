@@ -30,9 +30,9 @@ use super::model::{
 };
 #[cfg(verus_keep_ghost)]
 use super::run::lemma_pairs_read;
+use super::{BODY, Bucket, Head, Removed, Scratch, Tier, array};
 #[cfg(verus_keep_ghost)]
-use super::{BODY, Place, in_place, pairs, records_kept, saved, sorted};
-use super::{Bucket, Head, Removed, Scratch, Tier, array};
+use super::{Place, in_place, pairs, records_kept, saved, sorted};
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
@@ -123,33 +123,28 @@ impl Bucket {
         } else {
             Ids::Long
         };
-        let cap = u32::from(self.slot().cap(ids, width));
         #[cfg(verus_keep_ghost)]
         proof! {
-            let slot = self.place.slot_of();
-            if room <= cap {
-                let z = ids.size();
-                assert(room * (z + width) <= slot.room()) by (nonlinear_arith)
-                    requires room <= slot.room() / (z + width as int), width >= 0, z >= 2, slot.room() >= 0;
-            }
+            assert(0 <= room * (ids.size() + width) <= 4 * ARRAY_MAX * 36) by (nonlinear_arith)
+                requires 0 <= room <= 4 * ARRAY_MAX, 0 <= width <= MAX_WIDTH, 0 <= ids.size() <= 4;
         }
-        if room <= cap {
+        // In bytes, which no place is divided for: every removal from an array asks.
+        let bytes = u64::from(room) * (ids.bytes() + width as u64);
+        if bytes <= self.slot().data() as u64 {
             return Some(Fit::Head);
         }
-        if room > array::most(ids, width) {
+        if room > array::words_most(ids) || bytes > BODY {
             return None;
         }
-        let Some((class, ids)) = class else {
-            return Some(Fit::Extent);
-        };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(room * (ids.size() + width) <= 2 * ARRAY_MAX * 36) by (nonlinear_arith)
-                requires room <= 2 * ARRAY_MAX, width <= MAX_WIDTH, 0 <= ids.size() <= 4;
+            let stride = ids.size() + width;
+            assert(room <= BODY as int / stride) by (nonlinear_arith)
+                requires room * stride <= BODY, stride > 0;
         }
-        match Class::fitting(u64::from(room) * (ids.bytes() + width as u64)) {
-            Some(smaller) if smaller.index() < class.index() => Some(Fit::Extent),
-            Some(_) | None => None,
+        match class {
+            Some((class, _)) if !class.exceeds(bytes) => None,
+            Some(_) | None => Some(Fit::Extent),
         }
     }
 
