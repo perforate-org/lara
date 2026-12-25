@@ -1342,6 +1342,10 @@ impl<M: Memory> Graph<M> {
             r.left() == self.adjacent(node, label, direction),
     ))]
     pub(super) fn lend_looked(&self, look: Look, width: usize) -> Edges<'_, M> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            Key::lemma_of(label, direction);
+        }
         let at = (&self.store, &self.buffer);
         let found = match look {
             Look::Inline(bytes, size, count) => {
