@@ -17,9 +17,7 @@ use super::sort::{Listed, lemma_kept, two};
 #[cfg(verus_keep_ghost)]
 use super::{Edge, Seen, gain, in_order, lemma_total_append, seen_all, total, whole_of};
 use super::{Graph, Half, Plain, Rows, Source, wide};
-#[cfg(verus_keep_ghost)]
-use crate::edge::Label;
-use crate::edge::{Direction, Key, MAX_LEN};
+use crate::edge::{Direction, Key, Label, MAX_LEN};
 use crate::graph::count::Counts;
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_add, lemma_no_loops};
@@ -317,30 +315,20 @@ impl<M: Memory> Graph<M> {
                 return None;
             }
             if reached != Some(label.id()) {
-                if self.labels.width(label).len() != 0 {
-                    return None;
-                }
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
                     let ghost before = *self;
                     let ghost was = top;
                 }
-                let mut found: Option<u16> = None;
-                if self.ready_once(label, &mut found).is_err() {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        self.lemma_steady_trans(&before, old(self));
-                    }
-                    return None;
-                }
-                let highest = rank(Key::new(label, Direction::Incoming));
-                if highest > top {
-                    top = highest;
-                }
-                reached = Some(label.id());
+                let placed = self.place_unvalued(label, top);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_steady_trans(&before, old(self));
+                }
+                top = placed?;
+                reached = Some(label.id());
+                #[cfg(verus_keep_ghost)]
+                proof! {
                     assert forall|l: Label| #[trigger] l.number() == label.number() implies self.unvalued(l, top) by {
                         Label::lemma_numbered(l, label);
                     }
@@ -352,6 +340,32 @@ impl<M: Memory> Graph<M> {
             i += 1;
         }
         Some(top)
+    }
+
+    /// Gives the label table a place for `label`, having checked that it carries no values, and
+    /// returns the higher of `top` and the ranks of its keys, or none when one fails.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+            top < 0x4_0000,
+        ensures
+            final(self).steady(old(self)),
+            final(self).store.nodes() == old(self).store.nodes(),
+            forall|l: Label| #[trigger] final(self).labels.width_of(l) == old(self).labels.width_of(l),
+            forall|l: Label| old(self).labels.ready(l) ==> #[trigger] final(self).labels.ready(l),
+            r matches Some(t) ==> top <= t < 0x4_0000 && final(self).unvalued(label, t),
+    ))]
+    fn place_unvalued(&mut self, label: Label, top: u32) -> Option<u32> {
+        if self.labels.width(label).len() != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_census_same(old(self));
+            }
+            return None;
+        }
+        self.ready_once(label, &mut None).ok()?;
+        let highest = rank(Key::new(label, Direction::Incoming));
+        Some(if highest > top { highest } else { top })
     }
 
     /// Writes the halves of `numbers`, a group at a time, or gives up with some written.

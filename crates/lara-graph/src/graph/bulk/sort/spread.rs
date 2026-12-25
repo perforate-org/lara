@@ -671,8 +671,7 @@ fn scatter<T: Item, F: Source<T> + ?Sized>(
         decreases n - i,
     ))]
     while i < n {
-        let item = from.item(i);
-        let w = value(&item, digit);
+        let w = value(&from.item(i), digit);
         let at = start[w];
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -698,7 +697,8 @@ fn scatter<T: Item, F: Source<T> + ?Sized>(
             }
             lemma_runs_write(before, begin, was, w as int, h, top);
         }
-        to[at] = item;
+        // Made anew from where it is: one kept from above is written field by field.
+        to[at] = from.item(i);
         start[w] = at + 1;
         #[cfg(verus_keep_ghost)]
         proof! {
