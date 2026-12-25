@@ -572,7 +572,7 @@ impl Source<'_> {
                 == Seq::new((run.1 - run.0) as nat, |j: int| (sorted@[run.0 + j].other, sorted@[run.0 + j].value@)),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-    fn lay(
+    pub(super) fn lay(
         &self,
         sorted: &[Half],
         run: (usize, usize),

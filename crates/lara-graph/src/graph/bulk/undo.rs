@@ -54,6 +54,7 @@ impl<M: Memory> Graph<M> {
             forall|m: int| #[trigger] places(&final(self).store, m) == places(&old(self).store, m),
             final(self).store.nodes() == old(self).store.nodes(),
             r is Ok ==> final(self).store.spare() >= g0.cost_at(seen_all(sorted@), run.0 as int),
+            r is Ok ==> g0.run_fits(seen_all(sorted@), run.0 as int),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
     #[inline]
@@ -107,6 +108,7 @@ impl<M: Memory> Graph<M> {
             r is Ok ==> final(self).labels == old(self).labels && final(self).heads == old(self).heads
                 && final(self).store.nodes() == old(self).store.nodes()
                 && final(self).store.spare() >= g0.cost_at(seen_all(sorted@), run.0 as int)
+                && g0.run_fits(seen_all(sorted@), run.0 as int)
                 && (forall|i: int| #[trigger] final(self).store.record_bytes(i) == old(self).store.record_bytes(i))
                 && (forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
                     == half(&old(self).store, &old(self).labels, old(self).heads@, d)),

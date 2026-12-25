@@ -57,6 +57,13 @@ fn edges_of<'a>(batch: &[(u32, u16, u32, bool)], values: &'a [Vec<u8>]) -> Vec<E
         .collect()
 }
 
+/// Adds `edges` in batches of one, which are never sorted.
+fn one_by_one<M: Memory>(g: &mut Graph<M>, edges: &[Edge<'_>]) {
+    for edge in edges {
+        g.add_edges(core::slice::from_ref(edge)).unwrap();
+    }
+}
+
 fn nodes(n: u32) -> (Graph, Graph) {
     let mut a = graph();
     let mut b = graph();
@@ -77,7 +84,7 @@ fn loads_as_a_batch(seed: u64, n: u32, len: usize) {
         .collect();
     let edges = edges_of(&batch, &values);
     loaded.bulk_load(&edges).unwrap();
-    added.add_edges(&edges).unwrap();
+    one_by_one(&mut added, &edges);
     assert_eq!(contents(&loaded, n), contents(&added, n));
     let loaded = Graph::open(loaded.into_memory()).unwrap();
     assert_eq!(contents(&loaded, n), contents(&added, n));
@@ -112,7 +119,7 @@ fn a_load_fills_hubs() {
         .collect();
     let edges = edges_of(&batch, &values);
     loaded.bulk_load(&edges).unwrap();
-    added.add_edges(&edges).unwrap();
+    one_by_one(&mut added, &edges);
     assert_eq!(contents(&loaded, 3), contents(&added, 3));
     for u in [0, 1, 2, 4, 29_999] {
         for l in 0..2 {
@@ -371,6 +378,94 @@ fn a_load_the_memory_refuses_changes_nothing() {
                 assert_eq!(contents(&g, 300), want);
             }
         }
+    }
+    assert!(failed > 0);
+}
+
+/// Batches large enough to be sorted, into buckets that hold edges already, hold what the edges
+/// added one at a time do.
+fn merges(seed: u64, n: u32, lens: &[usize]) {
+    let (mut merged, mut added) = nodes(n);
+    let mut rng = Rng(seed);
+    for &len in lens {
+        let batch = random_edges(&mut rng, n, len);
+        let values: Vec<Vec<u8>> = batch
+            .iter()
+            .map(|&(u, l, v, _)| value_of(l, u.min(v), u.max(v)))
+            .collect();
+        let edges = edges_of(&batch, &values);
+        merged.add_edges(&edges).unwrap();
+        one_by_one(&mut added, &edges);
+        assert_eq!(contents(&merged, n), contents(&added, n));
+        assert_eq!(merged.edge_count(), added.edge_count());
+    }
+    let merged = Graph::open_checked(merged.into_memory()).unwrap();
+    assert_eq!(contents(&merged, n), contents(&added, n));
+}
+
+#[test]
+fn large_batches_merge_into_what_is_there() {
+    // Arrays that grow into hubs, and hubs whose leaves fill and split.
+    merges(3, 4, &[100, 300, 2000, 2000, 6000]);
+    // In the record, then in arrays.
+    merges(4, 60, &[200, 200, 500, 1000, 4000]);
+    // Some nodes with buckets, some without.
+    merges(5, 1000, &[300, 3000, 5000]);
+}
+
+#[test]
+fn a_large_batch_stops_at_its_first_bad_edge() {
+    let (mut merged, mut added) = nodes(20);
+    let mut rng = Rng(9);
+    let mut batch = random_edges(&mut rng, 19, 1500);
+    for (bad, error) in [(20, Error::UnknownNode), (19, Error::Deleting)] {
+        batch[1000].2 = bad;
+        let values: Vec<Vec<u8>> = batch
+            .iter()
+            .map(|&(u, l, v, _)| value_of(l, u.min(v), u.max(v)))
+            .collect();
+        let edges = edges_of(&batch, &values);
+        let failed = merged.add_edges(&edges).unwrap_err();
+        assert_eq!((failed.index(), failed.error()), (1000, error));
+        one_by_one(&mut added, &edges[..1000]);
+        assert_eq!(contents(&merged, 20), contents(&added, 20));
+        if bad == 20 {
+            merged.begin_delete(node(19)).unwrap();
+            added.begin_delete(node(19)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_large_batch_that_runs_out_of_memory_keeps_the_edges_before() {
+    let mut rng = Rng(13);
+    let edges: Vec<Edge<'_>> = random_edges(&mut rng, 30, 40_000)
+        .into_iter()
+        .map(|(u, l, v, _)| Edge::new_inner(node(u), label(l), node(v)))
+        .collect();
+    let (first, more) = edges.split_at(5000);
+    let mut failed = 0;
+    for cap in 2..20 {
+        let memory = crate::store::tests::Capped::new(cap);
+        let Ok(mut g) = Graph::create_in(memory.clone()) else {
+            continue;
+        };
+        if g.add_nodes_inner(30).is_err() || g.add_edges(first).is_err() {
+            continue;
+        }
+        let Err(error) = g.add_edges(more) else {
+            break;
+        };
+        assert!(matches!(error.error(), Error::OutOfMemory(_)));
+        let mut reference = Graph::new();
+        reference.add_nodes_inner(30).unwrap();
+        one_by_one(&mut reference, &edges[..5000 + error.index()]);
+        assert_eq!(contents(&g, 30), contents(&reference, 30));
+        failed += 1;
+        memory.raise(1_000);
+        g.add_edges(&more[error.index()..]).unwrap();
+        one_by_one(&mut reference, &more[error.index()..]);
+        assert_eq!(contents(&g, 30), contents(&reference, 30));
     }
     assert!(failed > 0);
 }

@@ -9,10 +9,14 @@
 //! sorted and keeps its edges; and the output buffers hold those edges, targets and values, in
 //! that order. [`put`] copies an edge. [`sort_tail`] sorts
 //! the tail (a merge sort) keeping its entries, and [`gather_tail`] lists them.
+//!
+//! [`blend`] merges two sorted runs read from places of their own, what a bucket holds and what a
+//! batch adds to it: the output holds the edges of both, once each (as multisets), in ascending
+//! order of target.
 
 #[cfg(verus_keep_ghost)]
-use crate::store::ids::Ids;
-use crate::store::ids::Targets;
+use super::{pairs, sorted};
+use crate::store::ids::{Ids, Targets};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, placed, window};
@@ -1144,4 +1148,429 @@ fn in_target_order(tail: &[(u32, usize)]) -> bool {
         k += 1;
     }
     true
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// An edge as a proof sees it: its target and its value.
+type Pair = (u32, Seq<u8>);
+
+/// The first edges of `out` (targets, values of `width` bytes) are `made`.
+spec fn spells(out: (Seq<u32>, Seq<u8>), width: int, made: Seq<Pair>) -> bool {
+    forall|p: int| 0 <= p < made.len() ==> key_of(out.0, p) == (#[trigger] made[p]).0
+        && window(out.1, width * p, width) == made[p].1
+}
+
+/// No edge of `made` is above `bound`.
+spec fn upto(made: Seq<Pair>, bound: u32) -> bool {
+    forall|p: int| 0 <= p < made.len() ==> (#[trigger] made[p]).0 <= bound
+}
+
+/// Edges `run.0..run.0 + run.1` of `source`, copied after the edges `made` of the output, follow
+/// them there.
+proof fn lemma_spelled_more(
+    old_out: (Seq<u32>, Seq<u8>),
+    out: (Seq<u32>, Seq<u8>),
+    source: (Seq<u32>, Seq<u8>),
+    width: int,
+    made: Seq<Pair>,
+    run: (int, int),
+)
+    requires
+        0 <= width,
+        0 <= run.0,
+        0 <= run.1,
+        spells(old_out, width, made),
+        run.0 + run.1 <= source.0.len(),
+        width * (run.0 + run.1) <= source.1.len(),
+        made.len() + run.1 <= old_out.0.len(),
+        width * (made.len() + run.1) <= old_out.1.len(),
+        out.0 == old_out.0.take(made.len() as int) + source.0.subrange(run.0, run.0 + run.1)
+            + old_out.0.skip(made.len() + run.1),
+        out.1 == placed(old_out.1, width * made.len(), window(source.1, width * run.0, width * run.1)),
+    ensures
+        spells(out, width, made + pairs(source.0, source.1, width).subrange(run.0, run.0 + run.1)),
+{
+    let n = made.len() as int;
+    let (from, len) = run;
+    let next = made + pairs(source.0, source.1, width).subrange(from, from + len);
+    let data = window(source.1, width * from, width * len);
+    assert(width * from + width * len == width * (from + len) && width * n + width * len == width * (n + len)) by (nonlinear_arith);
+    assert(0 <= width * from && 0 <= width * len && 0 <= width * n) by (nonlinear_arith)
+        requires 0 <= width, 0 <= from, 0 <= len, 0 <= n;
+    assert forall|p: int| 0 <= p < next.len() implies key_of(out.0, p) == (#[trigger] next[p]).0
+        && window(out.1, width * p, width) == next[p].1 by {
+        if p < n {
+            assert(width * p + width <= width * n && 0 <= width * p) by (nonlinear_arith)
+                requires 0 <= p < n, 0 <= width;
+            lemma_put_apart(old_out.1, width * n, data, width * p, width);
+            assert(next[p] == made[p]);
+        } else {
+            let q = p - n;
+            assert(width * p == width * n + width * q && width * (from + q) == width * from + width * q) by (nonlinear_arith)
+                requires p == n + q;
+            assert(width * q + width <= width * len && 0 <= width * q) by (nonlinear_arith)
+                requires 0 <= q < len, 0 <= width;
+            assert(next[p] == pairs(source.0, source.1, width)[from + q]);
+            assert(window(out.1, width * p, width) =~= source.1.subrange(width * (from + q), width * (from + q) + width));
+        }
+    }
+}
+
+/// The edges `made` after which `run`, none below them and in order, follow, are in order.
+proof fn lemma_follow(made: Seq<Pair>, run: Seq<Pair>)
+    requires
+        sorted(made),
+        sorted(run),
+        run.len() > 0 ==> upto(made, run[0].0),
+    ensures
+        sorted(made + run),
+{
+    let next = made + run;
+    let n = made.len();
+    assert forall|a: int, b: int| 0 <= a <= b < next.len() implies #[trigger] next[a].0 <= #[trigger] next[b].0 by {
+        if a < n && b >= n {
+            assert(made[a].0 <= run[0].0 && run[0].0 <= run[b - n].0);
+        } else if a >= n {
+            assert(run[a - n].0 <= run[b - n].0);
+        } else {
+            assert(made[a].0 <= made[b].0);
+        }
+    }
+}
+
+/// The edges up to `at.1` are those up to `at.0` and those from there.
+proof fn lemma_taken(edges: Seq<Pair>, at: (int, int))
+    requires
+        0 <= at.0 <= at.1 <= edges.len(),
+    ensures
+        edges.take(at.1).to_multiset() == edges.take(at.0).to_multiset().add(edges.subrange(at.0, at.1).to_multiset()),
+{
+    assert(edges.take(at.1) =~= edges.take(at.0) + edges.subrange(at.0, at.1));
+    vstd::seq_lib::lemma_multiset_commutative(edges.take(at.0), edges.subrange(at.0, at.1));
+}
+
+/// What a merge holds once it took `at.0` edges of `both.0` and `at.1` of `both.1`.
+spec fn taken(made: Seq<Pair>, both: (Seq<Pair>, Seq<Pair>), at: (int, int)) -> bool {
+    &&& made.len() == at.0 + at.1
+    &&& sorted(made)
+    &&& made.to_multiset() == both.0.take(at.0).to_multiset().add(both.1.take(at.1).to_multiset())
+}
+
+/// Taking the edges of `both.0` from `at.0` to `end`, none of `made` above them, keeps a merge.
+proof fn lemma_take_old(made: Seq<Pair>, both: (Seq<Pair>, Seq<Pair>), at: (int, int), end: int)
+    requires
+        taken(made, both, at),
+        sorted(both.0),
+        0 <= at.0 <= end <= both.0.len(),
+        0 <= at.1 <= both.1.len(),
+        at.0 < both.0.len() ==> upto(made, both.0[at.0].0),
+    ensures
+        taken(made + both.0.subrange(at.0, end), both, (end, at.1)),
+{
+    let more = both.0.subrange(at.0, end);
+    assert forall|a: int, b: int| 0 <= a <= b < more.len() implies #[trigger] more[a].0 <= #[trigger] more[b].0 by {
+        assert(both.0[at.0 + a].0 <= both.0[at.0 + b].0);
+    }
+    lemma_follow(made, more);
+    lemma_taken(both.0, (at.0, end));
+    vstd::seq_lib::lemma_multiset_commutative(made, more);
+    assert((made + more).to_multiset() =~= both.0.take(end).to_multiset().add(both.1.take(at.1).to_multiset()));
+}
+
+/// Taking edge `at.1` of `both.1`, none of `made` above it, keeps a merge.
+proof fn lemma_take_new(made: Seq<Pair>, both: (Seq<Pair>, Seq<Pair>), at: (int, int))
+    requires
+        taken(made, both, at),
+        0 <= at.0 <= both.0.len(),
+        0 <= at.1 < both.1.len(),
+        upto(made, both.1[at.1].0),
+    ensures
+        taken(made + both.1.subrange(at.1, at.1 + 1), both, (at.0, at.1 + 1)),
+{
+    let more = both.1.subrange(at.1, at.1 + 1);
+    lemma_follow(made, more);
+    lemma_taken(both.1, (at.1, at.1 + 1));
+    vstd::seq_lib::lemma_multiset_commutative(made, more);
+    assert((made + more).to_multiset() =~= both.0.take(at.0).to_multiset().add(both.1.take(at.1 + 1).to_multiset()));
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Leaf<'_> {
+    /// How many edges the leaf holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.targets().len(),
+    ))]
+    pub(super) const fn len(&self) -> usize {
+        self.targets.len()
+    }
+
+    /// Bytes per value.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_width(),
+    ))]
+    pub(super) const fn width(&self) -> usize {
+        self.width
+    }
+
+    /// The target of edge `i`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            i < self.targets().len(),
+        ensures
+            r == self.targets()[i as int],
+    ))]
+    pub(super) fn key(&self, i: usize) -> u32 {
+        self.targets.key(i)
+    }
+}
+
+/// Copies edges `run.0..run.0 + run.2` of `leaf` to edges `run.1..` of the output, whose targets
+/// are `ids` wide.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        run.0 + run.2 <= leaf.targets().len(),
+        leaf.spec_width() * (run.0 + run.2) <= leaf.view().len(),
+        ids.holds_all(leaf.targets()),
+        run.1 + run.2 <= ids.all(old(out_targets)@).len(),
+        leaf.spec_width() * (run.1 + run.2) <= old(out_values)@.len(),
+    ensures
+        final(out_targets)@.len() == old(out_targets)@.len(),
+        ids.all(final(out_targets)@) == ids.all(old(out_targets)@).take(run.1 as int)
+            + leaf.targets().subrange(run.0 as int, run.0 + run.2) + ids.all(old(out_targets)@).skip(run.1 + run.2),
+        final(out_values)@ == placed(
+            old(out_values)@,
+            leaf.spec_width() * run.1,
+            window(leaf.view(), leaf.spec_width() * run.0, leaf.spec_width() * run.2),
+        ),
+))]
+#[inline]
+fn put_as(
+    leaf: Leaf<'_>,
+    ids: Ids,
+    out_targets: &mut [u8],
+    out_values: &mut [u8],
+    run: (usize, usize, usize),
+) {
+    let (from, to, n) = run;
+    let width = leaf.width;
+    let (_, own) = leaf.targets.parts();
+    if n > 1 && own.same(ids) {
+        put_run(leaf, out_targets, out_values, run);
+        return;
+    }
+    #[cfg(verus_keep_ghost)]
+    let _lens = (
+        leaf.targets.len(),
+        leaf.values.len(),
+        out_values.len(),
+        out_targets.len(),
+    );
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost was = ids.all(out_targets@);
+        let ghost w = width as int;
+        ids.lemma_off(was.len() as int);
+        assert(was.len() <= usize::MAX);
+        assert(w * from <= w * (from + n) && w * n <= w * (from + n) && w * to <= w * (to + n)) by (nonlinear_arith)
+            requires 0 <= w, 0 <= from, 0 <= n, 0 <= to;
+        assert(w * (from + n) <= usize::MAX && w * (to + n) <= usize::MAX);
+    }
+    let mut k = 0;
+    // Bound: slice: the edges lie in `leaf`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= n,
+            from + n <= leaf.targets().len() <= usize::MAX,
+            ids.holds_all(leaf.targets()),
+            to + n <= was.len() <= usize::MAX,
+            out_targets@.len() == old(out_targets)@.len(),
+            ids.all(out_targets@).len() == was.len(),
+            forall|p: int| 0 <= p < was.len() ==> #[trigger] ids.all(out_targets@)[p]
+                == if to <= p < to + k { leaf.targets()[from + (p - to)] } else { was[p] },
+        decreases n - k,
+    ))]
+    while k < n {
+        ids.put(out_targets, to + k, leaf.targets.key(from + k));
+        k += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ids.all(out_targets@) =~= was.take(to as int) + leaf.targets().subrange(from as int, from + n) + was.skip(to + n));
+        assert(to * width == w * to && from * width == w * from && n * width == w * n) by (nonlinear_arith)
+            requires w == width;
+    }
+    le::put(
+        out_values,
+        to * width,
+        le::slice(leaf.values, from * width, n * width),
+    );
+}
+
+/// Writes the edges of `old` and `run`, each in ascending order of target, to the output in that
+/// order, those of `old` first among equals, its targets `ids` wide.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        run.spec_width() == held.spec_width(),
+        ids.holds_all(held.targets()),
+        ids.holds_all(run.targets()),
+        sorted(pairs(held.targets(), held.view(), held.spec_width())),
+        sorted(pairs(run.targets(), run.view(), held.spec_width())),
+        held.view().len() == held.spec_width() * held.targets().len(),
+        run.view().len() == held.spec_width() * run.targets().len(),
+        ids.all(old(out_targets)@).len() == held.targets().len() + run.targets().len(),
+        old(out_values)@.len() == held.spec_width() * (held.targets().len() + run.targets().len()),
+    ensures
+        final(out_targets)@.len() == old(out_targets)@.len(),
+        final(out_values)@.len() == old(out_values)@.len(),
+        sorted(pairs(ids.all(final(out_targets)@), final(out_values)@, held.spec_width())),
+        pairs(ids.all(final(out_targets)@), final(out_values)@, held.spec_width()).to_multiset()
+            == pairs(held.targets(), held.view(), held.spec_width()).to_multiset()
+                .add(pairs(run.targets(), run.view(), held.spec_width()).to_multiset()),
+))]
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of the lines are the proof that both runs come out, in order"
+)]
+pub(super) fn blend(
+    held: Leaf<'_>,
+    run: Leaf<'_>,
+    ids: Ids,
+    out_targets: &mut [u8],
+    out_values: &mut [u8],
+) {
+    let (n, m) = (held.targets.len(), run.targets.len());
+    #[cfg(verus_keep_ghost)]
+    let _len = out_targets.len();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost w = held.spec_width();
+        let ghost both = (pairs(held.targets(), held.view(), w), pairs(run.targets(), run.view(), w));
+        let ghost mut made: Seq<Pair> = Seq::empty();
+        ids.lemma_off(n + m);
+        assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] key_of(held.targets(), a) <= #[trigger] key_of(held.targets(), b) by {
+            assert(both.0[a].0 <= both.0[b].0);
+        }
+        assert(both.0.take(0) =~= Seq::<Pair>::empty() && both.1.take(0) =~= Seq::<Pair>::empty());
+        assert(made.to_multiset() =~= both.0.take(0).to_multiset().add(both.1.take(0).to_multiset())) by {
+            broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    // Bound: slice: `j` walks the edges of `run`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= n,
+            j <= m,
+            n == held.targets().len(),
+            m == run.targets().len(),
+            n + m <= usize::MAX,
+            w == held.spec_width(),
+            w == run.spec_width(),
+            0 <= w,
+            both == (pairs(held.targets(), held.view(), w), pairs(run.targets(), run.view(), w)),
+            ids.holds_all(held.targets()),
+            ids.holds_all(run.targets()),
+            sorted(both.0),
+            sorted(both.1),
+            ascending(held.targets(), 0, n as int),
+            held.view().len() == w * n,
+            run.view().len() == w * m,
+            out_targets@.len() == old(out_targets)@.len(),
+            ids.all(out_targets@).len() == n + m,
+            out_values@.len() == w * (n + m),
+            taken(made, both, (i as int, j as int)),
+            spells((ids.all(out_targets@), out_values@), w, made),
+            i < n ==> upto(made, both.0[i as int].0),
+            j < m ==> upto(made, both.1[j as int].0),
+        decreases m - j,
+    ))]
+    while j < m {
+        let target = run.targets.key(j);
+        let end = if i < n && held.targets.key(i) <= target {
+            gallop_from(held.targets, (i, n), target, 1)
+        } else {
+            i
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost out0 = (ids.all(out_targets@), out_values@);
+            let ghost more = both.0.subrange(i as int, end as int);
+            let ghost one = both.1.subrange(j as int, j + 1);
+            assert(w * (i + (end - i)) <= w * n && w * (i + j + (end - i)) <= w * (n + m)
+                && w * (j + 1) <= w * m && w * (end + j + 1) <= w * (n + m)) by (nonlinear_arith)
+                requires 0 <= w, i <= end <= n, j + 1 <= m;
+        }
+        if end > i {
+            put_as(held, ids, out_targets, out_values, (i, i + j, end - i));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost out1 = (ids.all(out_targets@), out_values@);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if end > i {
+                lemma_spelled_more(out0, out1, (held.targets(), held.view()), w, made, (i as int, end - i));
+                lemma_take_old(made, both, (i as int, j as int), end as int);
+            } else {
+                assert(made + more =~= made);
+            }
+            assert(upto(made + more, target)) by {
+                assert forall|p: int| 0 <= p < (made + more).len() implies (#[trigger] (made + more)[p]).0 <= target by {
+                    if p >= made.len() {
+                        assert(key_of(held.targets(), i + (p - made.len())) <= target);
+                    }
+                }
+            }
+        }
+        put_as(run, ids, out_targets, out_values, (j, end + j, 1));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_spelled_more(out1, (ids.all(out_targets@), out_values@), (run.targets(), run.view()), w, made + more, (j as int, 1));
+            lemma_take_new(made + more, both, (end as int, j as int));
+            made = made + more + one;
+            assert(both.1[j as int].0 == target);
+            if end < n {
+                assert(key_of(held.targets(), end as int) >= target);
+                assert(both.0[end as int].0 >= target);
+            }
+            if j + 1 < m {
+                assert(both.1[j as int].0 <= both.1[j + 1].0);
+            }
+        }
+        i = end;
+        j += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost out0 = (ids.all(out_targets@), out_values@);
+        assert(w * (i + (n - i)) <= w * n && w * (i + j + (n - i)) <= w * (n + m)) by (nonlinear_arith)
+            requires 0 <= w, j <= m;
+    }
+    if i < n {
+        put_as(held, ids, out_targets, out_values, (i, i + j, n - i));
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if i < n {
+            lemma_spelled_more(out0, (ids.all(out_targets@), out_values@), (held.targets(), held.view()), w, made, (i as int, n - i));
+            lemma_take_old(made, both, (i as int, j as int), n as int);
+            made = made + both.0.subrange(i as int, n as int);
+        }
+        assert(both.0.take(n as int) =~= both.0 && both.1.take(m as int) =~= both.1);
+        let out = pairs(ids.all(out_targets@), out_values@, w);
+        assert forall|p: int| 0 <= p < n + m implies #[trigger] out[p] == made[p] by {
+            assert(0 <= w * p && w * p + w <= w * (n + m)) by (nonlinear_arith) requires 0 <= p < n + m, 0 <= w;
+            assert(key_of(ids.all(out_targets@), p) == made[p].0);
+        }
+        assert(out =~= made);
+    }
 }

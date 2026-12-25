@@ -1,45 +1,52 @@
 //! Building a bucket from a sorted run of edges at once, as a bulk load does: an empty bucket
-//! takes the whole run.
+//! takes the whole run. And merging a run into a bucket that holds some already: into the leaf of
+//! a hub its first edge belongs in, or into an array, which moves to where all its edges fit.
 //!
 //! # Proof
 //!
 //! Checked by Verus (`just verus`): [`Bucket::fill`] leaves an empty inline bucket holding
 //! exactly the run, as `took_run` says: in its head when the run fits there
 //! ([`Bucket::fill_inline`]), else in an array ([`Bucket::fill_array`]) when the run fits one,
-//! else in a hub (`Bucket::fill_hub`).
+//! else in a hub (`Bucket::fill_hub`). [`Bucket::swell`] adds the first edges of the run to the
+//! bucket, as many as it returns, as `took_run` says.
 
 #[cfg(verus_keep_ghost)]
 use super::ARRAY_MAX;
 #[cfg(verus_keep_ghost)]
-use super::array::{array_edges, extent_set, lemma_laid_out, lemma_moved_in, lemma_roomy};
+use super::array::{
+    array_edges, arrays_of, extent_set, lemma_arrays, lemma_laid_out, lemma_moved_in, lemma_roomy,
+};
 #[cfg(verus_keep_ghost)]
 use super::hub::leaf_cap_of;
 #[cfg(verus_keep_ghost)]
-use super::hub::{hub_fits, leaves_for, lemma_leaf};
+use super::hub::{hub_fits, hub_set, leaves_for, lemma_leaf};
+use super::merge::{Leaf, blend};
 #[cfg(verus_keep_ghost)]
 use super::model::{
     bucket_edges, bucket_ok, bucket_set, lemma_changed_in, lemma_changed_sits, lemma_saved_in,
     took_run,
 };
 #[cfg(verus_keep_ghost)]
-use super::shrink::kept_but_set;
+use super::run::lemma_pairs_read;
+#[cfg(verus_keep_ghost)]
+use super::shrink::{kept_but_set, lemma_gave_extent};
 #[cfg(verus_keep_ghost)]
 use super::{BODY, changed, in_place, lemma_pairs_last, pairs, sorted};
-use super::{Bucket, DIRECTORY_MAX, Head, Scratch, Tier, array, hub};
+use super::{Bucket, DIRECTORY_MAX, Head, PAGES_PER_EDGE, Scratch, Tier, array, hub};
 #[cfg(verus_keep_ghost)]
 use super::{lemma_pairs_window, lemma_saved_apart};
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
-#[cfg(verus_keep_ghost)]
 use crate::edge::Width;
 use crate::store::ids::{Ids, Targets};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
 use crate::store::memory::Memory;
-use crate::store::{Class, Store};
+use crate::store::{Class, MAX_PAGES, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{PAGE, size_of};
+use crate::store::{PAGE, bytes_of, size_of};
+use alloc::vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -66,6 +73,21 @@ pub(crate) proof fn lemma_fill_cost(n: int, width: int)
         0 <= width <= MAX_WIDTH,
     ensures
         fill_cost(n, width) >= 0,
+{
+    let cap = leaf_cap_of(width, Ids::Long);
+    lemma_leaf(width, 0, Ids::Long);
+    vstd::arithmetic::div_mod::lemma_div_pos_is_pos(n + cap - 1, cap);
+}
+
+/// What [`fill_fits`] and [`fill_cost`] are: the room and the pages a hub of the edges takes.
+pub(super) proof fn lemma_fill_room(n: int, width: int)
+    requires
+        n >= 0,
+        0 <= width <= MAX_WIDTH,
+    ensures
+        fill_fits(n, width) == hub_fits(n, width),
+        fill_cost(n, width) == 2 + 4 * leaves_for(n, width),
+        fill_cost(n, width) >= 2,
 {
     let cap = leaf_cap_of(width, Ids::Long);
     lemma_leaf(width, 0, Ids::Long);
@@ -531,5 +553,312 @@ impl Bucket {
             self.lemma_unhubbed(store);
             was.lemma_unhubbed(old(store));
         }
+    }
+}
+
+/// Edges of a run at most that join an array at once: laid out with the array's, their bytes are
+/// counted in a `usize`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const MOST: usize = usize::MAX / 64;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Bucket {
+    /// A store that takes `spare` pages has the room for `n` edges more with values of `width`
+    /// bytes to join the bucket at once.
+    pub(crate) closed spec fn swells(self, spare: int, n: int, width: int) -> bool {
+        self.head_of().tier matches Tier::Array { count, .. }
+            ==> fill_fits(count + n, width) && spare >= fill_cost(count + n, width)
+    }
+}
+
+/// What holds the last of a sorted run's targets holds them all.
+proof fn lemma_run_held(targets: Seq<u32>, values: Seq<u8>, w: int, ids: Ids)
+    requires
+        targets.len() > 0,
+        sorted(pairs(targets, values, w)),
+        ids is Long || Ids::holding_spec(targets.last()) is Short,
+    ensures
+        ids.holds_all(targets),
+{
+    let es = pairs(targets, values, w);
+    assert forall|k: int| 0 <= k < targets.len() implies ids.holds(#[trigger] targets[k]) by {
+        assert(es[k].0 <= es[targets.len() - 1].0);
+    }
+}
+
+} // verus!
+
+/// The edges of an array of `count` and a run of `len` more, or none when the run is empty or too
+/// long to be laid out with the array's.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r matches Some(total) ==> total == count + len && 0 < len <= MOST,
+))]
+fn together(count: u16, len: usize) -> Option<u32> {
+    if len == 0 || len > MOST {
+        return None;
+    }
+    let Ok(more) = u32::try_from(len) else {
+        return None;
+    };
+    u32::from(count).checked_add(more)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bucket {
+    /// The pages the store must take for `n` edges more to join the bucket, at once
+    /// ([`Self::swell`]) or the first alone ([`Self::insert`]), or none when they cannot at once.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width <= MAX_WIDTH,
+        ensures
+            r matches Some(p) ==> PAGES_PER_EDGE <= p <= MAX_PAGES
+                && forall|spare: int| spare >= p ==> #[trigger] self.swells(spare, n as int, width as int),
+    ))]
+    pub(crate) fn swell_pages(&self, n: u32, width: usize) -> Option<u64> {
+        let Tier::Array { count, .. } = self.head.tier else {
+            return Some(PAGES_PER_EDGE);
+        };
+        let pages = fill_pages(u32::from(count).checked_add(n)?, width)?;
+        if pages > MAX_PAGES - PAGES_PER_EDGE {
+            return None;
+        }
+        Some(pages + PAGES_PER_EDGE)
+    }
+
+    /// Merges the first edges of `run`, sorted, into the bucket, and returns how many: none, with
+    /// nothing changed, when they join it for less one at a time.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>
+        requires
+            old(store).wf(),
+            old(scratch).ready(),
+            old(self).ok(old(store), node, width),
+            old(self).swells(old(store).spare() as int, run.0@.len() as int, width.size() as int),
+            run.1@.len() == width.size() * run.0@.len(),
+            sorted(pairs(run.0@, run.1@, width.size() as int)),
+        ensures
+            r <= run.0@.len(),
+            final(store).id() == old(store).id(),
+            final(scratch).ready(),
+            r == 0 ==> *final(store) == *old(store) && *final(self) == *old(self),
+            r > 0 ==> final(self).took_all(final(store), old(store), node, *old(self), width,
+                pairs(run.0@, run.1@, width.size() as int).take(r as int)),
+    ))]
+    pub(crate) fn swell<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        run: (Targets<'_>, &[u8]),
+        width: Width,
+    ) -> usize {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = *self;
+            self.lemma_model(store, node, width);
+        }
+        match self.head.tier {
+            Tier::Inline { .. } => 0,
+            Tier::Array { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node));
+                self.swell_array(store, scratch, run, width)
+            }
+            Tier::Hub { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node));
+                let taken = self.swell_hub(store, scratch, run, width.len());
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    if taken > 0 {
+                        self.head.lemma_hub(self.place.slot_of());
+                        let r = bucket_set(old(store), was) + bucket_set(store, *self);
+                        assert(r =~= hub_set(old(store), was.head_of()));
+                        lemma_changed_sits(store, old(store), node, *self, r);
+                        self.lemma_took_all(store, old(store), node, was, width,
+                            pairs(run.0@, run.1@, width.size() as int).take(taken as int));
+                    }
+                }
+                taken
+            }
+        }
+    }
+
+    /// Merges `run` into an array bucket: into an extent with room for its edges and the run's, or
+    /// a hub when an array holds no more.
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>
+        requires
+            old(store).wf(),
+            old(scratch).ready(),
+            bucket_ok(old(store), node, *old(self), width),
+            old(self).swells(old(store).spare() as int, run.0@.len() as int, width.size() as int),
+            run.1@.len() == width.size() * run.0@.len(),
+            sorted(pairs(run.0@, run.1@, width.size() as int)),
+            old(self).head_of().tier is Array,
+        ensures
+            r <= run.0@.len(),
+            final(store).id() == old(store).id(),
+            final(scratch).ready(),
+            r == 0 ==> *final(store) == *old(store) && *final(self) == *old(self),
+            r > 0 ==> final(self).took_all(final(store), old(store), node, *old(self), width,
+                pairs(run.0@, run.1@, width.size() as int).take(r as int)),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no `usize::from(u32)`; the edges are in memory"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the array keeps its edges and takes the run"
+    )]
+    fn swell_array<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        run: (Targets<'_>, &[u8]),
+        width: Width,
+    ) -> usize {
+        let Tier::Array {
+            count,
+            class,
+            at,
+            ids,
+        } = self.head.tier
+        else {
+            return 0;
+        };
+        let (w, len) = (width.len(), run.0.len());
+        let Some(total) = together(count, len) else {
+            return 0;
+        };
+        let (held, all) = (usize::from(count), total as usize);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = *self;
+            let ghost wi = w as int;
+            let ghost arrays = arrays_of(self.head, wi);
+            let ghost new = pairs(run.0@, run.1@, wi);
+            self.head.lemma_array(self.place.slot_of(), width);
+            lemma_arrays(store, self.head, wi, held as int);
+            class.lemma_valid();
+            was.head.lemma_count_tier();
+            lemma_fill_room(all as int, wi);
+            ids.lemma_off(held as int);
+            assert(held * w == wi * held && all * w == wi * all && all * w <= 36 * all && 0 <= wi * held) by (nonlinear_arith)
+                requires wi == w, 0 <= w <= 36, 0 <= held, 0 <= all;
+            assert(ids.off(held as int) <= 4096 && wi * held <= 4096);
+            assert(4 * all <= usize::MAX && 36 * all <= usize::MAX);
+        }
+        let (one_targets, one_values) = scratch.one.split_at_mut(4096);
+        let (Some(targets), Some(values)) = (
+            one_targets.get_mut(..held * ids.len()),
+            one_values.get_mut(..held * w),
+        ) else {
+            return 0;
+        };
+        store.read(at, targets);
+        if w > 0 {
+            store.read(array::values_of(class, at, w, ids), values);
+        }
+        let wide = ids.or(Ids::holding(run.0.key(len - 1)));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if wi == 0 {
+                assert(values@ =~= bytes_of(store.owned(), arrays.1 as nat, 0));
+            }
+            lemma_pairs_read(store, arrays, held as int, wi, ids);
+            assert(pairs(ids.all(targets@), values@, wi) == array_edges(store, was.head, wi));
+            lemma_run_held(run.0@, run.1@, wi, wide);
+            ids.lemma_held(targets@);
+            wide.lemma_off(all as int);
+        }
+        let own = Leaf::new(Targets::new(targets, ids), values, w);
+        let joined = Leaf::new(run.0, run.1, w);
+        if total <= array::most(wide, w) {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_leaf(wi, all as int, wide);
+            }
+            let (two_targets, two_values) = scratch.two.split_at_mut(4096);
+            let (Some(out_targets), Some(out_values)) = (
+                two_targets.get_mut(..wide.span(all)),
+                two_values.get_mut(..all * w),
+            ) else {
+                return 0;
+            };
+            blend(own, joined, wide, out_targets, out_values);
+            store.give(class, at);
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost es = pairs(wide.all(out_targets@), out_values@, wi);
+                let ghost mid = *store;
+                lemma_gave_extent(store, old(store), was);
+            }
+            self.head = Head::empty(self.head.key());
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost emptied = *self;
+                self.lemma_emptied(store, old(store), node, was, width);
+                self.head.lemma_blank_inline();
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(width));
+            self.fill_array(
+                store,
+                (Targets::new(out_targets, wide), &*out_values),
+                (total, total),
+            );
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_refilled_more(store, &mid, old(store), node, (was, emptied), width, (es, new));
+            }
+        } else {
+            let mut out_targets = vec![0; wide.span(all)];
+            let mut out_values = vec![0; all * w];
+            blend(
+                own,
+                joined,
+                wide,
+                out_targets.as_mut_slice(),
+                out_values.as_mut_slice(),
+            );
+            store.give(class, at);
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost es = pairs(wide.all(out_targets@), out_values@, wi);
+                let ghost mid = *store;
+                lemma_gave_extent(store, old(store), was);
+            }
+            self.head = Head::empty(self.head.key());
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost emptied = *self;
+                self.lemma_emptied(store, old(store), node, was, width);
+                self.head.lemma_blank_inline();
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(width));
+            self.fill_hub(
+                store,
+                scratch,
+                (
+                    Targets::new(out_targets.as_slice(), wide),
+                    out_values.as_slice(),
+                ),
+                total,
+            );
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_refilled_more(store, &mid, old(store), node, (was, emptied), width, (es, new));
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(new.take(len as int) =~= new);
+        }
+        len
     }
 }

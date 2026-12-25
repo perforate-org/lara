@@ -1575,10 +1575,10 @@ impl<M: Memory> Graph<M> {
     /// for the other; hinted first, the other end's record is fetched meanwhile.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
-            self.inv(),
+            sound(&self.store, &self.labels, self.heads@),
     ))]
     #[inline]
-    pub(super) fn hint_record(&self, node: NodeId) {
+    fn hint_record(&self, node: NodeId) {
         // Asked first, a memory that takes no hints has all of this compiled away.
         if matches!(self.store.prefetch(0), Prefetch::Hinted) {
             let id = u64::from(node.id());
@@ -1592,10 +1592,10 @@ impl<M: Memory> Graph<M> {
     /// fetched while the first is worked on.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
-            self.inv(),
+            sound(&self.store, &self.labels, self.heads@),
     ))]
     #[inline]
-    pub(super) fn hint_both(&self, found_out: Option<Bucket>, found_in: Option<Bucket>) {
+    fn hint_both(&self, found_out: Option<Bucket>, found_in: Option<Bucket>) {
         if let Some(bucket) = found_in {
             bucket.hint(&self.store);
         }

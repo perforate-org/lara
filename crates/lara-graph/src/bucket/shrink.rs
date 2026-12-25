@@ -661,6 +661,36 @@ impl Bucket {
             self.took_all(after, before, node, bs.0, width, Seq::empty()),
     {
         broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        let none = Seq::<(u32, Seq<u8>)>::empty();
+        assert(bucket_edges(before, bs.0, width).to_multiset().add(none.to_multiset()) =~= es.to_multiset());
+        self.lemma_refilled_more(after, mid, before, node, bs, width, (es, none));
+    }
+
+    /// An emptied array bucket filled with the edges it held and `es.1`, as `es.0`, took `es.1`.
+    pub(super) proof fn lemma_refilled_more<M: Memory>(
+        self,
+        after: &Store<M>,
+        mid: &Store<M>,
+        before: &Store<M>,
+        node: int,
+        bs: (Bucket, Bucket),
+        width: Width,
+        es: (Seq<(u32, Seq<u8>)>, Seq<(u32, Seq<u8>)>),
+    )
+        requires
+            took_run(after, mid, node, (self, bs.1), width, es.0),
+            bucket_set(mid, bs.1) == Set::<nat>::empty(),
+            bs.1.head_of().blank(),
+            bs.1.place_of() == bs.0.place_of(),
+            bs.1.head_of().spec_key() == bs.0.head_of().spec_key(),
+            es.0.to_multiset() == bucket_edges(before, bs.0, width).to_multiset().add(es.1.to_multiset()),
+            kept_but_set(mid, before, bs.0),
+            records_kept(mid, before),
+            mid.id() == before.id(),
+        ensures
+            self.took_all(after, before, node, bs.0, width, es.1),
+    {
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
         let (was, emptied) = bs;
         emptied.head_of().lemma_blank(emptied.place_of().slot_of(), width);
         emptied.head_of().lemma_blank_inline();
@@ -674,9 +704,8 @@ impl Bucket {
             assert(!mid.owned().contains_key(x));
         }
         let none = Seq::<(u32, Seq<u8>)>::empty().to_multiset();
-        assert(none.add(es.to_multiset()) =~= es.to_multiset());
-        assert(es.to_multiset().add(none) =~= es.to_multiset());
-        self.lemma_took_all(after, before, node, was, width, Seq::empty());
+        assert(none.add(es.0.to_multiset()) =~= es.0.to_multiset());
+        self.lemma_took_all(after, before, node, was, width, es.1);
     }
 }
 
@@ -742,7 +771,7 @@ proof fn lemma_took_then<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &S
 }
 
 /// A store that gave back the extent of array bucket `was` kept the rest.
-proof fn lemma_gave_extent<M: Memory>(after: &Store<M>, before: &Store<M>, was: Bucket)
+pub(super) proof fn lemma_gave_extent<M: Memory>(after: &Store<M>, before: &Store<M>, was: Bucket)
     requires
         was.head_of().tier matches Tier::Array { class, at, .. }
             && after.owned() == before.owned().remove_keys(Set::<nat>::range(at as nat, (at + size_of(class.id())) as nat)),
