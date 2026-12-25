@@ -95,7 +95,8 @@ mod held {
 /// nothing, [`Self::read`] gives back the bytes last written at an offset and [`Self::write`]
 /// changes only the bytes it is given. With the `ic-stable-structures` feature, every memory of
 /// that crate is one. A memory that holds its bytes in one place may also lend them, which
-/// [`Self::slice`] does by the same contract as [`Self::read`].
+/// [`Self::slice`] does by the same contract as [`Self::read`], and copy them where they lie
+/// ([`Self::copy_within`]).
 ///
 /// Verification builds write the contract on each method, over the memory's bytes as a `View`,
 /// and prove that [`HeapMemory`] keeps it. The store's proofs rest on nothing else, so a memory
@@ -153,6 +154,23 @@ pub trait Memory: held::Held {
     ))]
     fn slice(&self, _offset: u64, _len: usize) -> Option<&[u8]> {
         None
+    }
+
+    /// Copies the `len` bytes at `from` to `to`, a range they may overlap, where they lie, for a
+    /// memory that holds its bytes in one place, and says whether it did. When it did not, as by
+    /// default, nothing changed, and the caller copies them with [`Self::read`] and
+    /// [`Self::write`]. Both ranges lie within the current size.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            _from + _len <= old(self)@.len(),
+            _to + _len <= old(self)@.len(),
+        ensures
+            r ==> final(self)@ == old(self)@.take(_to as int) + old(self)@.subrange(_from as int, _from + _len)
+                + old(self)@.skip(_to + _len),
+            !r ==> final(self)@ == old(self)@,
+    ))]
+    fn copy_within(&mut self, _from: u64, _to: u64, _len: usize) -> bool {
+        false
     }
 
     /// Hints that the bytes at `offset` will be read soon, so that a read of many nodes can
@@ -214,6 +232,46 @@ fn prefetch_in(bytes: &[u8], offset: u64) -> Prefetch {
         let _hint = (bytes, offset);
         Prefetch::Ignored
     }
+}
+
+/// Copies the `len` bytes of `bytes` at `from` to `to`, and says whether both ranges lie within
+/// it; when they do not, nothing changed.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (from + len <= old(bytes)@.len() && to + len <= old(bytes)@.len()),
+        final(bytes)@ == if r {
+            old(bytes)@.take(to as int) + old(bytes)@.subrange(from as int, from + len) + old(bytes)@.skip(to + len)
+        } else {
+            old(bytes)@
+        },
+))]
+fn copy_in(bytes: &mut [u8], from: u64, to: u64, len: usize) -> bool {
+    // Asked first, it also tells the proof that an offset past `usize` is past the end.
+    let size = bytes.len();
+    let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
+        return false;
+    };
+    if len > size || from > size - len || to > size - len {
+        return false;
+    }
+    move_in(bytes, from, to, len);
+    true
+}
+
+/// Copies the `len` bytes of `bytes` at `from` to `to`. Taken on trust, as vstd says nothing of
+/// `copy_within`; Kani checks it (`bytes_move_where_they_lie`).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        from + len <= old(bytes)@.len(),
+        to + len <= old(bytes)@.len(),
+    ensures
+        final(bytes)@ == old(bytes)@.take(to as int) + old(bytes)@.subrange(from as int, from + len) + old(bytes)@.skip(to + len),
+))]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn move_in(bytes: &mut [u8], from: usize, to: usize, len: usize) {
+    bytes.copy_within(from..from + len, to);
 }
 
 /// The default memory: bytes on the heap. A clone copies them.
@@ -357,6 +415,20 @@ impl Memory for HeapMemory {
         self.window(offset, len)
     }
 
+    fn copy_within(&mut self, from: u64, to: u64, len: usize) -> bool {
+        let copied = copy_in(self.bytes.as_mut_slice(), from, to, len);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let (was, now) = (old(self)@, self@);
+            if copied {
+                assert(now =~= was.take(to as int) + was.subrange(from as int, from + len) + was.skip(to + len));
+            } else {
+                assert(now =~= was);
+            }
+        }
+        copied
+    }
+
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn prefetch(&self, offset: u64) -> Prefetch {
         prefetch_in(&self.bytes, offset)
@@ -379,6 +451,32 @@ impl Memory for HeapMemory {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self@ =~= old(self)@.take(offset as int) + buf@ + old(self)@.skip(offset + buf@.len()));
+        }
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::move_in;
+
+    /// [`move_in`] does what Verus takes on trust, for every two ranges of up to 8 bytes.
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn bytes_move_where_they_lie() {
+        let before: [u8; 8] = kani::any();
+        let len: usize = kani::any_where(|n| *n <= before.len());
+        let from: usize = kani::any_where(|n| *n <= before.len() - len);
+        let to: usize = kani::any_where(|n| *n <= before.len() - len);
+        let mut after = before;
+        move_in(&mut after, from, to, len);
+        // Bound: constant: 8 bytes.
+        for (i, byte) in after.iter().enumerate() {
+            let source = if i >= to && i - to < len {
+                from + (i - to)
+            } else {
+                i
+            };
+            assert_eq!(*byte, before[source]);
         }
     }
 }
@@ -438,6 +536,29 @@ mod tests {
             prop_assert_eq!(memory.as_bytes(), model.as_slice());
             prop_assert_eq!(memory.slice(0, model.len()), Some(model.as_slice()));
             prop_assert_eq!(memory.slice(1, model.len()), None);
+        }
+
+        /// Copying bytes where they lie does what reading and writing them does, however the
+        /// ranges overlap, and past the end changes nothing.
+        #[test]
+        fn copies_where_the_bytes_lie(
+            from in 0_u64..300,
+            to in 0_u64..300,
+            len in 0_usize..300,
+            past in any::<bool>(),
+        ) {
+            let bytes: Vec<u8> = (0..PAGE_SIZE).map(|i| u8::try_from(i % 251).unwrap()).collect();
+            let mut memory = HeapMemory::one_page();
+            memory.write(0, &bytes);
+            let mut model = memory.clone();
+            let to = if past { to + PAGE_SIZE } else { to };
+            prop_assert_eq!(memory.copy_within(from, to, len), !past || (to == PAGE_SIZE && len == 0));
+            if !past {
+                let mut held = vec![0; len];
+                model.read(from, &mut held);
+                model.write(to, &held);
+            }
+            prop_assert_eq!(memory, model);
         }
     }
 }

@@ -76,6 +76,8 @@ priv struct Store {
     scratch: Vec<u8>
     /// What is kept beside the bytes of each property below `SEATED`, by its id.
     seats: Vec<Seat>
+    /// What was read only to have its memory fetched, kept so that the read is not left out.
+    touched: u64 = 0
 }
 
 @inline

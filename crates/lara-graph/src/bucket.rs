@@ -23,7 +23,7 @@ use crate::store::ids::Ids;
 use crate::store::ids::Targets;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::store::le::{lemma_u32, u32_bytes, u32_of, u64_bytes, u64_of, window};
+use crate::store::le::{lemma_u32, u16_bytes, u32_bytes, u32_of, u64_bytes, u64_of, window};
 use crate::store::memory::Memory;
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
@@ -1145,6 +1145,70 @@ impl Bucket {
             assert(rewrote(store, old(store), node, self.place, bytes@));
         }
     }
+
+    /// Writes back the count of an array, all that changed of its head since the store held it as
+    /// `was`'s: two bytes, where [`Self::save`] spells the whole head.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(was): Ghost<Bucket>
+        requires
+            old(store).wf(),
+            sits(old(store), node, self.place_of()),
+            self.place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
+            self.head_of().fits(self.place_of().slot_of()),
+            stored(old(store), node, was),
+            was.place_of() == self.place_of(),
+            self.head_of().recounts(was.head_of()),
+        ensures
+            saved(final(store), old(store), node, *self),
+    ))]
+    #[inline]
+    fn save_count<M: Memory>(&self, store: &mut Store<M>) {
+        let Tier::Array { count, .. } = self.head.tier else {
+            return;
+        };
+        let mut bytes = [0; 2];
+        le::put_u16(&mut bytes, 0, count);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost data = u16_bytes(count);
+            assert(bytes@ =~= data);
+            let ghost slot = self.place.slot_of();
+            let ghost size = slot.size();
+            lemma_fitted(self.head, slot);
+            head::lemma_least(self.head);
+            let ghost held = match self.place {
+                Place::Record { from, .. } => store.record_bytes(node).subrange(from as int, from + size),
+                Place::Listed { at } | Place::Packed { at, .. } => bytes_of(store.owned(), at as nat, size as nat),
+            };
+            let ghost now = written(held, NAME as int, data);
+            self.head.lemma_recounted(was.head, slot, held, now);
+        }
+        match self.place {
+            Place::Record { from, at, .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node as u64));
+                store.write_record(at, usize::from(from) + NAME, &bytes);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(store.record_bytes(node) =~= written(old(store).record_bytes(node), from as int, now));
+                }
+            }
+            Place::Listed { at } | Place::Packed { at, .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    store.lemma_bounded(at as int, size);
+                }
+                store.write(at + head::NAME_LEN, &bytes);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(store.owned() =~= placed_map(old(store).owned(), at as int, now));
+                }
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(rewrote(store, old(store), node, self.place, now));
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -1198,6 +1262,7 @@ impl Bucket {
             old(scratch).ready(),
             value@.len() == width.size(),
             old(self).ok(old(store), node, width),
+            old(self).stored_in(old(store), node),
             old(self).roomy_in(old(store)),
             old(self).spacious(width, (1, Ids::holding_spec(target))),
         ensures
@@ -1225,6 +1290,7 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_model(store, node, width);
+            self.lemma_edited(store, store, node, *self, width);
         }
         match self.head.tier {
             Tier::Inline { .. } => {
@@ -1601,6 +1667,7 @@ impl Bucket {
             old(store).wf(),
             old(scratch).ready(),
             old(self).ok(old(store), node, width),
+            old(self).stored_in(old(store), node),
             old(self).spot_in(old(store), spot, width),
         ensures
             final(store).spare() == old(store).spare(),
@@ -1623,6 +1690,7 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_model(store, node, width);
+            self.lemma_edited(store, store, node, *self, width);
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -1812,7 +1880,8 @@ const fn index(i: u32) -> usize {
     i as usize
 }
 
-/// Moves `len` bytes at `from` to `to` (they may overlap), through `buffer`.
+/// Moves `len` bytes at `from` to `to` (they may overlap), where they lie or, in a memory that does
+/// not do that, through `buffer`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
@@ -1838,6 +1907,9 @@ fn shift<M: Memory>(store: &mut Store<M>, buffer: &mut [u8], from: u64, to: u64,
         proof! {
             assert(store.owned() =~= placed_map(store.owned(), to as int, bytes_of(store.owned(), from as nat, 0)));
         }
+        return;
+    }
+    if store.copy_within(from, to, len) {
         return;
     }
     if let Some(bytes) = buffer.get_mut(..len) {

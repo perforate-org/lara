@@ -52,6 +52,7 @@ mod fronts;
 mod gather;
 #[cfg(verus_keep_ghost)]
 pub(super) use gather::lemma_same_fields;
+mod moves;
 mod tally;
 mod unlink;
 mod walk;

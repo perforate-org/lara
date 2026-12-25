@@ -306,6 +306,9 @@ unseen):
   and `flush` wrappers, and the iterators' `size_hint`, which returns a count proved exact.
 - What the standard library's `as_chunks` returns, which `store::le::words` states, since Verus's
   library does not. Kani checks the statement for slices of up to 13 bytes.
+- That the standard library's `copy_within` moves the bytes it is told to, which `HeapMemory`
+  copies bytes in place with (`store::memory::move_in`), for the same reason. Kani checks it for
+  slices of 8 bytes.
 - Code with no `verus_verify` that Verus compiles but does not check (listed as `unmarked`):
   `Debug`, `Display`, `Error` and `Hash` impls, which hand fields to the formatter or hasher; the
   crate's `Value` impls, which Verus cannot check while they set the trait's `KIND` constant and
