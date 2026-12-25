@@ -196,8 +196,12 @@ pub enum Prefetch {
 
 /// Hints the cache line of `bytes` at `offset`, on x86-64 and 64-bit Arm; nothing elsewhere.
 /// An offset past the end is no error: a prefetch never faults.
+///
+/// A [`Memory`] that holds its bytes in slices hints with it ([`Memory::prefetch`]), and needs
+/// no `unsafe` of its own.
 #[cfg_attr(verus_keep_ghost, verifier::external_body)]
-fn prefetch_in(bytes: &[u8], offset: u64) -> Prefetch {
+#[must_use]
+pub fn prefetch_in(bytes: &[u8], offset: u64) -> Prefetch {
     #[cfg(target_arch = "x86_64")]
     {
         use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
@@ -509,6 +513,16 @@ impl<M: ic_stable_structures::Memory> Memory for M {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// A hint past the end, or of no bytes at all, is one like any other.
+    #[test]
+    fn a_hint_reaches_for_no_byte() {
+        let hints = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
+        for (bytes, offset) in [(&[1_u8, 2][..], 1), (&[1], 1 << 40), (&[], u64::MAX)] {
+            let hinted = prefetch_in(bytes, offset) == Prefetch::Hinted;
+            assert_eq!(hinted, hints, "at {offset}");
+        }
+    }
 
     proptest! {
         /// A heap memory grows by whole pages of zeros and holds what was written where it was.

@@ -169,7 +169,7 @@ pub mod memory {
     pub use crate::store::memory::FileMemory;
     #[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
     pub use crate::store::memory::MmapMemory;
-    pub use crate::store::memory::{HeapMemory, Memory, PAGE_SIZE, Prefetch};
+    pub use crate::store::memory::{HeapMemory, Memory, PAGE_SIZE, Prefetch, prefetch_in};
 }
 pub mod neighbors;
 mod node;
