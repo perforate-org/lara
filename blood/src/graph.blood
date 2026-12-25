@@ -1,0 +1,590 @@
+// A labeled multigraph. Every edge is kept at both of its ends: a directed one in its source's
+// outgoing bucket and in its target's incoming one, an undirected one in a bucket of each end, and
+// an undirected edge from a node to itself once.
+namespace lara
+
+/// The most pages that one edge can take at both ends: at each an extent or a hub's leaves and
+/// directories, and the record's list or tree; and a page of the label table.
+const PAGES_PER_EDGE: u64 = 18
+
+const MARK: u64 = 24
+const MARK_DELETED: u64 = 2
+
+pub struct Graph { priv store: Store }
+
+/// An edge without a value, as `Graph.from_edges` takes them.
+@derive(Copy)
+pub struct Edge {
+    pub source: u32
+    pub target: u32
+    pub label: u16
+}
+
+/// A graph of no nodes.
+pub fn Graph.new() -> Graph { Graph { store: store_new() } }
+
+pub fn Graph.add_node(mut g: Graph) -> NodeId fails { Error } { g.add_nodes(1)? }
+
+/// Adds `count` nodes, whose ids follow one another, and says the first.
+pub fn Graph.add_nodes(mut g: Graph, count: u64) -> NodeId fails { Error } {
+    NodeId { id: grow_nodes(mut g.store, count)?.to_u32() }
+}
+
+/// How many ids were given out, those of deleted nodes among them.
+pub fn Graph.node_count(g: Graph) -> u64 { node_count(g.store) }
+pub fn Graph.live_node_count(g: Graph) -> u64 {
+    node_count(g.store) - field(g.store, F_DELETING) - field(g.store, F_DELETED)
+}
+pub fn Graph.is_live(g: Graph, v: NodeId) -> bool {
+    v.id < node_count(g.store) && r8(g.store, record_at(g.store, v.id) + MARK) == 0
+}
+
+/// How many edges there are, an undirected one counted once.
+pub fn Graph.edge_count(g: Graph) -> u64 {
+    field(g.store, F_DIRECTED) + (field(g.store, F_ENDS) + field(g.store, F_LOOPS)) / 2
+}
+
+@inline
+priv fn check_live(s: Store, v: u32) fails { Error } {
+    if v >= node_count(s) { fail Error.UnknownNode }
+    if r8(s, record_at(s, v) + MARK) != 0 { fail Error.Deleted }
+}
+
+/// The bucket of a node's edges of a rank, if it has any.
+priv fn bucket_of(s: Store, v: u32, rank: u64) -> Option<Head> {
+    if v >= node_count(s) { return .None }
+    let p = find_place(s, record_at(s, v), rank)
+    if p.found { .Some(head_at(s, p)) } else { .None }
+}
+
+// Labels and their values.
+
+/// Makes sure that the label has values of this shape, declaring it where nothing was said of it.
+priv fn agree_shape(mut s: Store, label: u64, want: Shape) fails { Error } {
+    let have = label_shape(s, label)
+    if have.width == want.width && (have.kind == want.kind || want.kind == .RawBytes) { return }
+    if have.width == 0 || (have.width == want.width && have.kind == .RawBytes) {
+        if label_used(s, label) {
+            fail if have.width == want.width { Error.WrongKind } else { Error.LabelInUse }
+        }
+        declare_shape(mut s, label, want)?
+        return
+    }
+    fail if have.width == want.width { Error.WrongKind } else { Error.WrongWidth }
+}
+priv fn shape_for<V: Value>() -> Shape { Shape { width: V.width(), kind: V.kind() } }
+priv fn spelled<V: Value>(v: V) -> Vec<u8> {
+    let out: Vec<u8> = []
+    V.write(v, mut out)
+    out
+}
+
+/// Says ahead of its edges what a label's values are.
+pub fn Graph.declare_label<V: Value>(mut g: Graph, label: EdgeLabel<V>) fails { Error } {
+    agree_shape(mut g.store, label.id.to_u64(), shape_for<V>())?
+}
+/// Says ahead of its edges that a label's values are `width` bytes: up to 16, or 20, 24, 28 or 32.
+pub fn Graph.declare_label_bytes(mut g: Graph, label: u16, width: u64) fails { Error } {
+    agree_shape(mut g.store, label.to_u64(), Shape { width, kind: .RawBytes })?
+}
+pub fn Graph.label_width(g: Graph, label: u16) -> u64 { label_width(g.store, label.to_u64()) }
+
+// Adding edges.
+
+/// Adds an edge from `a` to `b`. Where the label's edges have values, its value is all zeros.
+pub fn Graph.add_edge(mut g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<()>) fails { Error } {
+    let zeros: Vec<u8> = Vec.zeroed_u8(label_width(g.store, label.id.to_u64()))
+    link(mut g.store, a.id, b.id, label.id, .Outgoing, zeros)?
+}
+pub fn Graph.add_undirected_edge(mut g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<()>) fails { Error } {
+    let zeros: Vec<u8> = Vec.zeroed_u8(label_width(g.store, label.id.to_u64()))
+    link(mut g.store, a.id, b.id, label.id, .Undirected, zeros)?
+}
+pub fn Graph.add_edge_with_value<V: Value>(
+    mut g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>, value: V
+) fails { Error } {
+    link_typed(mut g.store, a.id, b.id, label, .Outgoing, value)?
+}
+pub fn Graph.add_undirected_edge_with_value<V: Value>(
+    mut g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>, value: V
+) fails { Error } {
+    link_typed(mut g.store, a.id, b.id, label, .Undirected, value)?
+}
+/// Adds an edge whose value is given as bytes, as many as the label declares. `Incoming` is an edge
+/// from `b` to `a`.
+pub fn Graph.add_edge_bytes(
+    mut g: Graph, a: NodeId, b: NodeId, label: u16, direction: Direction, value: [u8]
+) fails { Error } {
+    if direction == .Incoming {
+        link(mut g.store, b.id, a.id, label, .Outgoing, value)?
+    } else {
+        link(mut g.store, a.id, b.id, label, direction, value)?
+    }
+}
+
+priv fn link_typed<V: Value>(
+    mut s: Store, a: u32, b: u32, label: EdgeLabel<V>, d: Direction, value: V
+) fails { Error } {
+    // Before the label is declared, so that a refused edge leaves no mark.
+    check_live(s, a)?
+    check_live(s, b)?
+    agree_shape(mut s, label.id.to_u64(), shape_for<V>())?
+    link(mut s, a, b, label.id, d, spelled(value))?
+}
+
+priv fn link(mut s: Store, a: u32, b: u32, label: u16, d: Direction, value: [u8]) fails { Error } {
+    if value.len() != label_width(s, label.to_u64()) { fail Error.WrongWidth }
+    check_live(s, a)?
+    check_live(s, b)?
+    let out = rank_of(label, d)
+    let into = rank_of(label, opposite(d))
+    let once = d == .Undirected && a == b
+    let near = record_at(s, a)
+    let far = record_at(s, b)
+    if !has_room(s, near) || !has_room(s, far) { fail Error.TooManyKeys }
+    let p = find_place(s, near, out)
+    let q = find_place(s, far, into)
+    if is_full(s, p) || is_full(s, q) { fail Error.BucketFull }
+    ensure(mut s, PAGES_PER_EDGE)?
+    reach_label(mut s, label.to_u64())?
+    use_label(mut s, label.to_u64())
+    insert_half(mut s, near, p, out, b, value)
+    if !once {
+        // The first half may have moved the heads of the record that both are in.
+        let at = if a == b { find_place(s, far, into) } else { q }
+        insert_half(mut s, far, at, into, a, value)
+    }
+    count_link(mut s, d, a == b)
+}
+priv fn is_full(s: Store, p: Place) -> bool { p.found && head_count(s, p.at) == 0xFFFF_FFFF }
+priv fn count_link(mut s: Store, d: Direction, itself: bool) {
+    if d != .Undirected { field_up(mut s, F_DIRECTED, 1) } else if itself {
+        field_up(mut s, F_ENDS, 1)
+        field_up(mut s, F_LOOPS, 1)
+    } else {
+        field_up(mut s, F_ENDS, 2)
+    }
+}
+priv fn count_unlink(mut s: Store, d: Direction, itself: bool) {
+    if d != .Undirected { field_down(mut s, F_DIRECTED, 1) } else if itself {
+        field_down(mut s, F_ENDS, 1)
+        field_down(mut s, F_LOOPS, 1)
+    } else {
+        field_down(mut s, F_ENDS, 2)
+    }
+}
+
+/// Puts an edge in the bucket of `rank`, whose head is or goes at `p` of the record.
+priv fn insert_half(mut s: Store, rec: u64, p: Place, rank: u64, other: u32, value: [u8]) {
+    let h = if p.found { head_at(s, p) } else { Head { rank } }
+    bucket_insert(mut s, mut h, other.to_u64(), value)
+    put_head(mut s, rec, p, h)
+}
+
+/// A graph of these edges, on as many nodes as they name. The edges are sorted first, so that each
+/// bucket is laid once, in place.
+pub fn Graph.from_edges(edges: [Edge]) -> Graph fails { Error } {
+    let g = Graph.new()
+    let most: u64 = 0
+    for e in edges {
+        let end = (if e.source > e.target { e.source } else { e.target }).to_u64() + 1
+        if end > most { most = end }
+    }
+    g.add_nodes(most)?
+    for d in [OUTGOING, INCOMING] {
+        // Each node's edges side by side, by counting, as their labels over their other ends.
+        let ends: Vec<u64> = Vec.filled(most + 1, 0u64)
+        for e in edges { ends[(if d == OUTGOING { e.source } else { e.target }).to_u64() + 1] += 1 }
+        for n in 0..most { ends[n + 1] += ends[n] }
+        let keys: Vec<u64> = Vec.filled(edges.len(), 0u64)
+        for e in edges {
+            let near = (if d == OUTGOING { e.source } else { e.target }).to_u64()
+            let far = if d == OUTGOING { e.target } else { e.source }
+            keys[ends[near]] = e.label.to_u64() << 32 | far.to_u64()
+            ends[near] += 1
+        }
+        let i: u64 = 0
+        let n: u64 = 0
+        while i < keys.len() {
+            // Now each end is where the next node's edges begin.
+            while ends[n] == i { n += 1 }
+            std.slice.sort_u64(mut keys.slice_mut(i, ends[n]))
+            lay_node(mut g.store, n.to_u32(), d, keys.view_of()[i..ends[n]])?
+            i = ends[n]
+        }
+    }
+    field_up(mut g.store, F_DIRECTED, edges.len())
+    g
+}
+/// Lays the buckets of a node that has none in a direction. The keys rise.
+priv fn lay_node(mut s: Store, v: u32, d: u64, keys: [u64]) fails { Error } {
+    let rec = record_at(s, v)
+    let i: u64 = 0
+    while i < keys.len() {
+        let label = keys[i] >> 32
+        let run = Run { ids: [], vals: [] }
+        while i < keys.len() && keys[i] >> 32 == label {
+            run.ids.push((keys[i] & 0xFFFF_FFFF).to_u32())
+            i += 1
+        }
+        if !has_room(s, rec) { fail Error.TooManyKeys }
+        // Full leaves at worst, their directories, and the record's list.
+        ensure(mut s, run.ids.len() / 800 + PAGES_PER_EDGE)?
+        reach_label(mut s, label)?
+        use_label(mut s, label)
+        let h = bucket_from_run(mut s, label * 4 + d, run, 90, 0)
+        let p = find_place(s, rec, h.rank)
+        put_head(mut s, rec, p, h)
+    }
+}
+
+// Reading edges.
+
+/// Where to look for the edges between two nodes: the end that has fewer, and the other.
+priv fn smaller_side(s: Store, a: u32, label: u16, b: u32, d: Direction) -> Option<(Head, u32)> {
+    let .Some(out) = bucket_of(s, a, rank_of(label, d)) else { return .None }
+    if out.count <= 32 { return .Some((out, b)) }
+    let .Some(into) = bucket_of(s, b, rank_of(label, opposite(d))) else { return .None }
+    .Some(if out.count <= into.count { (out, b) } else { (into, a) })
+}
+priv fn has_link(s: Store, a: u32, label: u16, b: u32, d: Direction) -> bool {
+    let .Some(side) = smaller_side(s, a, label, b, d) else { return false }
+    bucket_find(s, side.0, side.1.to_u64(), .None, label_width(s, label.to_u64())) is .Some(_)
+}
+pub fn Graph.contains_edge<V>(g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
+    has_link(g.store, a.id, label.id, b.id, .Outgoing)
+}
+pub fn Graph.contains_undirected_edge<V>(g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
+    has_link(g.store, a.id, label.id, b.id, .Undirected)
+}
+
+/// The bytes of the value of an edge from `a` to `b`, any one where there are several.
+pub fn Graph.edge_bytes(g: Graph, a: NodeId, b: NodeId, label: u16, direction: Direction) -> Option<Vec<u8>> {
+    let .Some(side) = smaller_side(g.store, a.id, label, b.id, direction) else { return .None }
+    let width = label_width(g.store, label.to_u64())
+    let .Some(at) = bucket_find(g.store, side.0, side.1.to_u64(), .None, width) else { return .None }
+    .Some(spot_value(g.store, side.0, at, width))
+}
+
+/// Fails where the label's edges have values of another shape than `V`.
+priv fn check_shape<V: Value>(s: Store, label: EdgeLabel<V>) fails { Error } {
+    let have = label_shape(s, label.id.to_u64())
+    if !label_used(s, label.id.to_u64()) { return }
+    if have.width != V.width() { fail Error.WrongWidth }
+    if have.kind != V.kind() && V.kind() != .RawBytes { fail Error.WrongKind }
+}
+pub fn Graph.edge_value<V: Value>(
+    g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>
+) -> Option<V> fails { Error } {
+    check_shape(g.store, label)?
+    match g.edge_bytes(a, b, label.id, .Outgoing) { .Some(v) => .Some(V.read(v)), .None => .None }
+}
+pub fn Graph.undirected_edge_value<V: Value>(
+    g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>
+) -> Option<V> fails { Error } {
+    check_shape(g.store, label)?
+    match g.edge_bytes(a, b, label.id, .Undirected) { .Some(v) => .Some(V.read(v)), .None => .None }
+}
+
+/// How many edges of the label the node has in the direction, parallel ones each counted.
+pub fn Graph.degree<V>(g: Graph, a: NodeId, label: EdgeLabel<V>, direction: Direction) -> u64 {
+    if a.id >= node_count(g.store) { return 0 }
+    let p = find_place(g.store, record_at(g.store, a.id), rank_of(label.id, direction))
+    if p.found { head_count(g.store, p.at) } else { 0 }
+}
+
+/// Some of a bucket's other ends, that lie side by side: a head's, an array's or a leaf's.
+priv struct Block {
+    at: u64 = 0
+    count: u64 = 0
+    long: bool = false
+    /// The way to the leaf, in a hub.
+    path: Option<Path> = .None
+}
+
+priv fn first_block(s: Store, v: u32, rank: u64) -> Block {
+    if v >= node_count(s) { return Block {} }
+    let p = find_place(s, record_at(s, v), rank)
+    if !p.found { return Block {} }
+    let info = r8(s, p.at + 2)
+    match info >> 2 & 3 {
+        2 => Block { at: r40(s, p.at + 6) * 16, count: r16(s, p.at + 3), long: info >> 4 == 1 },
+        3 => {
+            let way = first_leaf(s, seat_address(info >> 4, r32(s, p.at + 7)))
+            let b = leaf_block(s, way)
+            if b.count == 0 { next_block(s, mut b) }
+            b
+        }
+        tier => Block { at: p.at + HEAD_NAME, count: info >> 4, long: tier == 0 },
+    }
+}
+priv fn leaf_block(s: Store, way: Path) -> Block {
+    let e = path_entry(s, way)
+    Block { at: e.leaf, count: e.sorted + e.tail, long: e.long, path: .Some(way) }
+}
+/// Moves on to the next leaf that has edges, or to an empty block where there is none.
+priv fn next_block(s: Store, mut b: Block) {
+    let was = b.path
+    b.count = 0
+    let .Some(way) = was else { return }
+    while b.count == 0 && step_on(s, mut way) { b = leaf_block(s, way) }
+}
+
+/// Hands each edge of the bucket whose other end is from `first` to `last` to `f`, by rising end.
+priv fn visit_bucket(s: Store, h: Head, width: u64, first: u64, last: u64, f: |u32, [u8]| -> ()) {
+    match h.tier {
+        .Inline => {
+            for i in 0..h.count {
+                let id = h.ids[i].to_u64()
+                if id >= first && id <= last { f(h.ids[i], h.vals[i * width..(i + 1) * width]) }
+            }
+        }
+        .Array => {
+            let values = h.at + array_cap(h.class, h.long, width) * id_bytes(h.long)
+            let i = ids_below(s, h.at, h.long, h.count, first)
+            while i < h.count {
+                let id = read_id(s, h.at, h.long, i)
+                if id > last { break }
+                f(id.to_u32(), s.mem.view_range(values + i * width, values + (i + 1) * width))
+                i += 1
+            }
+        }
+        .Hub => {
+            let p = descend(s, h.at, first)
+            while path_entry(s, p).fence == first && step_back(s, mut p) {}
+            loop {
+                let e = path_entry(s, p)
+                if e.fence > last { break }
+                if e.tail == 0 {
+                    let values = e.leaf + leaf_cap(e.long, width) * id_bytes(e.long)
+                    let i = ids_below(s, e.leaf, e.long, e.sorted, first)
+                    while i < e.sorted {
+                        let id = read_id(s, e.leaf, e.long, i)
+                        if id > last { break }
+                        f(id.to_u32(), s.mem.view_range(values + i * width, values + (i + 1) * width))
+                        i += 1
+                    }
+                } else {
+                    let run = leaf_run(s, e, width)
+                    for i in 0..run.ids.len() {
+                        let id = run.ids[i].to_u64()
+                        if id >= first && id <= last { f(run.ids[i], run.vals.view_range(i * width, (i + 1) * width)) }
+                    }
+                }
+                if !step_on(s, mut p) { break }
+            }
+        }
+    }
+}
+
+/// The other ends of the node's edges, rising, a parallel edge's each time.
+pub fn Graph.neighbors<V>(g: Graph, a: NodeId, label: EdgeLabel<V>, direction: Direction) -> Vec<NodeId> {
+    let out: Vec<NodeId> = Vec.with_capacity(g.degree(a, label, direction))
+    let rising = true
+    let last: u32 = 0
+    g.for_each_neighbor(a, label, direction) { b =>
+        rising = rising && b.id >= last
+        last = b.id
+        out.push(b)
+    }
+    if !rising { out.sort_unstable_by { x, y => x.id.cmp(y.id) } }
+    out
+}
+/// Those of them from `first` to `last`, both included.
+pub fn Graph.neighbors_in_range<V>(
+    g: Graph, a: NodeId, label: EdgeLabel<V>, direction: Direction, first: NodeId, last: NodeId
+) -> Vec<NodeId> {
+    let out: Vec<NodeId> = []
+    g.for_each_edge_bytes(a, label.id, direction, first, last) { b, _ => out.push(b) }
+    out
+}
+/// Hands the other end of each of the node's edges to `f`, a parallel edge's each time, in the order
+/// in which they lie: rising, but for those that the Rust crate has yet to sort in.
+@inline
+pub fn Graph.for_each_neighbor<V>(
+    g: Graph, a: NodeId, label: EdgeLabel<V>, direction: Direction, f: |NodeId| -> ()
+) {
+    let b = first_block(g.store, a.id, rank_of(label.id, direction))
+    while b.count > 0 {
+        let ids: [u8] = g.store.mem.view_range(b.at, b.at + b.count * id_bytes(b.long))
+        let long = b.long
+        for i in 0..b.count { f(NodeId { id: block_id(ids, long, i) }) }
+        next_block(g.store, mut b)
+    }
+}
+/// Hands each of the node's edges to `f`, by rising other end, with its value's bytes where they lie.
+pub fn Graph.for_each_edge_bytes(
+    g: Graph, a: NodeId, label: u16, direction: Direction, first: NodeId, last: NodeId, f: |NodeId, [u8]| -> ()
+) {
+    let .Some(h) = bucket_of(g.store, a.id, rank_of(label, direction)) else { return }
+    let width = label_width(g.store, label.to_u64())
+    visit_bucket(g.store, h, width, first.id.to_u64(), last.id.to_u64()) { id, value => f(NodeId { id }, value) }
+}
+/// The other ends and the values of the node's edges.
+pub fn Graph.edges<V: Value>(
+    g: Graph, a: NodeId, label: EdgeLabel<V>, direction: Direction
+) -> Vec<(NodeId, V)> fails { Error } {
+    check_shape(g.store, label)?
+    let out: Vec<(NodeId, V)> = []
+    g.for_each_edge_bytes(a, label.id, direction, NodeId { id: 0 }, NodeId { id: 0xFFFF_FFFF }) { b, v =>
+        out.push((b, V.read(v)))
+    }
+    out
+}
+
+/// The nodes that both `a` and `b` have an edge to, each once.
+pub fn Graph.common_neighbors<V>(
+    g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>, direction: Direction
+) -> Vec<NodeId> {
+    let rank = rank_of(label.id, direction)
+    let .Some(x) = bucket_of(g.store, a.id, rank) else { return [] }
+    let .Some(y) = bucket_of(g.store, b.id, rank) else { return [] }
+    let width = label_width(g.store, label.id.to_u64())
+    let small = if x.count <= y.count { x } else { y }
+    let big = if x.count <= y.count { y } else { x }
+    let out: Vec<NodeId> = []
+    let few = bucket_run(g.store, small, width)
+    if small.count * 16 < big.count {
+        for i in 0..few.ids.len() {
+            if i > 0 && few.ids[i] == few.ids[i - 1] { continue }
+            if bucket_find(g.store, big, few.ids[i].to_u64(), .None, width) is .Some(_) { out.push(NodeId { id: few.ids[i] }) }
+        }
+        return out
+    }
+    let many = bucket_run(g.store, big, width)
+    let j: u64 = 0
+    for i in 0..few.ids.len() {
+        let id = few.ids[i]
+        if i > 0 && id == few.ids[i - 1] { continue }
+        while j < many.ids.len() && many.ids[j] < id { j += 1 }
+        if j < many.ids.len() && many.ids[j] == id { out.push(NodeId { id }) }
+    }
+    out
+}
+
+/// The labels of the node's edges in the direction, rising.
+pub fn Graph.edge_labels(g: Graph, a: NodeId, direction: Direction) -> Vec<u16> {
+    let out: Vec<u16> = []
+    if a.id >= node_count(g.store) { return out }
+    for p in all_places(g.store, record_at(g.store, a.id)) {
+        let h = head_at(g.store, p)
+        if h.count > 0 && h.rank % 4 == direction_bits(direction) { out.push((h.rank / 4).to_u16()) }
+    }
+    out
+}
+
+// Changing and removing edges.
+
+pub fn Graph.set_edge_value<V: Value>(
+    mut g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>, value: V
+) -> bool fails { Error } {
+    check_shape(g.store, label)?
+    set_link(mut g.store, a.id, label.id, b.id, .Outgoing, spelled(value))
+}
+pub fn Graph.set_undirected_edge_value<V: Value>(
+    mut g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>, value: V
+) -> bool fails { Error } {
+    check_shape(g.store, label)?
+    set_link(mut g.store, a.id, label.id, b.id, .Undirected, spelled(value))
+}
+
+/// Gives one edge from `a` to `b` another value, at both ends.
+priv fn set_link(mut s: Store, a: u32, label: u16, b: u32, d: Direction, value: [u8]) -> bool {
+    let out = rank_of(label, d)
+    let width = label_width(s, label.to_u64())
+    if value.len() != width { return false }
+    let .Some(h) = bucket_of(s, a, out) else { return false }
+    let .Some(at) = bucket_find(s, h, b.to_u64(), .None, width) else { return false }
+    let was = spot_value(s, h, at, width)
+    set_half(mut s, a, out, b, was, value)
+    if d != .Undirected || a != b { set_half(mut s, b, rank_of(label, opposite(d)), a, was, value) }
+    true
+}
+priv fn set_half(mut s: Store, v: u32, rank: u64, other: u32, was: [u8], value: [u8]) {
+    let rec = record_at(s, v)
+    let p = find_place(s, rec, rank)
+    let h = head_at(s, p)
+    let .Some(at) = bucket_find(s, h, other.to_u64(), .Some(was), was.len()) else { return }
+    set_spot_value(mut s, mut h, at, value)
+    if h.tier == .Inline { put_head(mut s, rec, p, h) }
+}
+
+/// Removes one edge from `a` to `b`, and says whether there was any.
+pub fn Graph.remove_edge<V>(mut g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
+    unlink(mut g.store, a.id, label.id, b.id, .Outgoing)
+}
+pub fn Graph.remove_undirected_edge<V>(mut g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
+    unlink(mut g.store, a.id, label.id, b.id, .Undirected)
+}
+/// Removes every edge from `a` to `b`, and says how many there were.
+pub fn Graph.remove_edges_between<V>(mut g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> u64 {
+    let gone: u64 = 0
+    while unlink(mut g.store, a.id, label.id, b.id, .Outgoing) { gone += 1 }
+    gone
+}
+pub fn Graph.remove_undirected_edges_between<V>(mut g: Graph, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> u64 {
+    let gone: u64 = 0
+    while unlink(mut g.store, a.id, label.id, b.id, .Undirected) { gone += 1 }
+    gone
+}
+
+/// Room for what a removal lays anew. Only a graph of 16 TiB has none, and a removal cannot fail.
+priv fn ensure_or_trap(mut s: Store) {
+    try { ensure(mut s, PAGES_PER_EDGE)? } catch { Error.AddressSpaceExhausted => assert false, _ => assert false }
+}
+
+priv fn unlink(mut s: Store, a: u32, label: u16, b: u32, d: Direction) -> bool {
+    let out = rank_of(label, d)
+    let width = label_width(s, label.to_u64())
+    let .Some(h) = bucket_of(s, a, out) else { return false }
+    let .Some(at) = bucket_find(s, h, b.to_u64(), .None, width) else { return false }
+    // Of parallel edges, the one that goes is the same at both ends.
+    let value = spot_value(s, h, at, width)
+    ensure_or_trap(mut s)
+    delete_half(mut s, a, out, b, value)
+    if d != .Undirected || a != b { delete_half(mut s, b, rank_of(label, opposite(d)), a, value) }
+    count_unlink(mut s, d, a == b)
+    true
+}
+priv fn delete_half(mut s: Store, v: u32, rank: u64, other: u32, value: [u8]) {
+    let rec = record_at(s, v)
+    let p = find_place(s, rec, rank)
+    let h = head_at(s, p)
+    let .Some(at) = bucket_find(s, h, other.to_u64(), .Some(value), value.len()) else { return }
+    bucket_delete(mut s, mut h, at, value.len())
+    if h.count == 0 { drop_head(mut s, rec, p) } else { put_head(mut s, rec, p, h) }
+}
+
+/// Deletes the node with its edges, labels and properties. Its id is not given out again.
+pub fn Graph.remove_node(mut g: Graph, v: NodeId) fails { Error } {
+    if v.id >= node_count(g.store) { fail Error.UnknownNode }
+    let rec = record_at(g.store, v.id)
+    if r8(g.store, rec + MARK) == MARK_DELETED { fail Error.Deleted }
+    if r8(g.store, rec + MARK) != 0 { field_down(mut g.store, F_DELETING, 1) }
+    let heads: Vec<Head> = []
+    for p in all_places(g.store, rec) { heads.push(head_at(g.store, p)) }
+    for h in heads { unlink_all(mut g.store, v.id, h) }
+    clear_heads(mut g.store, rec)
+    clear_node_labels(mut g.store, v.id)
+    clear_properties(mut g.store, v.id)
+    w8(mut g.store, rec + MARK, MARK_DELETED)
+    field_up(mut g.store, F_DELETED, 1)
+}
+
+/// Takes the edges of one of a node's buckets out of their other ends, and gives the bucket back.
+priv fn unlink_all(mut s: Store, v: u32, h: Head) {
+    let width = head_width(s, h)
+    let run = bucket_run(s, h, width)
+    let way = h.rank % 4
+    let back = if way == UNDIRECTED { h.rank } else { h.rank ^ 1 }
+    for i in 0..run.ids.len() {
+        let other = run.ids[i]
+        // A node's edge to itself is in this record too, and is counted where it goes out.
+        if other != v {
+            ensure_or_trap(mut s)
+            delete_half(mut s, other, back, v, run.vals.view_range(i * width, (i + 1) * width))
+        } else if way == INCOMING { continue }
+        count_unlink(mut s, if way == UNDIRECTED { .Undirected } else { .Outgoing }, other == v)
+    }
+    bucket_free(mut s, h)
+}

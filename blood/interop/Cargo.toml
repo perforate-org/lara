@@ -1,0 +1,29 @@
+[package]
+name = "lara-interop"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+lara-graph = { path = "../../crates/lara-graph" }
+
+# A workspace of its own: a check of the Blood package, no part of the crate.
+[workspace]
+
+[[bin]]
+name = "lara-interop"
+path = "src/main.rs"
+
+[[bin]]
+name = "lara-bench"
+path = "src/bench.rs"
+
+# As ../../benches/compare is built.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+# With the overflow checks that a Blood release build keeps.
+[profile.checked]
+inherits = "release"
+overflow-checks = true

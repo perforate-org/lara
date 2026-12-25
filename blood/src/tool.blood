@@ -1,0 +1,166 @@
+// A command that the interop check runs beside its twin in `interop/src/main.rs`. Both make the same
+// changes to a graph's file from the same seed and print what a file holds in the same words, so
+// that what one writes is read by the other.
+//
+//   dump FILE                   prints everything the graph holds
+//   churn FILE OUT SEED STEPS   changes the graph of FILE, or a new one for `-`, and saves it as OUT
+namespace lara.tool
+
+const WIDTHS: [(u16, u64); 7] = [(0, 0), (1, 4), (2, 16), (5, 1), (100, 32), (1984, 8), (65535, 20)]
+const PROPERTIES: [(u16, u64); 8] = [(0, 8), (1, 8), (2, 3), (3, 16), (4, 32), (7, 1), (300, 17), (900, 1)]
+const NODE_LABELS: [u16; 8] = [0, 1, 63, 64, 90, 127, 4000, 65535]
+const HUBS: u64 = 5
+
+struct Usage {}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+        0u8
+    } catch {
+        std.sys.IoError { path, .. } => say("lara: $path could not be read or written"),
+        lara.LoadError.Io(e) => say("lara: ${e.path} could not be read"),
+        lara.LoadError.Open(e) => say("lara: the file is no graph: $e"),
+        Usage {} => say("usage: lara dump FILE | churn FILE OUT SEED STEPS"),
+        e => say("lara: $e"),
+    }
+}
+priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    1
+}
+
+priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, lara.LoadError, lara.Error, Usage } {
+    let args = std.os.args()
+    if args.len() == 2 && args[0] == "dump" {
+        let g = lara.Graph.load(args[1])?
+        let out = std.io.StdoutWriter.new()
+        dump(g, mut out)?
+        out.finish()?
+    } else if args.len() == 5 && args[0] == "churn" {
+        let g = if args[1] == "-" { lara.Graph.new() } else { lara.Graph.load(args[1])? }
+        churn(mut g, number(args[3])?, number(args[4])?)?
+        g.save(args[2])?
+    } else {
+        fail Usage {}
+    }
+}
+priv fn number(text: str) -> u64 fails { Usage } {
+    try { std.text.parse_u64(text)? } catch { _ => fail Usage {} }
+}
+
+priv fn node(id: u64) -> lara.NodeId { lara.NodeId { id: id.to_u32() } }
+
+priv fn dump(g: lara.Graph, mut out: std.io.StdoutWriter) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    out.write_str("nodes ${g.node_count()} live ${g.live_node_count()} edges ${g.edge_count()}\n")?
+    for n in 0..g.node_count() {
+        if !g.is_live(node(n)) {
+            out.write_str("$n deleted\n")?
+            continue
+        }
+        for l in g.node_labels(node(n)) { out.write_str("$n label ${l.id}\n")? }
+        for p in PROPERTIES {
+            if g.property_bytes(node(n), p.0) is .Some(value) { out.write_str("$n property ${p.0} ${hex(value)}\n")? }
+        }
+        for d in [lara.Direction.Outgoing, lara.Direction.Incoming, lara.Direction.Undirected] {
+            let way = match d { .Outgoing => "out", .Incoming => "in", .Undirected => "both" }
+            for label in g.edge_labels(node(n), d) {
+                let edges: Vec<(u32, str)> = []
+                g.for_each_edge_bytes(node(n), label, d, node(0), node(0xFFFF_FFFF)) { b, value =>
+                    edges.push((b.id, hex(value)))
+                }
+                // Which of parallel edges is first is not said.
+                edges.sort_by { x, y => x.0.cmp(y.0).then(x.1.cmp(y.1)) }
+                for e in edges { out.write_str("$n $way $label ${e.0} ${e.1}\n")? }
+            }
+        }
+    }
+    for l in NODE_LABELS {
+        for v in g.nodes_with_label(lara.NodeLabel { id: l }) { out.write_str("listed $l ${v.id}\n")? }
+    }
+}
+priv fn hex(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in bytes { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+
+priv struct Dice { state: u64 }
+@overflow(wrap)
+priv fn roll(mut d: Dice, below: u64) -> u64 {
+    d.state += 0x9E37_79B9_7F4A_7C15
+    let z: u64 = d.state
+    z = (z ^ z >> 30) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ z >> 27) * 0x94D0_49BB_1331_11EB
+    (z ^ z >> 31) % below
+}
+priv fn random_bytes(mut d: Dice, width: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..width { out.push(roll(mut d, 256).to_u8()) }
+    out
+}
+
+priv fn churn(mut g: lara.Graph, seed: u64, steps: u64) fails { lara.Error } {
+    let d = Dice { state: seed }
+    if g.node_count() == 0 {
+        g.add_nodes(3000)?
+        for w in WIDTHS { g.declare_label_bytes(w.0, w.1)? }
+    }
+    for step in 0..steps {
+        let kind = roll(mut d, 100)
+        let hub = roll(mut d, HUBS)
+        let any = roll(mut d, g.node_count())
+        if kind < 60 {
+            // More is added than removed at first, and then the other way.
+            let w = WIDTHS[roll(mut d, WIDTHS.len())]
+            let undirected = roll(mut d, 4) == 0
+            let way: lara.Direction = if undirected { .Undirected } else { .Outgoing }
+            if roll(mut d, 10) < (if step * 3 < steps * 2 { 8 } else { 3 }) {
+                let value = random_bytes(mut d, w.1)
+                let b = if roll(mut d, 8) == 0 { hub } else { any }
+                let _ = try g.add_edge_bytes(node(hub), node(b), w.0, way, value)
+            } else {
+                let label: lara.EdgeLabel<()> = lara.EdgeLabel { id: w.0 }
+                let near = g.neighbors(node(hub), label, way)
+                if near.len() > 0 {
+                    let b = near[roll(mut d, near.len())]
+                    if undirected {
+                        g.remove_undirected_edges_between(node(hub), b, label)
+                    } else {
+                        g.remove_edges_between(node(hub), b, label)
+                    }
+                }
+            }
+        } else if kind < 70 {
+            // Many labels on one node, whose heads outgrow its record.
+            let label = (200 + roll(mut d, 400)).to_u16()
+            if roll(mut d, 10) < 7 {
+                let _ = try g.add_edge(node(hub), node(any), lara.EdgeLabel { id: label })
+            } else {
+                let near = g.neighbors(node(hub), lara.EdgeLabel<()> { id: label }, .Outgoing)
+                for b in near { g.remove_edges_between(node(hub), b, lara.EdgeLabel<()> { id: label }) }
+            }
+        } else if kind < 84 {
+            let label = lara.NodeLabel { id: NODE_LABELS[roll(mut d, NODE_LABELS.len())] }
+            if roll(mut d, 10) < 7 {
+                let _ = try g.add_node_label(node(any), label)
+            } else {
+                let _ = try g.remove_node_label(node(any), label)
+            }
+        } else if kind < 98 {
+            let p = PROPERTIES[roll(mut d, PROPERTIES.len())]
+            if roll(mut d, 10) < 7 {
+                let value = random_bytes(mut d, p.1)
+                let _ = try g.set_property_bytes(node(any), p.0, value)
+            } else {
+                let _ = g.remove_property_bytes(node(any), p.0)
+            }
+        } else if kind == 98 {
+            g.add_nodes(roll(mut d, 40))?
+        } else if roll(mut d, 20) > 0 && any >= HUBS {
+            let _ = try g.remove_node(node(any))
+        } else if roll(mut d, 40) == 0 {
+            let _ = try g.remove_node(node(hub))
+        }
+    }
+}

@@ -1,0 +1,87 @@
+// What each edge label's values are: a byte for every label, 1984 of them in the header and the rest
+// in up to 16 pages of their own. Bit 7 says that edges of the label were added; the other bits hold
+// the values' width and kind.
+namespace lara
+
+const LABELS_AT: u64 = 2048
+const LABELS_HEAD: u64 = 1984
+const LABEL_PAGES_AT: u64 = 4032
+const LABEL_USED: u64 = 0x80
+
+/// What a value's bytes stand for.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    RawBytes
+    Bool
+    Unsigned
+    Signed
+    Float
+    Custom
+}
+
+const KINDS: [Kind; 6] = [.RawBytes, .Bool, .Unsigned, .Signed, .Float, .Custom]
+
+priv fn kind_tag(k: Kind) -> u64 {
+    match k { .RawBytes => 0, .Bool => 1, .Unsigned => 2, .Signed => 3, .Float => 4, .Custom => 5 }
+}
+
+@derive(Copy)
+priv struct Shape {
+    width: u64
+    kind: Kind
+}
+
+/// Whether an edge label can declare values of `width` bytes.
+priv fn width_allowed(width: u64) -> bool { width <= 16 || (width <= 32 && width % 4 == 0) }
+
+priv fn shape_byte(shape: Shape) -> u64 {
+    let tag = kind_tag(shape.kind)
+    if shape.width <= 16 { 17 * tag + shape.width } else { 102 + 4 * tag + (shape.width - 20) / 4 }
+}
+@inline
+priv fn byte_shape(byte: u64) -> Shape {
+    let low = byte & 0x7F
+    if low < 102 { return Shape { width: low % 17, kind: KINDS[low / 17] } }
+    if low < 126 { return Shape { width: 20 + 4 * ((low - 102) % 4), kind: KINDS[(low - 102) / 4] } }
+    Shape { width: 0, kind: .RawBytes }
+}
+
+/// Where the label's byte is, or 0 where its page was never needed.
+@inline
+priv fn label_at(s: Store, label: u64) -> u64 {
+    if label < LABELS_HEAD { return LABELS_AT + label }
+    let page = r32(s, LABEL_PAGES_AT + 4 * ((label - LABELS_HEAD) / PAGE))
+    if page == 0 { 0 } else { page * PAGE + (label - LABELS_HEAD) % PAGE }
+}
+@inline
+priv fn label_byte(s: Store, label: u64) -> u64 {
+    let at = label_at(s, label)
+    if at == 0 { 0 } else { r8(s, at) }
+}
+@inline
+priv fn label_width(s: Store, label: u64) -> u64 { byte_shape(label_byte(s, label)).width }
+priv fn label_shape(s: Store, label: u64) -> Shape { byte_shape(label_byte(s, label)) }
+@inline
+priv fn label_used(s: Store, label: u64) -> bool { label_byte(s, label) & LABEL_USED != 0 }
+
+/// Makes the page that holds the label's byte, where there is none.
+priv fn reach_label(mut s: Store, label: u64) fails { Error } {
+    if label_at(s, label) != 0 { return }
+    ensure(mut s, 1)?
+    let page = take_blank_page(mut s)
+    w32(mut s, LABEL_PAGES_AT + 4 * ((label - LABELS_HEAD) / PAGE), page / PAGE)
+}
+@inline
+priv fn use_label(mut s: Store, label: u64) {
+    let at = label_at(s, label)
+    let byte = r8(s, at)
+    if byte & LABEL_USED == 0 { w8(mut s, at, byte | LABEL_USED) }
+}
+/// Gives a label that has no edges yet the values it is to have.
+priv fn declare_shape(mut s: Store, label: u64, shape: Shape) fails { Error } {
+    if !width_allowed(shape.width) { fail Error.WrongWidth }
+    if label_used(s, label) { fail Error.LabelInUse }
+    reach_label(mut s, label)?
+    let at = label_at(s, label)
+    w8(mut s, at, shape_byte(shape))
+}

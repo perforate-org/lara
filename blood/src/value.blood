@@ -1,0 +1,162 @@
+// Values of edges and properties: how each type is spelled in bytes.
+namespace lara
+
+/// A type whose values a graph can keep. An edge's value is spelled little end first; a property's is
+/// spelled so that the order of the bytes is the order of the values.
+pub trait Value {
+    fn kind() -> Kind;
+    fn width() -> u64;
+    fn write(v: Self, mut out: Vec<u8>);
+    fn read(bytes: [u8]) -> Self;
+    fn write_sortable(v: Self, mut out: Vec<u8>);
+    fn read_sortable(bytes: [u8]) -> Self;
+}
+
+/// An edge label whose edges carry a `V`, or nothing where `V` is `()`.
+@derive(Copy)
+pub struct EdgeLabel<V> { pub id: u16 }
+
+/// A property that keeps a `V` for a node.
+@derive(Copy)
+pub struct Property<V> { pub id: u16 }
+
+@derive(Copy, Eq, Ord, Show)
+pub struct NodeLabel { pub id: u16 }
+
+@derive(Copy, Eq, Ord, Show)
+pub struct NodeId { pub id: u32 }
+
+/// An end of a range.
+pub enum Bound<V> {
+    Included(V)
+    Excluded(V)
+    Unbounded
+}
+
+@inline
+priv fn push_le(mut out: Vec<u8>, x: u64, width: u64) {
+    for i in 0..width { out.push((x >> (8 * i)).to_u8()) }
+}
+@inline
+priv fn push_be(mut out: Vec<u8>, x: u64, width: u64) {
+    for i in 0..width { out.push((x >> (8 * (width - 1 - i))).to_u8()) }
+}
+@inline
+priv fn le_of(b: [u8], width: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..width { x |= b[i].to_u64() << (8 * i) }
+    x
+}
+@inline
+priv fn be_of(b: [u8], width: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..width { x = x << 8 | b[i].to_u64() }
+    x
+}
+
+const SIGN_32: u32 = 0x8000_0000
+const SIGN_64: u64 = 0x8000_0000_0000_0000
+
+impl Value for () {
+    fn kind() -> Kind { .RawBytes }
+    fn width() -> u64 { 0 }
+    fn write(v: (), mut out: Vec<u8>) {}
+    fn read(bytes: [u8]) -> () { () }
+    fn write_sortable(v: (), mut out: Vec<u8>) {}
+    fn read_sortable(bytes: [u8]) -> () { () }
+}
+impl Value for bool {
+    fn kind() -> Kind { .Bool }
+    fn width() -> u64 { 1 }
+    fn write(v: bool, mut out: Vec<u8>) { out.push(if v { 1u8 } else { 0u8 }) }
+    fn read(bytes: [u8]) -> bool { bytes[0] != 0 }
+    fn write_sortable(v: bool, mut out: Vec<u8>) { out.push(if v { 1u8 } else { 0u8 }) }
+    fn read_sortable(bytes: [u8]) -> bool { bytes[0] != 0 }
+}
+impl Value for u8 {
+    fn kind() -> Kind { .Unsigned }
+    fn width() -> u64 { 1 }
+    fn write(v: u8, mut out: Vec<u8>) { push_le(mut out, v.to_u64(), 1) }
+    fn read(bytes: [u8]) -> u8 { le_of(bytes, 1).to_u8() }
+    fn write_sortable(v: u8, mut out: Vec<u8>) { push_be(mut out, v.to_u64(), 1) }
+    fn read_sortable(bytes: [u8]) -> u8 { be_of(bytes, 1).to_u8() }
+}
+impl Value for u16 {
+    fn kind() -> Kind { .Unsigned }
+    fn width() -> u64 { 2 }
+    fn write(v: u16, mut out: Vec<u8>) { push_le(mut out, v.to_u64(), 2) }
+    fn read(bytes: [u8]) -> u16 { le_of(bytes, 2).to_u16() }
+    fn write_sortable(v: u16, mut out: Vec<u8>) { push_be(mut out, v.to_u64(), 2) }
+    fn read_sortable(bytes: [u8]) -> u16 { be_of(bytes, 2).to_u16() }
+}
+impl Value for u32 {
+    fn kind() -> Kind { .Unsigned }
+    fn width() -> u64 { 4 }
+    fn write(v: u32, mut out: Vec<u8>) { push_le(mut out, v.to_u64(), 4) }
+    fn read(bytes: [u8]) -> u32 { le_of(bytes, 4).to_u32() }
+    fn write_sortable(v: u32, mut out: Vec<u8>) { push_be(mut out, v.to_u64(), 4) }
+    fn read_sortable(bytes: [u8]) -> u32 { be_of(bytes, 4).to_u32() }
+}
+impl Value for u64 {
+    fn kind() -> Kind { .Unsigned }
+    fn width() -> u64 { 8 }
+    fn write(v: u64, mut out: Vec<u8>) { push_le(mut out, v, 8) }
+    fn read(bytes: [u8]) -> u64 { le_of(bytes, 8) }
+    fn write_sortable(v: u64, mut out: Vec<u8>) { push_be(mut out, v, 8) }
+    fn read_sortable(bytes: [u8]) -> u64 { be_of(bytes, 8) }
+}
+impl Value for i8 {
+    fn kind() -> Kind { .Signed }
+    fn width() -> u64 { 1 }
+    fn write(v: i8, mut out: Vec<u8>) { push_le(mut out, v.to_u64(), 1) }
+    fn read(bytes: [u8]) -> i8 { le_of(bytes, 1).to_i8() }
+    fn write_sortable(v: i8, mut out: Vec<u8>) { push_be(mut out, v.to_u64() ^ 0x80, 1) }
+    fn read_sortable(bytes: [u8]) -> i8 { (be_of(bytes, 1) ^ 0x80).to_i8() }
+}
+impl Value for i16 {
+    fn kind() -> Kind { .Signed }
+    fn width() -> u64 { 2 }
+    fn write(v: i16, mut out: Vec<u8>) { push_le(mut out, v.to_u64(), 2) }
+    fn read(bytes: [u8]) -> i16 { le_of(bytes, 2).to_i16() }
+    fn write_sortable(v: i16, mut out: Vec<u8>) { push_be(mut out, v.to_u64() ^ 0x8000, 2) }
+    fn read_sortable(bytes: [u8]) -> i16 { (be_of(bytes, 2) ^ 0x8000).to_i16() }
+}
+impl Value for i32 {
+    fn kind() -> Kind { .Signed }
+    fn width() -> u64 { 4 }
+    fn write(v: i32, mut out: Vec<u8>) { push_le(mut out, v.to_u64(), 4) }
+    fn read(bytes: [u8]) -> i32 { le_of(bytes, 4).to_i32() }
+    fn write_sortable(v: i32, mut out: Vec<u8>) { push_be(mut out, v.to_u64() ^ 0x8000_0000, 4) }
+    fn read_sortable(bytes: [u8]) -> i32 { (be_of(bytes, 4) ^ 0x8000_0000).to_i32() }
+}
+impl Value for i64 {
+    fn kind() -> Kind { .Signed }
+    fn width() -> u64 { 8 }
+    fn write(v: i64, mut out: Vec<u8>) { push_le(mut out, v.to_u64(), 8) }
+    fn read(bytes: [u8]) -> i64 { le_of(bytes, 8).to_i64() }
+    fn write_sortable(v: i64, mut out: Vec<u8>) { push_be(mut out, v.to_u64() ^ SIGN_64, 8) }
+    fn read_sortable(bytes: [u8]) -> i64 { (be_of(bytes, 8) ^ SIGN_64).to_i64() }
+}
+impl Value for f32 {
+    fn kind() -> Kind { .Float }
+    fn width() -> u64 { 4 }
+    fn write(v: f32, mut out: Vec<u8>) { push_le(mut out, v.to_bits().to_u64(), 4) }
+    fn read(bytes: [u8]) -> f32 { std.f32.from_bits(le_of(bytes, 4).to_u32()) }
+    fn write_sortable(v: f32, mut out: Vec<u8>) { push_be(mut out, sortable_32(v.to_bits()).to_u64(), 4) }
+    fn read_sortable(bytes: [u8]) -> f32 { std.f32.from_bits(of_sortable_32(be_of(bytes, 4).to_u32())) }
+}
+impl Value for f64 {
+    fn kind() -> Kind { .Float }
+    fn width() -> u64 { 8 }
+    fn write(v: f64, mut out: Vec<u8>) { push_le(mut out, v.to_bits(), 8) }
+    fn read(bytes: [u8]) -> f64 { std.f64.from_bits(le_of(bytes, 8)) }
+    fn write_sortable(v: f64, mut out: Vec<u8>) { push_be(mut out, sortable_64(v.to_bits()), 8) }
+    fn read_sortable(bytes: [u8]) -> f64 { std.f64.from_bits(of_sortable_64(be_of(bytes, 8))) }
+}
+
+// A float's bits, all turned over where it is negative and only the sign where it is not, rise as
+// the floats do.
+priv fn sortable_32(bits: u32) -> u32 { if bits >= SIGN_32 { ~bits } else { bits | SIGN_32 } }
+priv fn of_sortable_32(key: u32) -> u32 { if key >= SIGN_32 { key ^ SIGN_32 } else { ~key } }
+priv fn sortable_64(bits: u64) -> u64 { if bits >= SIGN_64 { ~bits } else { bits | SIGN_64 } }
+priv fn of_sortable_64(key: u64) -> u64 { if key >= SIGN_64 { key ^ SIGN_64 } else { ~key } }

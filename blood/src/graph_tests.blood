@@ -1,0 +1,294 @@
+namespace lara
+
+const PLAIN: EdgeLabel<()> = EdgeLabel { id: 0 }
+const WEIGHT: EdgeLabel<f32> = EdgeLabel { id: 1 }
+const FAR_LABEL: EdgeLabel<u64> = EdgeLabel { id: 1984 }
+
+priv fn node(id: u64) -> NodeId { NodeId { id: id.to_u32() } }
+priv fn ids(nodes: Vec<NodeId>) -> Vec<u64> { nodes.map { n => n.id.to_u64() } }
+
+/// Fails where the graph's bytes do not open, or open as another graph.
+priv fn check_sound(g: Graph) fails { OpenError } {
+    let again = Graph.open(g.to_bytes())?
+    assert again.edge_count() == g.edge_count()
+    assert again.live_node_count() == g.live_node_count()
+}
+
+/// The edges a graph should have: a list, searched from end to end.
+@derive(Copy)
+priv struct Told {
+    a: u64
+    b: u64
+    label: u64
+    undirected: bool
+    value: u64
+}
+
+const TOLD_WIDTHS: [u64; 6] = [0, 4, 1, 8, 16, 32]
+
+priv fn told_value(x: u64, width: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..width { out.push((x + i / 8).to_u8()) }
+    out
+}
+
+/// What one bucket should hold, sorted.
+priv fn told_bucket(told: Vec<Told>, v: u64, label: u64, d: Direction) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let bytes = TOLD_WIDTHS[label] > 0
+    for e in told {
+        if e.label != label || e.undirected != (d == .Undirected) { continue }
+        let x = if bytes { e.value } else { 0 }
+        if d != .Incoming && e.a == v { out.push((e.b, x)) } else if d != .Outgoing && e.b == v { out.push((e.a, x)) }
+    }
+    out.sort_unstable_by { x, y => x.0.cmp(y.0).then(x.1.cmp(y.1)) }
+    out
+}
+
+priv fn check_told(g: Graph, told: Vec<Told>, nodes: Vec<u64>) {
+    for v in nodes {
+        for label in 0..TOLD_WIDTHS.len() {
+            for d in [Direction.Outgoing, Direction.Incoming, Direction.Undirected] {
+                let want = told_bucket(told, v, label, d)
+                let have: Vec<(u64, u64)> = []
+                g.for_each_edge_bytes(node(v), label.to_u16(), d, node(0), node(0xFFFF_FFFF)) { b, x =>
+                    have.push((b.id.to_u64(), if x.len() > 0 { x[0].to_u64() } else { 0 }))
+                }
+                for i in 1..have.len() { assert have[i - 1].0 <= have[i].0 }
+                have.sort_unstable_by { x, y => x.0.cmp(y.0).then(x.1.cmp(y.1)) }
+                assert have.len() == want.len()
+                for i in 0..want.len() { assert have[i].0 == want[i].0 && have[i].1 == want[i].1 }
+                assert g.degree(node(v), EdgeLabel<()> { id: label.to_u16() }, d) == want.len()
+            }
+        }
+    }
+}
+
+priv fn run_against_model(seed: u64, steps: u64, hubs: u64, spread: u64, grow: u64) fails { Error, OpenError } {
+    let d = Dice { state: seed }
+    let g = Graph.new()
+    g.add_nodes(spread)?
+    for l in 0..TOLD_WIDTHS.len() { g.declare_label_bytes(l.to_u16(), TOLD_WIDTHS[l])? }
+    let told: Vec<Told> = []
+    let dead: Vec<u64> = []
+    for step in 0..steps {
+        let a = roll(mut d, hubs)
+        // Often near, so that there are parallel edges and edges from a node to itself.
+        let b = if roll(mut d, 4) == 0 { roll(mut d, hubs) } else { roll(mut d, spread) }
+        let label = roll(mut d, TOLD_WIDTHS.len())
+        let undirected = roll(mut d, 3) == 0
+        // Rising for one half, falling for the other.
+        let adding = if step < steps / 2 { roll(mut d, 10) < grow } else { roll(mut d, 10) >= grow }
+        if roll(mut d, 400) == 0 {
+            let v = roll(mut d, spread)
+            if dead.contains(v) {
+                assert (try g.remove_node(node(v))) is .Err(_)
+            } else {
+                g.remove_node(node(v))?
+                dead.push(v)
+                told.retain { e => e.a != v && e.b != v }
+            }
+        } else if adding {
+            let x = roll(mut d, 3)
+            let way: Direction = if undirected { .Undirected } else { .Outgoing }
+            let added = try g.add_edge_bytes(node(a), node(b), label.to_u16(), way, told_value(x, TOLD_WIDTHS[label]))
+            assert (added is .Ok(_)) == (!dead.contains(a) && !dead.contains(b))
+            if added is .Ok(_) { told.push(Told { a, b, label, undirected, value: x }) }
+        } else if told.len() > 0 {
+            let i = roll(mut d, told.len())
+            let e = told[i]
+            let any: EdgeLabel<()> = EdgeLabel { id: e.label.to_u16() }
+            let way: Direction = if e.undirected { .Undirected } else { .Outgoing }
+            assert g.edge_bytes(node(e.a), node(e.b), any.id, way) is .Some(_)
+            // Which of parallel edges goes is not said, so all go.
+            let before = told.len()
+            told.retain { o =>
+                !(o.label == e.label && o.undirected == e.undirected
+                    && ((o.a == e.a && o.b == e.b) || (e.undirected && o.a == e.b && o.b == e.a)))
+            }
+            let gone = if e.undirected {
+                g.remove_undirected_edges_between(node(e.a), node(e.b), any)
+            } else {
+                g.remove_edges_between(node(e.a), node(e.b), any)
+            }
+            assert gone == before - told.len()
+        }
+        assert g.edge_count() == told.len()
+        if step % (steps / 6) == 0 {
+            check_sound(g)?
+            let seen: Vec<u64> = []
+            for v in 0..hubs { seen.push(v) }
+            for _ in 0..10 { seen.push(roll(mut d, spread)) }
+            check_told(g, told, seen)
+        }
+    }
+    assert g.live_node_count() == spread - dead.len()
+    check_sound(g)?
+}
+
+test "small graphs are what a list of their edges says" {
+    for seed in 1..40 { run_against_model(seed, 300, 6, 40, 8)? }
+}
+test "arrays and hubs are what a list of their edges says" {
+    run_against_model(100, 12000, 2, 3000, 9)?
+    run_against_model(101, 12000, 1, 70000, 9)?
+    run_against_model(102, 12000, 2, 66000, 8)?
+}
+
+test "a hub of many leaves has directories above directories" {
+    let g = Graph.new()
+    g.add_nodes(100_000)?
+    g.declare_label_bytes(7, 32)?
+    let any: EdgeLabel<()> = EdgeLabel { id: 7 }
+    let d = Dice { state: 5 }
+    let made: Vec<u64> = []
+    for _ in 0..60_000 {
+        let b = 1 + roll(mut d, 99_999)
+        g.add_edge(node(0), node(b), any)?
+        made.push(b)
+    }
+    let .Some(h) = bucket_of(g.store, 0, rank_of(7, .Outgoing)) else { fail std.NotFound {} }
+    assert dir_level(g.store, h.at) == 1
+    made.sort()
+    assert ids(g.neighbors(node(0), any, .Outgoing)) == made
+    let first = made.view_of()[20_000..20_500].to_vec()
+    check_sound(g)?
+    let from = made[20_000]
+    let to = made[30_000]
+    let within: Vec<u64> = []
+    for b in made { if b >= from && b <= to { within.push(b) } }
+    assert ids(g.neighbors_in_range(node(0), any, .Outgoing, node(from), node(to))) == within
+    // All but a few go, in no order, and the hub becomes an array again.
+    for i in 0..made.len() - 40 {
+        let j = i + roll(mut d, made.len() - i)
+        made.swap(i, j)
+        assert g.remove_edge(node(0), node(made[i]), any)
+        if i % 20_000 == 10_000 { check_sound(g)? }
+    }
+    check_sound(g)?
+    let left = made.view_of()[made.len() - 40..].to_vec()
+    left.sort()
+    assert ids(g.neighbors(node(0), any, .Outgoing)) == left
+    let used = field(g.store, F_MINTED) - field(g.store, F_FREE_COUNT)
+    // The node table is 784 of them, and each edge left has an extent at its other end.
+    assert used < 784 + 40 + 20
+}
+
+test "edges added in order fill their leaves" {
+    let g = Graph.new()
+    g.add_nodes(40_001)?
+    for b in 1..40_001 { g.add_edge(node(0), node(b), PLAIN)? }
+    let .Some(h) = bucket_of(g.store, 0, rank_of(0, .Outgoing)) else { fail std.NotFound {} }
+    assert dir_len(g.store, h.at) <= 21
+    check_sound(g)?
+}
+
+test "a node with edges of a thousand labels keeps them in a tree" {
+    let g = Graph.new()
+    g.add_nodes(3)?
+    let d = Dice { state: 9 }
+    let order: Vec<u64> = []
+    for l in 0..3000 { order.push(l * 7) }
+    for i in 0..order.len() {
+        let j = i + roll(mut d, order.len() - i)
+        order.swap(i, j)
+        g.add_edge(node(0), node(1), EdgeLabel { id: order[i].to_u16() })?
+        if i % 500 == 164 { check_sound(g)? }
+    }
+    assert is_tree(g.store, record_at(g.store, 0))
+    assert g.edge_labels(node(0), .Outgoing).len() == 3000
+    check_sound(g)?
+    for i in 0..order.len() - 5 {
+        assert g.remove_edge(node(0), node(1), EdgeLabel<()> { id: order[i].to_u16() })
+        if i % 500 == 164 { check_sound(g)? }
+    }
+    assert g.edge_labels(node(0), .Outgoing).len() == 5
+    check_sound(g)?
+}
+
+test "values are typed, and a label keeps its type" {
+    let g = Graph.new()
+    let a = g.add_node()?
+    let b = g.add_node()?
+    g.add_edge_with_value(a, b, WEIGHT, 1.5)?
+    g.add_undirected_edge_with_value(a, b, FAR_LABEL, 9)?
+    assert g.edge_value(a, b, WEIGHT)? is .Some(x) && x == 1.5
+    assert g.edge_value(b, a, WEIGHT)? is .None
+    assert g.undirected_edge_value(b, a, FAR_LABEL)? is .Some(x) && x == 9
+    assert g.set_edge_value(a, b, WEIGHT, -2.0)?
+    assert !g.set_edge_value(b, a, WEIGHT, -2.0)?
+    let edges = g.edges(b, WEIGHT, .Incoming)?
+    assert edges.len() == 1 && edges[0].0 == a && edges[0].1 == -2.0
+    let as_int: EdgeLabel<u32> = EdgeLabel { id: 1 }
+    let as_long: EdgeLabel<u64> = EdgeLabel { id: 1 }
+    assert (try g.edge_value(a, b, as_int)) is .Err(e) && e == .WrongKind
+    assert (try g.add_edge_with_value(a, b, as_long, 1)) is .Err(e) && e == .WrongWidth
+    assert (try g.add_edge(a, node(9), PLAIN)) is .Err(e) && e == .UnknownNode
+    assert g.edge_count() == 2
+    check_sound(g)?
+}
+
+test "common neighbors are those of both, each once" {
+    let g = Graph.new()
+    g.add_nodes(5000)?
+    for b in 100..200 {
+        g.add_edge(node(0), node(b), PLAIN)?
+        g.add_edge(node(0), node(b), PLAIN)?
+    }
+    for b in 0..1500 { g.add_edge(node(1), node(3 * b), PLAIN)? }
+    for b in 0..300 { g.add_edge(node(2), node(2 * b), PLAIN)? }
+    let want: Vec<u64> = []
+    for b in 100..200 { if b % 3 == 0 { want.push(b) } }
+    assert ids(g.common_neighbors(node(0), node(1), PLAIN, .Outgoing)) == want
+    let even: Vec<u64> = []
+    for b in 100..200 { if b % 2 == 0 { even.push(b) } }
+    assert ids(g.common_neighbors(node(2), node(0), PLAIN, .Outgoing)) == even
+}
+
+test "a graph made of a list of edges is the graph of those edges" {
+    let d = Dice { state: 3 }
+    let edges: Vec<Edge> = []
+    let one = Graph.new()
+    one.add_nodes(2000)?
+    for i in 0..20_000 {
+        let source = if i % 2 == 0 { 7 } else { roll(mut d, 2000) }
+        let e = Edge { source: source.to_u32(), target: roll(mut d, 2000).to_u32(), label: roll(mut d, 3).to_u16() }
+        edges.push(e)
+        one.add_edge(NodeId { id: e.source }, NodeId { id: e.target }, EdgeLabel { id: e.label })?
+    }
+    let all = Graph.from_edges(edges)?
+    check_sound(all)?
+    assert all.edge_count() == one.edge_count()
+    for v in 0..all.node_count() {
+        for l in 0..3u16 {
+            let label: EdgeLabel<()> = EdgeLabel { id: l }
+            assert all.neighbors(node(v), label, .Outgoing) == one.neighbors(node(v), label, .Outgoing)
+            assert all.neighbors(node(v), label, .Incoming) == one.neighbors(node(v), label, .Incoming)
+        }
+    }
+}
+
+test "damaged bytes are refused, whichever they are" {
+    let g = Graph.new()
+    g.add_nodes(300)?
+    for b in 1..300 { g.add_edge_with_value(node(0), node(b), WEIGHT, 1.0)? }
+    for l in 10..20u16 { g.add_edge(node(1), node(2), EdgeLabel { id: l })? }
+    g.add_node_label(node(4), NodeLabel { id: 9 })?
+    g.set_property(node(5), Property<u32> { id: 2 }, 77)?
+    let bytes = g.to_bytes()
+    assert (try Graph.open([])) is .Err(e) && e == .NotAGraph
+    let d = Dice { state: 11 }
+    let refused: u64 = 0
+    let last = field(g.store, F_MINTED) * PAGE
+    for _ in 0..1500 {
+        let hurt = bytes.clone()
+        let at = roll(mut d, last)
+        hurt[at] ^= (1u64 << roll(mut d, 8)).to_u8()
+        // Refused, or a graph that holds together, but never a trap.
+        match try Graph.open(move hurt) {
+            .Ok(h) => check_sound(h)?,
+            .Err(_) => refused += 1,
+        }
+    }
+    assert refused > 100
+}

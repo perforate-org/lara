@@ -1,0 +1,437 @@
+// The first 24 bytes of a node's record: the heads of its buckets, by rising rank.
+//
+//   0  empty
+//   1  one head, in a full slot of 23 bytes
+//   2  two heads, in compact slots of 11 bytes
+//   3  a list beside the record. Up to 164 heads are packed in one extent, each in as many bytes as
+//      it takes, and the record itself holds the first eight sizes and hints. More are in a tree: a
+//      directory page over leaf pages of full slots.
+namespace lara
+
+const LIST_MOST: u64 = 164
+const HINTS: u64 = 8
+const TREE: u64 = 15
+const TREE_LEAVES: u64 = 512
+const TREE_STRIDE: u64 = 24
+
+/// Where the head of a rank is, or where it would go.
+@derive(Copy)
+priv struct Place {
+    found: bool
+    at: u64 = 0
+    len: u64 = 0
+    /// The head's index in the list, or in the tree's leaf.
+    index: u64 = 0
+    /// The tree's leaf.
+    leaf: u64 = 0
+}
+
+@inline
+priv fn shape_of(s: Store, rec: u64) -> u64 { r8(s, rec) & 3 }
+@inline
+priv fn is_tree(s: Store, rec: u64) -> bool { r8(s, rec + 2) == TREE }
+
+/// The bytes of a packed list before its first head: a size for each, and a hint for those past the
+/// eighth.
+@inline
+priv fn list_prefix(count: u64) -> u64 { if count <= HINTS { count } else { 2 * count - HINTS } }
+@inline
+priv fn list_base(s: Store, rec: u64) -> u64 { r40(s, rec + 8) * 16 }
+
+priv fn tree_word(s: Store, dir: u64, k: u64) -> u64 { r32(s, dir + 8 * k) }
+priv fn tree_leaf(s: Store, dir: u64, k: u64) -> u64 { r32(s, dir + 8 * k + 4) * PAGE }
+priv fn set_tree_entry(mut s: Store, dir: u64, k: u64, count: u64, leaf: u64) {
+    let first = head_rank(s, leaf)
+    w32(mut s, dir + 8 * k, first | count << 24)
+    w32(mut s, dir + 8 * k + 4, leaf / PAGE)
+}
+
+priv fn find_place(s: Store, rec: u64, rank: u64) -> Place {
+    match shape_of(s, rec) {
+        0 => Place { found: false },
+        1 => {
+            let have = head_rank(s, rec + 1)
+            Place { found: have == rank, at: rec + 1, len: HEAD_FULL, index: if have < rank { 1 } else { 0 } }
+        }
+        2 => {
+            for i in 0..2 {
+                let at = rec + 1 + 11 * i
+                let have = head_rank(s, at)
+                if have >= rank { return Place { found: have == rank, at, len: HEAD_COMPACT, index: i } }
+            }
+            Place { found: false, index: 2 }
+        }
+        _ => if is_tree(s, rec) { find_in_tree(s, rec, rank) } else { find_in_list(s, rec, rank) },
+    }
+}
+
+priv fn find_in_list(s: Store, rec: u64, rank: u64) -> Place {
+    let count = r8(s, rec + 1)
+    let base = list_base(s, rec)
+    let at = base + list_prefix(count)
+    for i in 0..count {
+        let len = r8(s, base + i)
+        let have = head_rank(s, at)
+        if have >= rank { return Place { found: have == rank, at, len, index: i } }
+        at += len
+    }
+    Place { found: false, index: count }
+}
+
+priv fn find_in_tree(s: Store, rec: u64, rank: u64) -> Place {
+    let dir = r64(s, rec + 8)
+    let low: u64 = 0
+    let high = r16(s, rec + 16)
+    // The last leaf whose first rank is at most this one.
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if tree_word(s, dir, mid) & 0xFF_FFFF <= rank { low = mid } else { high = mid }
+    }
+    let leaf = tree_leaf(s, dir, low)
+    let from: u64 = 0
+    let to = tree_word(s, dir, low) >> 24
+    while from < to {
+        let mid = (from + to) / 2
+        if head_rank(s, leaf + TREE_STRIDE * mid) < rank { from = mid + 1 } else { to = mid }
+    }
+    let at = leaf + TREE_STRIDE * from
+    let found = from < tree_word(s, dir, low) >> 24 && head_rank(s, at) == rank
+    Place { found, at, len: HEAD_FULL, index: from, leaf: low }
+}
+
+/// The places of every head of the record, by rising rank.
+priv fn all_places(s: Store, rec: u64) -> Vec<Place> {
+    let out: Vec<Place> = []
+    match shape_of(s, rec) {
+        0 => (),
+        1 => out.push(Place { found: true, at: rec + 1, len: HEAD_FULL }),
+        2 => {
+            out.push(Place { found: true, at: rec + 1, len: HEAD_COMPACT })
+            out.push(Place { found: true, at: rec + 12, len: HEAD_COMPACT, index: 1 })
+        }
+        _ => {
+            if is_tree(s, rec) {
+                let dir = r64(s, rec + 8)
+                for k in 0..r16(s, rec + 16) {
+                    for i in 0..tree_word(s, dir, k) >> 24 {
+                        let at = tree_leaf(s, dir, k) + TREE_STRIDE * i
+                        out.push(Place { found: true, at, len: HEAD_FULL, index: i, leaf: k })
+                    }
+                }
+            } else {
+                let count = r8(s, rec + 1)
+                let base = list_base(s, rec)
+                let at = base + list_prefix(count)
+                for i in 0..count {
+                    let len = r8(s, base + i)
+                    out.push(Place { found: true, at, len, index: i })
+                    at += len
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn head_at(s: Store, p: Place) -> Head {
+    read_head(s, p.at, p.len, label_width(s, r16(s, p.at)))
+}
+@inline
+priv fn head_width(s: Store, h: Head) -> u64 { label_width(s, h.rank / 4) }
+
+/// Whether the record can take two more heads whatever their ranks.
+priv fn has_room(s: Store, rec: u64) -> bool {
+    shape_of(s, rec) != 3 || !is_tree(s, rec) || r16(s, rec + 16) + 2 <= TREE_LEAVES
+}
+
+/// Writes `h` where `p`, which `find_place` said of its rank, is or would go.
+priv fn put_head(mut s: Store, rec: u64, p: Place, h: Head) {
+    let width = head_width(s, h)
+    let need = head_need(h, width)
+    let shape = shape_of(s, rec)
+    if p.found {
+        let packed = shape == 3 && !is_tree(s, rec)
+        if (if packed { need == p.len } else { need <= p.len }) {
+            write_head(mut s, p.at, p.len, width, h)
+        } else if packed {
+            if need <= HEAD_COMPACT && r8(s, rec + 1) == 2 {
+                // Two heads that fit the record itself again, as an array's does.
+                let other = head_at(s, all_places(s, rec)[1 - p.index])
+                if head_need(other, head_width(s, other)) <= HEAD_COMPACT {
+                    give_list(mut s, rec)
+                    write_two(mut s, rec, if p.index == 0 { [h, other] } else { [other, h] })
+                    return
+                }
+            }
+            splice_list(mut s, rec, p, .Swap, h)
+        } else {
+            // Two heads of which one has outgrown its slot.
+            let other = read_two(s, rec, 1 - p.index)
+            write_list(mut s, rec, if p.index == 0 { [h, other] } else { [other, h] })
+        }
+        return
+    }
+    match shape {
+        0 => write_one(mut s, rec, h),
+        1 => {
+            let other = head_at(s, Place { found: true, at: rec + 1, len: HEAD_FULL })
+            let compact = need <= HEAD_COMPACT && head_need(other, head_width(s, other)) <= HEAD_COMPACT
+            let both: Vec<Head> = if p.index == 0 { [h, other] } else { [other, h] }
+            if compact { write_two(mut s, rec, both) } else { write_list(mut s, rec, both) }
+        }
+        2 => {
+            let all = [read_two(s, rec, 0), read_two(s, rec, 1)]
+            let more: Vec<Head> = []
+            for i in 0..3 {
+                if i == p.index { more.push(h) } else { more.push(all[if i < p.index { i } else { i - 1 }]) }
+            }
+            write_list(mut s, rec, more)
+        }
+        _ => {
+            if is_tree(s, rec) {
+                insert_in_tree(mut s, rec, p, h)
+            } else if r8(s, rec + 1) < LIST_MOST {
+                splice_list(mut s, rec, p, .Put, h)
+            } else {
+                list_to_tree(mut s, rec)
+                let again = find_place(s, rec, h.rank)
+                insert_in_tree(mut s, rec, again, h)
+            }
+        }
+    }
+}
+
+/// Takes the head at `p` out of the record. What the bucket held beside it was given back already.
+priv fn drop_head(mut s: Store, rec: u64, p: Place) {
+    match shape_of(s, rec) {
+        1 => zero(mut s, rec, 24),
+        2 => {
+            let left = read_two(s, rec, 1 - p.index)
+            write_one(mut s, rec, left)
+        }
+        _ => {
+            if is_tree(s, rec) {
+                drop_from_tree(mut s, rec, p)
+            } else if r8(s, rec + 1) == 2 {
+                let left = head_at(s, all_places(s, rec)[1 - p.index])
+                give_list(mut s, rec)
+                write_one(mut s, rec, left)
+            } else if r8(s, rec + 1) == 1 {
+                give_list(mut s, rec)
+                zero(mut s, rec, 24)
+            } else {
+                splice_list(mut s, rec, p, .Drop, Head { rank: 0 })
+            }
+        }
+    }
+}
+
+/// Gives back what the record's heads take beside it, and leaves it empty.
+priv fn clear_heads(mut s: Store, rec: u64) {
+    if shape_of(s, rec) == 3 {
+        if is_tree(s, rec) {
+            let dir = r64(s, rec + 8)
+            for k in 0..r16(s, rec + 16) {
+                let leaf = tree_leaf(s, dir, k)
+                give_page(mut s, leaf)
+            }
+            give_page(mut s, dir)
+        } else {
+            give_list(mut s, rec)
+        }
+    }
+    zero(mut s, rec, 24)
+}
+
+priv fn read_two(s: Store, rec: u64, i: u64) -> Head {
+    head_at(s, Place { found: true, at: rec + 1 + 11 * i, len: HEAD_COMPACT })
+}
+
+priv fn write_one(mut s: Store, rec: u64, h: Head) {
+    zero(mut s, rec, 24)
+    w8(mut s, rec, 1)
+    let width = head_width(s, h)
+    write_head(mut s, rec + 1, HEAD_FULL, width, h)
+}
+
+priv fn write_two(mut s: Store, rec: u64, heads: Vec<Head>) {
+    zero(mut s, rec, 24)
+    w8(mut s, rec, 2)
+    for i in 0..2 {
+        let width = head_width(s, heads[i])
+        write_head(mut s, rec + 1 + 11 * i, HEAD_COMPACT, width, heads[i])
+    }
+}
+
+priv fn give_list(mut s: Store, rec: u64) {
+    let class = r8(s, rec + 2)
+    let base = list_base(s, rec)
+    give(mut s, class, base)
+}
+
+/// Packs the heads into an extent of their own and points the record at it. What the record pointed
+/// at before was given back already.
+priv fn write_list(mut s: Store, rec: u64, heads: Vec<Head>) {
+    let used = list_prefix(heads.len())
+    for h in heads { used += head_need(h, head_width(s, h)) }
+    let class = class_fitting(used)
+    let base = take(mut s, class)
+    let at = base + list_prefix(heads.len())
+    for i in 0..heads.len() {
+        let width = head_width(s, heads[i])
+        let len = head_need(heads[i], width)
+        w8(mut s, base + i, len)
+        write_head(mut s, at, len, width, heads[i])
+        at += len
+    }
+    seal_list(mut s, rec, heads.len(), class, base, used)
+}
+
+/// Writes the hints of a list whose sizes and heads are laid, and the record that points at it.
+priv fn seal_list(mut s: Store, rec: u64, count: u64, class: u64, base: u64, used: u64) {
+    let hints: u64 = 0
+    let sizes: u64 = 0
+    let at = base + list_prefix(count)
+    for i in 0..count {
+        let len = r8(s, base + i)
+        let hint = head_rank(s, at) & 0xFF
+        if i < HINTS {
+            hints |= hint << (8 * i)
+            sizes |= len << (5 * i)
+        } else {
+            w8(mut s, base + count + i - HINTS, hint)
+        }
+        at += len
+    }
+    w64(mut s, rec, 3 | count << 8 | class << 16 | (hints & 0xFF_FFFF_FFFF) << 24)
+    w64(mut s, rec + 8, base / 16 | hints >> 40 << 40)
+    w64(mut s, rec + 16, sizes | used << 40)
+}
+
+@derive(Copy, Eq)
+priv enum Splice {
+    Put
+    Swap
+    Drop
+}
+
+/// Lays a packed list anew with one head put in, swapped for another, or dropped.
+priv fn splice_list(mut s: Store, rec: u64, p: Place, how: Splice, h: Head) {
+    let count = r8(s, rec + 1)
+    let class = r8(s, rec + 2)
+    let base = list_base(s, rec)
+    let used = r64(s, rec + 16) >> 40
+    let old = std.mem.take(mut s.scratch)
+    old.clear()
+    old.push_bytes(s.mem.view_range(base, base + used))
+
+    let width = if how == .Drop { 0 } else { head_width(s, h) }
+    let put = if how == .Drop { 0 } else { head_need(h, width) }
+    let gone = if how == .Put { 0 } else { p.len }
+    let after = match how { .Put => count + 1, .Swap => count, .Drop => count - 1 }
+    let total = used + list_prefix(after) + put - list_prefix(count) - gone
+    let fitting = class_fitting(total)
+    let to = base
+    let to_class = class
+    // A list moves down only by two classes, so that one that grows and shrinks stays where it is.
+    if fitting > class || fitting + 2 <= class {
+        give(mut s, class, base)
+        to = take(mut s, fitting)
+        to_class = fitting
+    }
+    let i = p.index
+    let kept = if how == .Put { i } else { i + 1 }
+    s.mem.copy_from_slice(to, old, 0, i)
+    if put > 0 { w8(mut s, to + i, put) }
+    let past = if put > 0 { i + 1 } else { i }
+    if count > kept { s.mem.copy_from_slice(to + past, old, kept, count - kept) }
+    // The heads before the place, the new one, and those after it.
+    let from = list_prefix(count)
+    let head_from = from
+    for k in 0..i { head_from += old[k].to_u64() }
+    let at = to + list_prefix(after)
+    if head_from > from { s.mem.copy_from_slice(at, old, from, head_from - from) }
+    at += head_from - from
+    if put > 0 { write_head(mut s, at, put, width, h) }
+    let rest = head_from + gone
+    if used > rest { s.mem.copy_from_slice(at + put, old, rest, used - rest) }
+    s.scratch = move old
+    seal_list(mut s, rec, after, to_class, to, total)
+}
+
+priv fn seal_tree(mut s: Store, rec: u64, dir: u64, total: u64, leaves: u64) {
+    w64(mut s, rec, 3 | TREE << 16 | total << 32)
+    w64(mut s, rec + 8, dir)
+    w64(mut s, rec + 16, leaves)
+}
+
+priv fn list_to_tree(mut s: Store, rec: u64) {
+    let heads: Vec<Head> = []
+    for p in all_places(s, rec) { heads.push(head_at(s, p)) }
+    give_list(mut s, rec)
+    let dir = take_blank_page(mut s)
+    let leaf = take_blank_page(mut s)
+    for i in 0..heads.len() {
+        let width = head_width(s, heads[i])
+        write_head(mut s, leaf + TREE_STRIDE * i, HEAD_FULL, width, heads[i])
+    }
+    set_tree_entry(mut s, dir, 0, heads.len(), leaf)
+    seal_tree(mut s, rec, dir, heads.len(), 1)
+}
+
+priv fn insert_in_tree(mut s: Store, rec: u64, p: Place, h: Head) {
+    let dir = r64(s, rec + 8)
+    let total = r32(s, rec + 4)
+    let leaves = r16(s, rec + 16)
+    let k = p.leaf
+    let i = p.index
+    let leaf = tree_leaf(s, dir, k)
+    let count = tree_word(s, dir, k) >> 24
+    if count == LIST_MOST {
+        // The upper half goes to a leaf of its own, just after.
+        let half = count / 2
+        let next = take_blank_page(mut s)
+        move_bytes(mut s, next, leaf + TREE_STRIDE * half, TREE_STRIDE * (count - half))
+        move_bytes(mut s, dir + 8 * (k + 2), dir + 8 * (k + 1), 8 * (leaves - k - 1))
+        set_tree_entry(mut s, dir, k, half, leaf)
+        set_tree_entry(mut s, dir, k + 1, count - half, next)
+        leaves += 1
+        if i > half {
+            leaf = next
+            i -= half
+            k += 1
+        }
+        count = tree_word(s, dir, k) >> 24
+    }
+    let at = leaf + TREE_STRIDE * i
+    move_bytes(mut s, at + TREE_STRIDE, at, TREE_STRIDE * (count - i))
+    w8(mut s, at + HEAD_FULL, 0)
+    let width = head_width(s, h)
+    write_head(mut s, at, HEAD_FULL, width, h)
+    set_tree_entry(mut s, dir, k, count + 1, leaf)
+    seal_tree(mut s, rec, dir, total + 1, leaves)
+}
+
+priv fn drop_from_tree(mut s: Store, rec: u64, p: Place) {
+    let dir = r64(s, rec + 8)
+    let total = r32(s, rec + 4) - 1
+    let leaves = r16(s, rec + 16)
+    let leaf = tree_leaf(s, dir, p.leaf)
+    let count = tree_word(s, dir, p.leaf) >> 24
+    move_bytes(mut s, p.at, p.at + TREE_STRIDE, TREE_STRIDE * (count - p.index - 1))
+    if count > 1 {
+        set_tree_entry(mut s, dir, p.leaf, count - 1, leaf)
+    } else {
+        give_page(mut s, leaf)
+        move_bytes(mut s, dir + 8 * p.leaf, dir + 8 * (p.leaf + 1), 8 * (leaves - p.leaf - 1))
+        leaves -= 1
+    }
+    seal_tree(mut s, rec, dir, total, leaves)
+    // Half a list's most, so that a record at the edge does not go back and forth.
+    if total <= LIST_MOST / 2 {
+        let heads: Vec<Head> = []
+        for q in all_places(s, rec) { heads.push(head_at(s, q)) }
+        clear_heads(mut s, rec)
+        write_list(mut s, rec, heads)
+    }
+}
