@@ -23,8 +23,6 @@ use super::{Head, Tier};
 use crate::edge::MAX_WIDTH;
 use crate::edge::{Direction, Key, Label, Width};
 use crate::store::Class;
-#[cfg(verus_keep_ghost)]
-use crate::store::SLAB_CLASSES;
 use crate::store::ids::Ids;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
@@ -32,6 +30,8 @@ use crate::store::le::{
     fits, lemma_u64, lemma_u64_byte, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of,
     window,
 };
+#[cfg(verus_keep_ghost)]
+use crate::store::{SLAB_CLASSES, written};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -54,6 +54,10 @@ const FULL_U8: u8 = 23;
 /// Bytes before a head's tier: label, direction, tier and inline count.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const NAME: usize = 3;
+
+/// [`NAME`] as an offset's part.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(super) const NAME_LEN: u64 = 3;
 
 /// An inline head with four-byte targets: one edge or more, so that zeros are no head.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -434,6 +438,33 @@ impl Head {
         if n > 5 {
             assert(bytes[5] == bytes.subrange(0, n)[5]);
             assert(other[5] == other.subrange(0, n)[5]);
+        }
+    }
+
+    /// The head is an array's, `was` but for its count.
+    pub(in crate::bucket) open spec fn recounts(self, was: Self) -> bool {
+        &&& self.spec_key() == was.spec_key()
+        &&& self.tier matches Tier::Array { class, at, ids, .. }
+            && was.tier matches Tier::Array { class: c, at: a, ids: i, .. } && class == c && at == a && ids == i
+    }
+
+    /// The bytes of an array's head, with another count written over its own, are the head with
+    /// that count.
+    pub(in crate::bucket) proof fn lemma_recounted(self, was: Self, slot: Slot, bytes: Seq<u8>, after: Seq<u8>)
+        requires
+            11 <= slot.size() == bytes.len(),
+            self.recounts(was),
+            was.written(slot, bytes),
+            self.tier matches Tier::Array { count, .. } && after == written(bytes, NAME as int, u16_bytes(count)),
+        ensures
+            self.written(slot, after),
+            after.len() == slot.size(),
+    {
+        assert(after.subrange(0, 2) =~= bytes.subrange(0, 2));
+        assert(after.subrange(6, 11) =~= bytes.subrange(6, 11));
+        assert(after[2] == bytes[2] && after[5] == bytes[5]);
+        if let Tier::Array { count, .. } = self.tier {
+            assert(after.subrange(3, 5) =~= u16_bytes(count));
         }
     }
 

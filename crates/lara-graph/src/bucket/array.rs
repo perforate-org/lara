@@ -7,7 +7,8 @@ use super::hub;
 use super::hub::{hub_set, leaf_cap_of};
 #[cfg(verus_keep_ghost)]
 use super::model::{
-    bucket_ok, bucket_set, lemma_changed_in, lemma_changed_sits, lemma_changed_then, took_edge,
+    bucket_ok, bucket_set, lemma_changed_in, lemma_changed_sits, lemma_changed_then,
+    lemma_kept_changed, stored, took_edge,
 };
 #[cfg(verus_keep_ghost)]
 use super::pairs;
@@ -636,6 +637,7 @@ impl Bucket {
             old(scratch).ready(),
             value@.len() == width.size(),
             bucket_ok(old(store), node, *old(self), width),
+            stored(old(store), node, *old(self)),
             old(self).head_of().tier is Array,
         ensures
             final(store).spare() + 6 >= old(store).spare(),
@@ -772,6 +774,7 @@ impl Bucket {
             value@.len() == width.size(),
             old(self).head_of().fits(old(self).place_of().slot_of()),
             array_ok(old(store), old(self).head_of(), width.size() as int),
+            stored(old(store), node, *old(self)),
             old(self).head_of().tier matches Tier::Array { count, class, ids, .. }
                 && count < cap_of(class.id(), width.size() as int, ids) && ids.holds(target),
             forall|x: nat| #[trigger] extent_set(old(self).head_of()).contains(x) ==> !in_place(old(self).place_of(), x as int),
@@ -840,8 +843,12 @@ impl Bucket {
             assert(arrays_of(self.head, width.size() as int) == arrays);
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node));
-        self.save(store);
+        proof! {
+            lemma_kept_changed(&mid, old(store), node, *old(self), extent_set(was));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(*old(self)));
+        self.save_count(store);
         #[cfg(verus_keep_ghost)]
         proof! {
             let w = width.size() as int;
@@ -1005,6 +1012,7 @@ impl Bucket {
             width.size() <= MAX_WIDTH,
             old(self).head_of().fits(old(self).place_of().slot_of()),
             array_ok(old(store), old(self).head_of(), width.size() as int),
+            stored(old(store), node, *old(self)),
             old(self).head_of().tier matches Tier::Array { count, .. } && i < count,
             forall|x: nat| #[trigger] extent_set(old(self).head_of()).contains(x) ==> !in_place(old(self).place_of(), x as int),
         ensures
@@ -1064,8 +1072,12 @@ impl Bucket {
             assert(arrays_of(self.head, w as int) == arrays);
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node));
-        self.save(store);
+        proof! {
+            lemma_kept_changed(&mid, old(store), node, *old(self), extent_set(was));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(*old(self)));
+        self.save_count(store);
         #[cfg(verus_keep_ghost)]
         proof! {
             let wi = w as int;

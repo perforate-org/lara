@@ -963,10 +963,19 @@ pub(super) fn insert_at<M: Memory>(
         let ghost o1 = store.owned();
     }
     let word = le::u32_to(target);
-    store.write(
-        targets + ids.offset(i),
-        le::slice(word.as_slice(), 0, ids.len()),
-    );
+    // Written at a length the compiler knows, a word needs no call to copy it.
+    match ids {
+        Ids::Short => store.write(targets + ids.offset(i), &[word[0], word[1]]),
+        Ids::Long => store.write(targets + ids.offset(i), word.as_slice()),
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if ids is Short {
+            assert([word[0], word[1]]@ =~= word@.subrange(0, 2));
+        } else {
+            assert(word@ =~= word@.subrange(0, 4));
+        }
+    }
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost o2 = store.owned();

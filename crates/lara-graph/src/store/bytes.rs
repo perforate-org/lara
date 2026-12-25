@@ -258,6 +258,23 @@ fn write_at<M: Memory>(memory: &mut M, offset: u64, data: &[u8]) {
     memory.write(offset, data);
 }
 
+/// Copies the `len` bytes at `from` to `to` where they lie, if the memory does that.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        from + len <= view(old(memory)).len(),
+        to + len <= view(old(memory)).len(),
+    ensures
+        view(final(memory)) == if r {
+            written(view(old(memory)), to as int, view(old(memory)).subrange(from as int, from + len))
+        } else {
+            view(old(memory))
+        },
+))]
+fn copy_at<M: Memory>(memory: &mut M, from: u64, to: u64, len: usize) -> bool {
+    memory.copy_within(from, to, len)
+}
+
 /// A heap memory of one page of zeros.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -732,6 +749,50 @@ impl<M: Memory> Bytes<M> {
         proof! {
             restore(region, span, before, offset as int, data@);
         }
+    }
+
+    /// Copies the `len` bytes at `from` to `to`, all of which `region`, a piece of this memory,
+    /// owns, where they lie, and says whether the memory did; nothing changed when it did not.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(region): Tracked<&mut GhostSubmap<nat, u8>>
+        requires
+            len > 0,
+            old(self).wf(),
+            old(region).id() == old(self).id(),
+            owned(old(region)@, from as int, len as int),
+            owned(old(region)@, to as int, len as int),
+        ensures
+            final(self).kept(old(self)),
+            final(region).id() == old(region).id(),
+            final(region)@ == if r {
+                placed_map(old(region)@, to as int, bytes_of(old(region)@, from as nat, len as nat))
+            } else {
+                old(region)@
+            },
+            final(self).contents() == if r {
+                after(old(self).contents(), to as int, bytes_of(old(region)@, from as nat, len as nat))
+            } else {
+                old(self).contents()
+            },
+    ))]
+    pub(crate) fn copy_in(&mut self, from: u64, to: u64, len: usize) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = view(&self.memory);
+            let ghost map = old(region)@;
+            self.lemma_region(region, from as int, len as int);
+            self.lemma_region(region, to as int, len as int);
+            let ghost moved = bytes_of(map, from as nat, len as nat);
+        }
+        let copied = copy_at(&mut self.memory, from, to, len);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if copied {
+                let tracked mut span = lend(region, to as int, len as int);
+                self.lemma_wrote(&mut span, before, to as int, moved);
+                restore(region, span, map, to as int, moved);
+            }
+        }
+        copied
     }
 
     /// The `u32` stored little-endian at `offset`.

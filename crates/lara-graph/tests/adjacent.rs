@@ -9,7 +9,7 @@
 
 use core::ops::ControlFlow;
 use lara_graph::low_level::LowLevel;
-use lara_graph::memory::{CowMemory, GrowFailed, HeapMemory, Memory};
+use lara_graph::memory::{CowMemory, GrowFailed, HeapMemory, Memory, Prefetch};
 use lara_graph::{Direction, EdgeLabel, Graph, Neighbors, NodeId, NodeLabel, Property};
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
@@ -287,4 +287,68 @@ fn labels_and_property_values_are_read_as_written() {
     }
     read(Graph::new());
     read(Graph::new_in(Copying::default()).unwrap());
+}
+
+/// A memory on the heap that moves nothing itself, but hints: what a hint answers sets how a hub
+/// is laid out.
+#[derive(Default)]
+struct Hinting(HeapMemory);
+
+impl Memory for Hinting {
+    fn size(&self) -> u64 {
+        self.0.size()
+    }
+
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
+        self.0.grow(pages)
+    }
+
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        self.0.read(offset, buf);
+    }
+
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        self.0.write(offset, buf);
+    }
+
+    fn prefetch(&self, offset: u64) -> Prefetch {
+        self.0.prefetch(offset)
+    }
+}
+
+/// Edges added and removed one at a time leave the same bytes in a memory that copies them where
+/// they lie and in one that has them read and written, whichever tier they are in.
+#[test]
+fn a_memory_that_moves_bytes_itself_holds_the_same() {
+    fn churned<M: Memory>(mut graph: Graph<M>) -> M {
+        graph.add_nodes(70_000).unwrap();
+        let mut draw = 7_u32;
+        let mut roll = |below: u32| {
+            draw = draw.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (draw >> 8) % below
+        };
+        let mut held = Vec::new();
+        for step in 0..30_000_u32 {
+            // Up to a few hundred edges a node, then down again.
+            let adds = if step < 20_000 { 8 } else { 2 };
+            if held.is_empty() || roll(10) < adds {
+                let a = NodeId::new(roll(40) * roll(3));
+                let b = NodeId::new(roll(400) * (1 + roll(170)));
+                graph.add_edge(a, b, FOLLOWS).unwrap();
+                graph
+                    .add_edge_with_value(b, a, WEIGHS, u64::from(step))
+                    .unwrap();
+                held.push((a, b));
+            } else {
+                let at = roll(u32::try_from(held.len()).unwrap());
+                let (a, b) = held.swap_remove(usize::try_from(at).unwrap());
+                assert!(graph.remove_edge(a, b, FOLLOWS));
+                assert!(graph.remove_edge(b, a, WEIGHS));
+            }
+        }
+        graph.into_memory()
+    }
+    let moved = churned(Graph::new());
+    let copied = churned(Graph::new_in(Hinting::default()).unwrap());
+    assert!(moved == copied.0, "the two memories hold different bytes");
 }

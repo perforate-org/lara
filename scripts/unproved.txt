@@ -109,6 +109,7 @@ crates/lara-graph/src/store/claims.rs: outside verus: let Self
 crates/lara-graph/src/store/memory.rs: external: impl Clone for HeapMemory
 crates/lara-graph/src/store/memory.rs: external: impl Default for HeapMemory
 crates/lara-graph/src/store/memory.rs: external_body: fn as_bytes
+crates/lara-graph/src/store/memory.rs: external_body: fn move_in
 crates/lara-graph/src/store/memory.rs: external_body: fn prefetch
 crates/lara-graph/src/store/memory.rs: external_body: fn prefetch
 crates/lara-graph/src/store/memory.rs: external_body: fn prefetch_in
