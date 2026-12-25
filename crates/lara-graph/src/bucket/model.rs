@@ -746,6 +746,15 @@ impl Bucket {
         lemma_spot_listed(store, node, self, spot, width);
     }
 
+    /// The spot one edge earlier in the run of a bucket's spot is one of the bucket's too.
+    pub(crate) proof fn lemma_spot_earlier<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width)
+        requires
+            self.spot_in(store, spot, width),
+        ensures
+            spot.earlier_of() matches Some(s) ==> self.spot_in(store, s, width) && s.at() < spot.at(),
+    {
+    }
+
     /// `spot` is one of the bucket's ([`spot_ok`]).
     pub(crate) closed spec fn spot_in<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width) -> bool {
         spot_ok(store, self, spot, width)

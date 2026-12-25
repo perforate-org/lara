@@ -59,6 +59,8 @@ enum Write {
     RemoveLabel(u16, u8),
     RemoveBetween(u16, u16, u8),
     Recount,
+    /// As many edges as the last says between two nodes, by their value.
+    RemoveCarrying(u16, u16, u8, u8),
     /// The graph's memory taken back and opened again on trust.
     Reopen,
 }
@@ -277,6 +279,14 @@ fn apply(graph: &mut Graph, write: &Write) {
         Write::Remove(a, b, l) => {
             let label = LABELS[usize::from(l) % LABELS.len()];
             low.remove_edge_carrying(node(a), node(b), label, value(l))
+                .ok();
+        }
+        Write::RemoveCarrying(a, b, l, count) => {
+            let label = LABELS[usize::from(l) % LABELS.len()];
+            let values = vec![value(l); usize::from(count)];
+            low.remove_edges_carrying(node(a), node(b), label, &values)
+                .ok();
+            low.remove_undirected_edges_carrying(node(a), node(b), BOTH, &vec![&[][..]; 2])
                 .ok();
         }
         Write::DeleteNode(a) => {

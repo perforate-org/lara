@@ -210,6 +210,9 @@ pub use graph::{EdgeLabel, Property, Value};
 /// What a graph saves of itself to be opened again, for the proofs.
 #[cfg(verus_keep_ghost)]
 pub use graph::{Kept, between, none_at, shrunk_at, unjoined, without};
+/// The specification of removing edges by the values they carry.
+#[cfg(verus_keep_ghost)]
+pub use graph::{all_wide, left_of, unjoined_carrying, values_in, without_carrying};
 /// The specification of counting edges.
 #[cfg(verus_keep_ghost)]
 pub use graph::{looped, loops, pairs};

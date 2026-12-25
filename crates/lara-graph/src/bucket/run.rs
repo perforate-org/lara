@@ -15,7 +15,7 @@ use super::search::{lemma_read_keys, lemma_run_bytes};
 use super::search::{nth, read_as, search, search_before};
 #[cfg(verus_keep_ghost)]
 use super::search::{nth_in, nth_of, run_ascending};
-use super::{Scratch, index, shift};
+use super::{Scratch, Want, index, shift};
 #[cfg(verus_keep_ghost)]
 use super::{pairs, records_kept, sorted};
 use crate::edge::MAX_LEN;
@@ -838,6 +838,7 @@ fn scan_run<M: Memory>(
         let r = scan(held, count, target, stop);
         #[cfg(verus_keep_ghost)]
         proof! {
+            assert(held.0@ == words@ && held.1 == ids);
             lemma_scanned(store, (at as int, ids), (words@, count as int), r as int, (target, stop));
         }
         return r;
@@ -1417,20 +1418,22 @@ pub(super) fn remove_index<M: Memory>(
     }
 }
 
-/// The first index in `span` of the run at `run.0` whose edge is `target` carrying `value`, if
-/// one is.
+/// The last index in `span` of the run at `run.0` whose edge `want`, which asks for a value,
+/// admits to `target`, if one is.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        value@.len() <= MAX_LEN,
-        arrays_wf(store, run.0, span.1 as int, value@.len() as int, run.1),
+        !(want is Target),
+        want.wide(want.width_of()),
+        want.width_of() <= MAX_LEN,
+        arrays_wf(store, run.0, span.1 as int, want.width_of(), run.1),
     ensures
         match r {
             Some(k) => span.0 <= k < span.1
-                && edge_at(store, run.0, k as int, value@.len() as int, run.1) == (target, value@),
+                && want.admits(edge_at(store, run.0, k as int, want.width_of(), run.1), target),
             None => forall|k: int| span.0 <= k < span.1
-                ==> #[trigger] edge_at(store, run.0, k, value@.len() as int, run.1) != (target, value@),
+                ==> !want.admits(#[trigger] edge_at(store, run.0, k, want.width_of(), run.1), target),
         },
 ))]
 #[expect(
@@ -1442,28 +1445,29 @@ pub(super) fn seek_edge<M: Memory>(
     run: Run,
     span: (u32, u32),
     target: u32,
-    value: &[u8],
+    want: Want<'_>,
 ) -> Option<u32> {
     let (arrays, ids) = run;
-    let w = value.len();
+    let w = want.width();
     let mut room = [0; MAX_LEN];
     let got = room.get_mut(..w)?;
-    let mut k = span.0;
+    let mut k = span.1;
     // Bound: constant: a hub leaf's sorted part and tail are u16 fields of its entry.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
             run.0 == arrays && run.1 == ids,
             arrays_wf(store, arrays, span.1 as int, w as int, ids),
-            w == value@.len(),
+            w == want.width_of(),
+            want.wide(w as int),
             got@.len() == w,
-            span.0 <= k,
-            span.0 <= span.1 ==> k <= span.1,
-            forall|j: int| span.0 <= j < k && j < span.1
-                ==> #[trigger] edge_at(store, arrays, j, w as int, ids) != (target, value@),
-        decreases span.1 - k,
+            k <= span.1,
+            forall|j: int| span.0 <= j && k <= j < span.1
+                ==> !want.admits(#[trigger] edge_at(store, arrays, j, w as int, ids), target),
+        decreases k,
     ))]
-    while k < span.1 {
+    while k > span.0 {
+        k -= 1;
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_item_in(w as int, k as int, span.1 as int);
@@ -1482,29 +1486,30 @@ pub(super) fn seek_edge<M: Memory>(
                     assert(k * w == w * k) by (nonlinear_arith);
                 }
             }
-            if le::same(got, value) {
+            if want.takes(got) {
                 return Some(k);
             }
         }
-        k += 1;
     }
     None
 }
 
-/// The index of an edge to `target` carrying `value` among the `count` edges at `run.0`,
-/// whose targets ascend, if there is one.
+/// The last index of an edge that `want`, which asks for a value, admits to `target` among the
+/// `count` edges at `run.0`, whose targets ascend, if there is one.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
-        value@.len() <= MAX_LEN,
-        arrays_wf(store, run.0, count as int, value@.len() as int, run.1),
+        !(want is Target),
+        want.wide(want.width_of()),
+        want.width_of() <= MAX_LEN,
+        arrays_wf(store, run.0, count as int, want.width_of(), run.1),
         run_ascending(store, run.0.0 as int, count as int, run.1),
     ensures
         match r {
-            Some(k) => k < count && edge_at(store, run.0, k as int, value@.len() as int, run.1) == (target, value@),
+            Some(k) => k < count && want.admits(edge_at(store, run.0, k as int, want.width_of(), run.1), target),
             None => forall|k: int| 0 <= k < count
-                ==> #[trigger] edge_at(store, run.0, k, value@.len() as int, run.1) != (target, value@),
+                ==> !want.admits(#[trigger] edge_at(store, run.0, k, want.width_of(), run.1), target),
         },
 ))]
 #[expect(
@@ -1516,7 +1521,7 @@ pub(super) fn find_edge<M: Memory>(
     run: Run,
     count: u32,
     target: u32,
-    value: &[u8],
+    want: Want<'_>,
 ) -> Option<u32> {
     let (arrays, ids) = run;
     #[cfg(verus_keep_ghost)]
@@ -1530,7 +1535,7 @@ pub(super) fn find_edge<M: Memory>(
     proof! {
         assert(all.0 == arrays.0 && all.1 == ids);
     }
-    let w = value.len();
+    let w = want.width();
     let mut room = [0; MAX_LEN];
     let got = room.get_mut(..w)?;
     let mut k = high;
@@ -1541,12 +1546,13 @@ pub(super) fn find_edge<M: Memory>(
             run.0 == arrays && run.1 == ids,
             arrays_wf(store, arrays, count as int, w as int, ids),
             run_ascending(store, arrays.0 as int, count as int, ids),
-            w == value@.len(),
+            w == want.width_of(),
+            want.wide(w as int),
             got@.len() == w,
             k <= high <= count,
             forall|j: int| 0 <= j < high ==> #[trigger] nth_of(store, arrays.0 as int, j as int, ids) <= target,
             high < count ==> nth_of(store, arrays.0 as int, high as int, ids) > target,
-            forall|j: int| k <= j < high ==> #[trigger] edge_at(store, arrays, j, w as int, ids) != (target, value@),
+            forall|j: int| k <= j < high ==> !want.admits(#[trigger] edge_at(store, arrays, j, w as int, ids), target),
         decreases k,
     ))]
     while k > 0 {
@@ -1561,7 +1567,7 @@ pub(super) fn find_edge<M: Memory>(
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|i: int| 0 <= i < count
-                    implies #[trigger] edge_at(store, arrays, i, w as int, ids) != (target, value@) by {
+                    implies !want.admits(#[trigger] edge_at(store, arrays, i, w as int, ids), target) by {
                     if i <= j {
                         assert(nth_of(store, arrays.0 as int, i as int, ids) <= nth_of(store, arrays.0 as int, j as int, ids));
                     } else if i >= high {
@@ -1580,7 +1586,7 @@ pub(super) fn find_edge<M: Memory>(
                 assert(got@ =~= bytes_of(store.owned(), (arrays.1 + w * j) as nat, w as nat));
             }
         }
-        if le::same(got, value) {
+        if want.takes(got) {
             return Some(j);
         }
         k = j;
@@ -1588,7 +1594,7 @@ pub(super) fn find_edge<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall|i: int| 0 <= i < count
-            implies #[trigger] edge_at(store, arrays, i, w as int, ids) != (target, value@) by {
+            implies !want.admits(#[trigger] edge_at(store, arrays, i, w as int, ids), target) by {
             if i >= high {
                 assert(nth_of(store, arrays.0 as int, high as int, ids) <= nth_of(store, arrays.0 as int, i as int, ids));
             }

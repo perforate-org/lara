@@ -145,6 +145,12 @@ fn values_at(edges: &mut BTreeMap<(usize, usize), Vec<u32>>, key: (usize, usize)
     edges.entry(key).or_default()
 }
 
+/// Takes one of each of `xs` away from `values`; how many were there.
+fn take_each(values: &mut Vec<u32>, xs: &[u32]) -> u32 {
+    let taken = xs.iter().filter(|&&x| take(values, x)).count();
+    u32::try_from(taken).unwrap()
+}
+
 /// Adds, sets, replaces or removes an edge between `ends`.
 fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Draws, ends: (usize, usize)) {
     let (a, b) = (node(ends.0), node(ends.1));
@@ -152,7 +158,7 @@ fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Draws, ends: (us
     let mut low = LowLevelMut::new(graph);
     let (x, y) = (value(random), value(random));
     let pair = ordered(ends.0, ends.1);
-    match random.below(10) {
+    match random.below(12) {
         0 | 1 => {
             let added = low.add_edge_with(a, b, VALUED, &bytes(x));
             if live {
@@ -216,6 +222,19 @@ fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Draws, ends: (us
         7 => {
             let removed = low.remove_undirected_edge_carrying(a, b, BOTH, &bytes(x));
             assert_eq!(removed, Ok(take(values_at(&mut model.both, pair), x)));
+        }
+        10 => {
+            let gone = [bytes(x), bytes(y), bytes(x)];
+            let removed = low.remove_edges_carrying(a, b, VALUED, &gone.each_ref().map(|v| &v[..]));
+            let values = values_at(&mut model.valued, ends);
+            assert_eq!(removed, Ok(take_each(values, &[x, y, x])));
+        }
+        11 => {
+            let gone = [bytes(x), bytes(y), bytes(x)];
+            let removed =
+                low.remove_undirected_edges_carrying(a, b, BOTH, &gone.each_ref().map(|v| &v[..]));
+            let values = values_at(&mut model.both, pair);
+            assert_eq!(removed, Ok(take_each(values, &[x, y, x])));
         }
         8 => {
             let replaced = low.replace_edge_value(a, b, VALUED, (&bytes(x), &bytes(y)));

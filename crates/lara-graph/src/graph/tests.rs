@@ -266,6 +266,7 @@ fn both_halves(g: &Graph, s: NodeId, ts: &[NodeId]) -> [Vec<(u32, Vec<u8>)>; 2] 
 }
 
 mod adjacency;
+mod among;
 mod batch;
 mod between;
 mod bulk;

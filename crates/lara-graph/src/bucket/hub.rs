@@ -120,9 +120,10 @@ use edits::*;
 pub(super) use edits::{lemma_order_below, lemma_tail_named};
 #[cfg(verus_keep_ghost)]
 pub(super) use fill::{hub_fits, leaves_for};
-#[cfg(verus_keep_ghost)]
-pub(super) use find::_VERUS_VERIFIED_find;
 pub(super) use find::find;
+use find::find_past;
+#[cfg(verus_keep_ghost)]
+pub(super) use find::{_VERUS_VERIFIED_find, _VERUS_VERIFIED_find_past, found_at, none_wanted};
 #[cfg(verus_keep_ghost)]
 use grow::*;
 use grow::{insert_in_hub, new_hub};
@@ -973,6 +974,49 @@ impl Bucket {
             match found {
                 Some(spot) => lemma_spot_held(store, directory as int, spot, width),
                 None => lemma_none_held(store, directory as int, width, want, target),
+            }
+        }
+        found
+    }
+
+    /// [`Self::find_hub`], but trying first the leaves from `past` before the last that `target`
+    /// may lie in, and how many before it that leaf is ([`find_past`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<int>
+        requires
+            store.wf(),
+            hub_held(store, self.head_of(), width),
+            want.wide(width),
+        ensures
+            r matches Some(at) ==> {
+                &&& hub_spot(store, self.head_of(), at.0)
+                &&& want.admits(spot_edge(store, at.0, width), target)
+                &&& hub_edges_of(store, self.head_of(), width).contains(spot_edge(store, at.0, width))
+            },
+    ))]
+    pub(super) fn find_hub_past<M: Memory>(
+        &self,
+        store: &Store<M>,
+        target: u32,
+        want: Want<'_>,
+        past: u32,
+    ) -> Option<(Spot, u32)> {
+        let Tier::Hub { directory, .. } = self.head.tier else {
+            return None;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost count = match self.head.tier {
+                Tier::Hub { count, .. } => count as int,
+                _ => 0,
+            };
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(count), Ghost(width));
+        let found = find_past(store, directory, target, want, past);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Some(at) = found {
+                lemma_spot_held(store, directory as int, at.0, width);
             }
         }
         found

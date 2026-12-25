@@ -176,3 +176,18 @@ fn bulk_valued_hub_65536() -> BenchResult {
             .unwrap_or_else(|e| panic!("bulk: {e:?}"));
     })
 }
+
+/// Half of the 4096 parallel edges of one pair, every other one added, removed at once by the
+/// values they carry.
+#[bench(raw)]
+fn valued_remove_edges_carrying_2048() -> BenchResult {
+    let mut g = graph();
+    declare_width(&mut g);
+    let (a, b) = (node(&mut g), node(&mut g));
+    let values: Vec<[u8; 8]> = (0..4096_u64).map(u64::to_le_bytes).collect();
+    for value in &values {
+        valued(&mut g, a, b, value);
+    }
+    let gone: Vec<&[u8]> = values.iter().step_by(2).map(|v| &v[..]).collect();
+    bench_fn(|| black_box(LowLevelMut::new(&mut g).remove_edges_carrying(a, b, LABEL, &gone)))
+}

@@ -358,6 +358,26 @@ proof fn lemma_put2(base: Seq<u8>, at: int, a: Seq<u8>, b: Seq<u8>)
     assert(put2(base, at, a, b).subrange(at, at + a.len() + b.len()) =~= a + b);
 }
 
+/// The targets of `n` edges are those of all but edge `at` once those after it moved over it.
+proof fn lemma_targets_taken(d: Seq<u8>, out: Seq<u8>, n: int, at: int, ids: Ids)
+    requires
+        0 <= at < n,
+        ids.off(n) <= d.len(),
+        out.len() == d.len(),
+        forall|i: int| 0 <= i < ids.off(n - 1) ==> #[trigger] out[i] == (if ids.off(at) <= i { d[i + ids.size()] } else { d[i] }),
+    ensures
+        ids.all(out.subrange(0, ids.off(n - 1))) == ids.all(d.subrange(0, ids.off(n))).remove(at),
+{
+    let (head, word, rest) = (d.subrange(0, ids.off(at)), d.subrange(ids.off(at), ids.off(at + 1)), d.subrange(ids.off(at + 1), ids.off(n)));
+    ids.lemma_joined(head, at, word);
+    ids.lemma_joined(word, 1, rest);
+    ids.lemma_joined(head, at, word + rest);
+    ids.lemma_joined(head, at, rest);
+    assert(d.subrange(0, ids.off(n)) =~= head + (word + rest));
+    assert(out.subrange(0, ids.off(n - 1)) =~= head + rest);
+    assert(ids.all(head) + ids.all(rest) =~= (ids.all(head) + (ids.all(word) + ids.all(rest))).remove(at));
+}
+
 /// Data whose targets and values after those of edge `at` moved over them holds the others.
 proof fn lemma_taken(d: Seq<u8>, out: Seq<u8>, spot: (int, int, int), w: int, ids: Ids)
     requires
@@ -386,14 +406,7 @@ proof fn lemma_taken(d: Seq<u8>, out: Seq<u8>, spot: (int, int, int), w: int, id
         forall|i: int| spot.2 + spot.0 * w <= i < 20 ==> out[i] == d[i],
 {
     let (n, at, v) = spot;
-    let (head, word, rest) = (d.subrange(0, ids.off(at)), d.subrange(ids.off(at), ids.off(at + 1)), d.subrange(ids.off(at + 1), ids.off(n)));
-    ids.lemma_joined(head, at, word);
-    ids.lemma_joined(word, 1, rest);
-    ids.lemma_joined(head, at, word + rest);
-    ids.lemma_joined(head, at, rest);
-    assert(d.subrange(0, ids.off(n)) =~= head + (word + rest));
-    assert(out.subrange(0, ids.off(n - 1)) =~= head + rest);
-    assert(ids.all(head) + ids.all(rest) =~= (ids.all(head) + (ids.all(word) + ids.all(rest))).remove(at));
+    lemma_targets_taken(d, out, n, at, ids);
     assert(out.subrange(v, v + (n - 1) * w) =~= d.subrange(v, v + at * w) + d.subrange(v + at * w + w, v + n * w));
 }
 
@@ -913,6 +926,8 @@ impl Bucket {
         proof! {
             let (v, x) = (slot.values_at(w, ids), slot.values_at(w, wide));
             if n == 0 {
+                assert(n * w == 0) by (nonlinear_arith)
+                    requires n == 0;
                 assert(wide.all(data@.subrange(0, wide.off(0))) =~= ids.all(before.subrange(0, ids.off(0))));
                 assert(data@.subrange(x, x + n * w) =~= before.subrange(v, v + n * w));
             }
@@ -1184,24 +1199,19 @@ impl Bucket {
         if k >= n {
             return None;
         }
-        let value = match want {
-            Want::Target => return Some(k as u32),
-            Want::Edge(value) => value,
-        };
+        if matches!(want, Want::Target) {
+            return Some(k as u32);
+        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost edges = self.edges_of(width);
         }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(want == Want::Edge(value));
-        }
-        let w = value.len();
+        let w = want.width();
         let values = self.slot().cap_bytes(ids, w);
         let mut i = k;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|j: int| 0 <= j < k implies #[trigger] edges[j] != (target, value@) by {
+            assert forall|j: int| 0 <= j < k implies !want.admits(#[trigger] edges[j], target) by {
                 assert(edges[j].0 != target);
             }
         }
@@ -1217,11 +1227,10 @@ impl Bucket {
                 n == edges.len(),
                 ids.off(n as int) <= DATA,
                 w == width.size(),
-                value@.len() == w,
+                want.wide(w as int),
                 values as int == self.place_of().slot_of().values_at(w as int, ids),
-                want == Want::Edge(value),
                 k <= i <= n,
-                forall|j: int| 0 <= j < i ==> #[trigger] edges[j] != (target, value@),
+                forall|j: int| 0 <= j < i ==> !want.admits(#[trigger] edges[j], target),
             decreases n - i,
         ))]
         while i < n {
@@ -1235,11 +1244,10 @@ impl Bucket {
                 lemma_stride(w as int, i as int, count as int);
                 assert(w * i == i * w && w * count == count * w) by (nonlinear_arith);
             }
-            if ids.key(&data, i) == target && le::same(le::slice(&data, values + i * w, w), value) {
+            if ids.key(&data, i) == target && want.takes(le::slice(&data, values + i * w, w)) {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(le::window(data@, (values + i * w) as int, w as int) =~= edges[i as int].1);
-                    assert(edges[i as int] == (target, value@));
                 }
                 return Some(i as u32);
             }
@@ -1250,12 +1258,6 @@ impl Bucket {
                 }
             }
             i += 1;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|j: int| 0 <= j < n implies !want.admits(#[trigger] edges[j], target) by {
-                assert(edges[j] != (target, value@));
-            }
         }
         None
     }

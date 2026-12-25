@@ -71,19 +71,17 @@ pub open spec fn unjoined(
         == if between(x, ends.0, ends.1, ends.2) || between(x, ends.2, ends.1, ends.0) { 0 } else { was.count(x) }
 }
 
-/// Undirected edges stay right when those between two ends go, from both ends at once.
-proof fn lemma_unjoined<M: Memory>(after: &Store<M>, before: &Store<M>, now: Multiset<Edge>, was: Multiset<Edge>, ends: (NodeId, Label, NodeId))
+/// Undirected edges stay right when some of them go, each from both ends at once.
+pub(super) proof fn lemma_unjoined<M: Memory>(after: &Store<M>, before: &Store<M>, now: Multiset<Edge>, was: Multiset<Edge>)
     requires
         undirected_ok(before, was),
-        unjoined(now, was, ends),
+        forall|x: Edge| #[trigger] now.count(x) == now.count(mirror(x)),
+        forall|x: Edge| #[trigger] now.count(x) <= was.count(x),
         marks_kept(after, before),
         after.nodes() == before.nodes(),
     ensures
         undirected_ok(after, now),
 {
-    assert forall|x: Edge| #[trigger] now.count(x) == now.count(mirror(x)) by {
-        assert(was.count(x) == was.count(mirror(x)));
-    }
     assert forall|x: Edge| #[trigger] now.count(x) > 0 implies x.0 < after.nodes() && x.2 < after.nodes()
         && !gone(after, x.0 as int) && !gone(after, x.2 as int) by {
         assert(was.count(x) > 0);
@@ -95,14 +93,14 @@ proof fn lemma_unjoined<M: Memory>(after: &Store<M>, before: &Store<M>, now: Mul
 /// `at` is the end of the edges of `ends.1` from `ends.0` to `ends.2` that holds them with
 /// key `at.1`, and `other` the other end: the source for an out or undirected key, the target
 /// for an in key.
-spec fn sides(at: (NodeId, Key), other: NodeId, ends: (NodeId, Label, NodeId)) -> bool {
+pub(super) open spec fn sides(at: (NodeId, Key), other: NodeId, ends: (NodeId, Label, NodeId)) -> bool {
     &&& at.1.label_of() == ends.1
     &&& at.1.direction_of() != Direction::Incoming ==> at.0 == ends.0 && other == ends.2
     &&& at.1.direction_of() == Direction::Incoming ==> at.0 == ends.2 && other == ends.0
 }
 
 /// The edges between the ends are those the bucket at `at` holds with `other` at the end.
-proof fn lemma_sides(at: (NodeId, Key), other: NodeId, ends: (NodeId, Label, NodeId))
+pub(super) proof fn lemma_sides(at: (NodeId, Key), other: NodeId, ends: (NodeId, Label, NodeId))
     requires
         sides(at, other, ends),
     ensures
@@ -113,15 +111,16 @@ proof fn lemma_sides(at: (NodeId, Key), other: NodeId, ends: (NodeId, Label, Nod
 {
 }
 
-/// A half has no edge between the ends when the bucket that would hold them, node `n`'s of
-/// `key`, has none with `other` at the other end, or there is no such bucket.
-proof fn lemma_lacks<M: Memory>(
+/// A half has no edge between the ends that `want` admits when the bucket that would hold them,
+/// node `n`'s of `key`, has none with `other` at the other end, or there is no such bucket.
+pub(super) proof fn lemma_lacks<M: Memory>(
     store: &Store<M>,
     labels: &Labels,
     heads: Seq<Seq<Head>>,
     at: (int, Key),
     other: u32,
     ends: (NodeId, Label, NodeId),
+    want: Want<'_>,
 )
     requires
         sound(store, labels, heads),
@@ -131,13 +130,13 @@ proof fn lemma_lacks<M: Memory>(
         has_key(heads, at.0, at.1) ==> {
             let j = key_at(heads, at.0, at.1);
             let es = bucket_at(store, heads, at.0, j).edges_in(store, width_at(labels, heads, at.0, j));
-            forall|k: int| 0 <= k < es.len() ==> !Want::Target.admits(#[trigger] es[k], other)
+            forall|k: int| 0 <= k < es.len() ==> !want.admits(#[trigger] es[k], other)
         },
     ensures
-        forall|x: Edge| between(x, ends.0, ends.1, ends.2)
+        forall|x: Edge| between(x, ends.0, ends.1, ends.2) && want.accepts(x.3)
             ==> #[trigger] half(store, labels, heads, at.1.direction_of()).count(x) == 0,
 {
-    assert forall|x: Edge| between(x, ends.0, ends.1, ends.2)
+    assert forall|x: Edge| between(x, ends.0, ends.1, ends.2) && want.accepts(x.3)
         implies #[trigger] half(store, labels, heads, at.1.direction_of()).count(x) == 0 by {
         lemma_half_has(store, labels, heads, at.0, at.1, back(at.1, x));
         if has_key(heads, at.0, at.1) {
@@ -145,7 +144,7 @@ proof fn lemma_lacks<M: Memory>(
             let es = bucket_at(store, heads, at.0, j).edges_in(store, width_at(labels, heads, at.0, j));
             if es.contains(back(at.1, x)) {
                 let k = choose|k: int| 0 <= k < es.len() && es[k] == back(at.1, x);
-                assert(!Want::Target.admits(es[k], other));
+                assert(!want.admits(es[k], other));
             }
         }
     }
@@ -251,7 +250,12 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(&before),
     ))]
     #[inline]
-    fn drop_drained(&mut self, ends: (NodeId, Label, NodeId), d: Direction, left: (Left, Left)) {
+    pub(super) fn drop_drained(
+        &mut self,
+        ends: (NodeId, Label, NodeId),
+        d: Direction,
+        left: (Left, Left),
+    ) {
         self.drop_ends(ends, d, left);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -348,7 +352,10 @@ impl<M: Memory> Graph<M> {
             assert forall|x: Edge| #[trigger] self.edges().count(x) > 0
                 implies g0.edges().count((x.0, x.1, x.2, x.3)) > 0 by {}
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
-            lemma_unjoined(&self.store, &s0, self.undirected(), was, ends);
+            assert forall|x: Edge| #[trigger] self.undirected().count(x) == self.undirected().count(mirror(x)) by {
+                assert(was.count(x) == was.count(mirror(x)));
+            }
+            lemma_unjoined(&self.store, &s0, self.undirected(), was);
             lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
             if removed == 0 {
                 assert forall|v: Seq<u8>| #[trigger] g0.undirected().count((a.number(), label, b.number(), v)) == 0 by {
@@ -416,7 +423,7 @@ impl<M: Memory> Graph<M> {
         let Some(mut bucket) = self.bucket(node, key) else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_lacks(&s0, &labels, h0, (n, key), other.number(), ends);
+                lemma_lacks(&s0, &labels, h0, (n, key), other.number(), ends, Want::Target);
                 assert(without(half(&s0, &labels, h0, d), half(&s0, &labels, h0, d), ends));
             }
             return (0, Left::Gone);
@@ -491,7 +498,7 @@ impl<M: Memory> Graph<M> {
             if done {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    lemma_lacks(&self.store, &self.labels, self.heads@, (n, key), other.number(), ends);
+                    lemma_lacks(&self.store, &self.labels, self.heads@, (n, key), other.number(), ends, Want::Target);
                 }
                 break;
             }
@@ -501,7 +508,7 @@ impl<M: Memory> Graph<M> {
             let Some(spot) = found else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    lemma_lacks(&self.store, &self.labels, self.heads@, (n, key), other.number(), ends);
+                    lemma_lacks(&self.store, &self.labels, self.heads@, (n, key), other.number(), ends, Want::Target);
                 }
                 break;
             };
@@ -585,7 +592,12 @@ impl<M: Memory> Graph<M> {
             removed == 0 ==> *final(self) == *old(self),
     ))]
     #[inline]
-    fn settle_drained(&mut self, mut bucket: Bucket, at: (Width, u32), removed: u32) -> Left {
+    pub(super) fn settle_drained(
+        &mut self,
+        mut bucket: Bucket,
+        at: (Width, u32),
+        removed: u32,
+    ) -> Left {
         let hint = (at.0, Removed::To(at.1));
         if removed > 0 {
             #[cfg(verus_keep_ghost)]
