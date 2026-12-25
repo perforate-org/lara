@@ -9,6 +9,9 @@
 //
 // An entry is an extent's offset and, in its low four bits, its class. Values are spelled so that
 // their bytes sort as they do. The values of a block of more than 16 bytes each are in two extents.
+//
+// Where a value is takes four pages and the head to find, so that is kept beside the bytes too: a
+// value is then read from its own page alone, and one written over touches the head's and its own.
 namespace lara
 
 const BLOCK: u64 = 256
@@ -17,6 +20,48 @@ const TABLES: u64 = 1024
 const DECLARED: u64 = 1024
 const HEAD_VALUES: u64 = 32
 const WIDEST: u64 = 32
+/// The properties below this are kept beside the bytes, so that a high id costs nothing.
+const SEATED: u64 = 4096
+
+/// A property as it is kept beside the bytes, which say the same. It has every block of a property
+/// whose values are in one extent each, and none of a wider one's.
+priv struct Seat {
+    /// The width of the values, or 0 where the property was never declared.
+    width: u64
+    kind: u64
+    /// Where each block's head is, or 0 where the block has no value.
+    heads: Vec<u64>
+    /// Where each block's values are.
+    values: Vec<u64>
+    /// Which nodes have a value: four words for each block.
+    bits: Vec<u64>
+}
+
+/// Whether the property's blocks are kept beside the bytes.
+@inline
+priv fn is_seated(id: u64, width: u64) -> bool { id < SEATED && !is_wide(width) }
+priv fn seat_property(mut s: Store, id: u64, width: u64, kind: u64) {
+    if id >= SEATED { return }
+    while s.seats.len() <= id { s.seats.push(Seat { width: 0, kind: 0, heads: [], values: [], bits: [] }) }
+    s.seats[id].width = width
+    s.seats[id].kind = kind
+}
+/// Keeps the block whose head is at `head` as the bytes have it.
+priv fn seat_block(mut s: Store, id: u64, block: u64, head: u64) {
+    while s.seats[id].heads.len() <= block {
+        s.seats[id].heads.push(0)
+        s.seats[id].values.push(0)
+        for _ in 0..4 { s.seats[id].bits.push(0) }
+    }
+    s.seats[id].heads[block] = head
+    s.seats[id].values[block] = r64(s, head + HEAD_VALUES) & ~15
+    for k in 0..4 { s.seats[id].bits[4 * block + k] = r64(s, head + 8 * k) }
+}
+/// Where the head of a seated property's block is, or 0 where the block has no value.
+@inline
+priv fn seated_head(s: Store, id: u64, block: u64) -> u64 {
+    if block < s.seats[id].heads.len() { s.seats[id].heads[block] } else { 0 }
+}
 
 @inline
 priv fn property_cell(s: Store, id: u64) -> u64 {
@@ -26,11 +71,16 @@ priv fn property_cell(s: Store, id: u64) -> u64 {
     if dir == 0 { 0 } else { dir * PAGE + 16 * (id % 256) }
 }
 /// What the property's values are, or a width of 0 where it was never declared.
+@inline
 priv fn property_shape(s: Store, id: u64) -> Shape {
-    let cell = property_cell(s, id)
-    if cell == 0 { return Shape { width: 0, kind: .RawBytes } }
-    let tag = r32(s, cell + 12)
-    Shape { width: r32(s, cell), kind: if tag < 6 { KINDS[tag] } else { .RawBytes } }
+    if id < s.seats.len() { return told_shape(s.seats[id].width, s.seats[id].kind) }
+    // Every property that was declared below `SEATED` has its seat.
+    let cell = if id < SEATED { 0 } else { property_cell(s, id) }
+    if cell == 0 { told_shape(0, 0) } else { told_shape(r32(s, cell), r32(s, cell + 12)) }
+}
+@inline
+priv fn told_shape(width: u64, tag: u64) -> Shape {
+    Shape { width, kind: if tag < 6 { KINDS[tag] } else { .RawBytes } }
 }
 
 /// Whether the property holds such values, or `false` where it is not declared.
@@ -50,6 +100,7 @@ priv fn declare_property_shape(mut s: Store, id: u64, shape: Shape) fails { Erro
     if r32(s, root + DECLARED) <= id { w32(mut s, root + DECLARED, id + 1) }
     w32(mut s, dir + 16 * (id % 256), shape.width)
     w32(mut s, dir + 16 * (id % 256) + 12, kind_tag(shape.kind))
+    seat_property(mut s, id, shape.width, kind_tag(shape.kind))
 }
 
 /// Says ahead of its values what a property's are. The first value set says it too.
@@ -70,22 +121,31 @@ pub fn Graph.set_property_bytes(mut g: Graph, v: NodeId, property: u16, value: [
 pub fn Graph.property<V: Value>(g: Graph, v: NodeId, property: Property<V>) -> Option<V> fails { Error } {
     if v.id >= node_count(g.store) { fail Error.UnknownNode }
     if !check_property(g.store, property.id.to_u64(), shape_for<V>())? { return .None }
-    let at = property_at(g.store, v, property.id.to_u64())
+    let at = property_at(g.store, v, property.id.to_u64(), V.width())
     if at == 0 { .None } else { .Some(V.read_sortable(g.store.mem.view_range(at, at + V.width()))) }
 }
-/// Where the node's value is, or 0 where it has none.
-priv fn property_at(s: Store, v: NodeId, id: u64) -> u64 {
-    let cell = property_cell(s, id)
-    if cell == 0 || v.id >= node_count(s) { return 0 }
-    let head = block_head(s, cell, v.id.to_u64() / BLOCK)
+/// Where the node's value, `width` wide, is, or 0 where it has none.
+@inline
+priv fn property_at(s: Store, v: NodeId, id: u64, width: u64) -> u64 {
+    if !is_seated(id, width) { return property_in_pages(s, v, id, width) }
+    let block = v.id.to_u64() / BLOCK
     let x = v.id.to_u64() % BLOCK
-    if head == 0 || !block_has(s, head, x) { return 0 }
-    block_value(s, head, r32(s, cell), x)
+    if 4 * block >= s.seats[id].bits.len() { return 0 }
+    if s.seats[id].bits[4 * block + x / 64] >> (x % 64) & 1 == 0 { return 0 }
+    s.seats[id].values[block] + x * width
+}
+priv fn property_in_pages(s: Store, v: NodeId, id: u64, width: u64) -> u64 {
+    let slot = block_slot(s, property_cell(s, id), v.id.to_u64() / BLOCK)
+    let x = v.id.to_u64() % BLOCK
+    if slot == 0 || r64(s, slot) == 0 { return 0 }
+    let head = r64(s, slot) & ~15
+    if block_has(s, head, x) { block_value(s, head, width, x) } else { 0 }
 }
 pub fn Graph.property_bytes(g: Graph, v: NodeId, property: u16) -> Option<Vec<u8>> {
-    let at = property_at(g.store, v, property.to_u64())
+    let width = property_shape(g.store, property.to_u64()).width
+    if width == 0 { return .None }
+    let at = property_at(g.store, v, property.to_u64(), width)
     if at == 0 { return .None }
-    let width = r32(g.store, property_cell(g.store, property.to_u64()))
     let out: Vec<u8> = []
     out.push_bytes(g.store.mem.view_range(at, at + width))
     .Some(out)
@@ -188,11 +248,6 @@ priv fn block_slot(s: Store, cell: u64, block: u64) -> u64 {
     if table == 0 { 0 } else { table * PAGE + 8 * (block % BLOCKS) }
 }
 @inline
-priv fn block_head(s: Store, cell: u64, block: u64) -> u64 {
-    let slot = block_slot(s, cell, block)
-    if slot == 0 { 0 } else { r64(s, slot) & ~15 }
-}
-@inline
 priv fn block_has(s: Store, head: u64, x: u64) -> bool { r8(s, head + x / 8) >> (x % 8) & 1 == 1 }
 @inline
 priv fn block_value(s: Store, head: u64, width: u64, x: u64) -> u64 {
@@ -203,11 +258,31 @@ priv fn block_value(s: Store, head: u64, width: u64, x: u64) -> u64 {
 priv fn set_property_as(mut s: Store, v: u32, id: u64, shape: Shape, value: [u8]) fails { Error } {
     check_live(s, v)?
     if !check_property(s, id, shape)? { declare_property_shape(mut s, id, shape)? }
+    let width = shape.width
+    let block = v.to_u64() / BLOCK
+    let x = v.to_u64() % BLOCK
+    let seated = is_seated(id, width)
+    let head = if seated { seated_head(s, id, block) } else { 0 }
+    if head == 0 { head = head_for(mut s, id, width, block)? }
+    let bounds = head + block_floor(width)
+    if std.slice.cmp(value, s.mem.view_range(bounds, bounds + width)) == .Less { write_from(mut s, bounds, value) }
+    if std.slice.cmp(value, s.mem.view_range(bounds + width, bounds + 2 * width)) == .Greater {
+        write_from(mut s, bounds + width, value)
+    }
+    set_bit(mut s, head, x)
+    let at = if seated {
+        s.seats[id].bits[4 * block + x / 64] |= 1 << (x % 64)
+        s.seats[id].values[block] + x * width
+    } else {
+        block_value(s, head, width, x)
+    }
+    write_from(mut s, at, value)
+}
+/// Where the head of the property's block is, once it has one.
+priv fn head_for(mut s: Store, id: u64, width: u64, block: u64) -> u64 fails { Error } {
     // An index of the first page or two of the others, a table, a head and two extents of values.
     ensure(mut s, 6)?
-    let width = shape.width
     let cell = property_cell(s, id)
-    let block = v.to_u64() / BLOCK
     let t = block / BLOCKS
     let index = if t < TABLES {
         page_named(mut s, cell + 4)
@@ -217,17 +292,11 @@ priv fn set_property_as(mut s: Store, v: u32, id: u64, shape: Shape, value: [u8]
     }
     let table = page_named(mut s, index + 4 * (t % TABLES))
     let slot = table + 8 * (block % BLOCKS)
-    if r64(s, slot) == 0 { start_block(mut s, slot, width) }
-    let head = r64(s, slot) & ~15
-    let bounds = head + block_floor(width)
-    if std.slice.cmp(value, s.mem.view_range(bounds, bounds + width)) == .Less { write_from(mut s, bounds, value) }
-    if std.slice.cmp(value, s.mem.view_range(bounds + width, bounds + 2 * width)) == .Greater {
-        write_from(mut s, bounds + width, value)
+    if r64(s, slot) == 0 {
+        start_block(mut s, slot, width)
+        if is_seated(id, width) { seat_block(mut s, id, block, r64(s, slot) & ~15) }
     }
-    let x = v.to_u64() % BLOCK
-    set_bit(mut s, head, x)
-    let at = block_value(s, head, width, x)
-    write_from(mut s, at, value)
+    r64(s, slot) & ~15
 }
 priv fn start_block(mut s: Store, slot: u64, width: u64) {
     let floor = block_floor(width)
@@ -245,22 +314,25 @@ priv fn start_block(mut s: Store, slot: u64, width: u64) {
 }
 
 priv fn clear_property(mut s: Store, v: u32, id: u64) -> bool {
-    let cell = property_cell(s, id)
-    if cell == 0 { return false }
-    let slot = block_slot(s, cell, v.to_u64() / BLOCK)
-    if slot == 0 || r64(s, slot) == 0 { return false }
-    let e = r64(s, slot)
-    let head = e & ~15
+    let width = property_shape(s, id).width
+    if width == 0 { return false }
+    let block = v.to_u64() / BLOCK
     let x = v.to_u64() % BLOCK
-    if !block_has(s, head, x) { return false }
+    if property_at(s, NodeId { id: v }, id, width) == 0 { return false }
+    let seated = is_seated(id, width)
+    let head = if seated { seated_head(s, id, block) } else { r64(s, block_slot(s, property_cell(s, id), block)) & ~15 }
     clear_bit(mut s, head, x)
+    if seated { s.seats[id].bits[4 * block + x / 64] &= ~(1 << (x % 64)) }
     if r64(s, head) | r64(s, head + 8) | r64(s, head + 16) | r64(s, head + 24) == 0 {
-        for k in 0..BLOCK / block_part(r32(s, cell)) {
+        for k in 0..BLOCK / block_part(width) {
             let values = r64(s, head + HEAD_VALUES + 8 * k)
             give(mut s, values % 16, values & ~15)
         }
+        let slot = block_slot(s, property_cell(s, id), block)
+        let class = r64(s, slot) % 16
         w64(mut s, slot, 0)
-        give(mut s, e % 16, head)
+        give(mut s, class, head)
+        if seated { s.seats[id].heads[block] = 0 }
     }
     true
 }

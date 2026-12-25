@@ -74,6 +74,8 @@ priv struct Store {
     node_pages: Vec<u32>
     /// Room for the list of a record while it is laid out anew.
     scratch: Vec<u8>
+    /// What is kept beside the bytes of each property below `SEATED`, by its id.
+    seats: Vec<Seat>
     /// What was read only to have its memory fetched, kept so that the read is not left out.
     touched: u64 = 0
 }
@@ -124,7 +126,7 @@ priv fn field_down(mut s: Store, f: u64, by: u64) {
 
 priv fn store_new() -> Store {
     let s = Store {
-        mem: Vec.zeroed_u8(GROW_PAGES * PAGE), freed: Vec.filled(GROW_PAGES, 0u16), node_pages: [], scratch: []
+        mem: Vec.zeroed_u8(GROW_PAGES * PAGE), freed: Vec.filled(GROW_PAGES, 0u16), node_pages: [], scratch: [], seats: []
     }
     w64(mut s, 0, MAGIC)
     set_field(mut s, F_MINTED, 1)

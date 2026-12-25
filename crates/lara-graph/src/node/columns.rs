@@ -28,8 +28,16 @@
 //! values           256 values of the column's width, node offset `x`'s at `x` times it; wider
 //!                  than 16 bytes, 128, the second extent's those of the offsets from 128 on
 //! ```
+//!
+//! The way to a value is thus through four or five pages and the head, each likely a cache miss of
+//! its own. The heap keeps a copy of what they say ([`copies`]), read when the graph is opened
+//! ([`fill`]) and kept with every write: a value is read from its own page alone, and one written
+//! over touches the head's page and its own. The proofs keep the copy equal to the pages in all that
+//! it has; what it lacks is read from them.
 
 mod check;
+mod copies;
+mod fill;
 #[cfg(verus_keep_ghost)]
 mod named;
 #[cfg(test)]
@@ -53,6 +61,7 @@ pub(crate) use crate::store::spell::{be, lemma_be_concat, lemma_be_room, lemma_r
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, Span, size_of};
 use crate::store::{Store, le};
+use copies::Copies;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -143,6 +152,24 @@ struct Cell {
     kind: u32,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Cell {
+    /// The cell of a column whose directory page is none.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.dir == 0 && r.width == 0 && r.index == 0 && r.top == 0 && r.kind == 0,
+    ))]
+    const fn none() -> Self {
+        Self {
+            dir: 0,
+            width: 0,
+            index: 0,
+            top: 0,
+            kind: 0,
+        }
+    }
+}
+
 /// Where a node's value would sit: its column, the column's directory page, width, kind and index
 /// page, and the node's block and offset there. Found once ([`Columns::slot`]), it serves the
 /// checks of a write or a read and then the write or read itself.
@@ -194,6 +221,8 @@ impl Slot {
 pub(crate) struct Columns {
     /// The root page's offset, or 0 while no column is declared.
     root: u64,
+    /// The heap's copy of what leads to the values.
+    copies: Copies,
     /// The pages' tokens: the root (key -1), directories (`d`), index pages (`256 + 32 c + i`),
     /// top pages (`0x30_0000 + c`) and table pages (`0x400_0000 + 32768 c + t`).
     #[cfg(verus_keep_ghost)]
@@ -548,6 +577,248 @@ impl Columns {
         &&& self.top_ok()
     }
 
+    /// What the heap's copy says of column `c`'s cell, if it has it, is what the pages say.
+    pub(crate) closed spec fn cell_right(&self, c: int) -> bool {
+        self.copies.cell_of(c) matches Some(cell) ==> {
+            &&& cell.dir != 0
+            &&& cell.dir == self.dir_id(c / 256)
+            &&& cell.width == self.width_of(c)
+            &&& cell.index == self.index_of(c)
+            &&& cell.top == self.top_of(c)
+            &&& cell.kind == self.kind_of(c)
+        }
+    }
+
+    /// What the heap's copy says of column `c`'s block `b`, if it has it, is what the pages say.
+    pub(crate) closed spec fn block_right(&self, c: int, b: int) -> bool {
+        self.copies.block_of(c, b) matches Some(kept) ==> {
+            &&& kept.head != 0
+            &&& kept.head == self.entry(c, b)
+            &&& 1 <= self.width_of(c) <= 16
+            &&& kept.values == at_of(self.vals_entry(c, b))
+            &&& kept.bitmap@ == self.body(c, b).subrange(0, 32)
+        }
+    }
+
+    /// The heap's copy is right in all that it has but maybe column `c0`'s cell and block `b0`.
+    pub(crate) closed spec fn copied_but(&self, c0: int, b0: int) -> bool {
+        &&& forall|c: int| 0 <= c < 65536 && c != c0 ==> #[trigger] self.cell_right(c)
+        &&& forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 && (c != c0 || b != b0)
+            ==> #[trigger] self.block_right(c, b)
+    }
+
+    /// The heap's copy is right in all that it has.
+    pub(crate) closed spec fn copied(&self) -> bool {
+        &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.cell_right(c)
+        &&& forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 ==> #[trigger] self.block_right(c, b)
+    }
+
+    /// The heap's copy has nothing.
+    pub(crate) closed spec fn uncopied(&self) -> bool {
+        &&& forall|c: int| #[trigger] self.copies.cell_of(c) is None
+        &&& forall|c: int, b: int| #[trigger] self.copies.block_of(c, b) is None
+    }
+
+    /// A copy that has nothing is right.
+    pub(crate) proof fn lemma_uncopied(&self)
+        requires
+            self.uncopied(),
+        ensures
+            self.copied(),
+    {
+    }
+
+    /// Column `c`'s cell says what `before`'s does, in the same directory page.
+    closed spec fn cell_as(&self, before: &Self, c: int) -> bool {
+        &&& self.dir_id(c / 256) == before.dir_id(c / 256)
+        &&& self.width_of(c) == before.width_of(c)
+        &&& self.index_of(c) == before.index_of(c)
+        &&& self.top_of(c) == before.top_of(c)
+        &&& self.kind_of(c) == before.kind_of(c)
+    }
+
+    /// The columns are `before` in all that the heap's copy may have, and in the copy, but for
+    /// what the pages say of the pages column `c0` starts at and of its block `b0`.
+    pub(crate) closed spec fn beside(&self, before: &Self, c0: int, b0: int) -> bool {
+        &&& self.copies == before.copies
+        &&& forall|c: int| 0 <= c < 65536 && before.width_of(c) != 0 ==> #[trigger] self.width_of(c) == before.width_of(c)
+        &&& forall|c: int| 0 <= c < 65536 && before.width_of(c) != 0 ==> #[trigger] self.kind_of(c) == before.kind_of(c)
+        &&& forall|c: int| 0 <= c < 65536 && c != c0 ==> #[trigger] self.index_of(c) == before.index_of(c)
+        &&& forall|c: int| 0 <= c < 65536 && c != c0 ==> #[trigger] self.top_of(c) == before.top_of(c)
+        &&& forall|d: int| 0 <= d < 256 && before.dir_id(d) != 0 ==> #[trigger] self.dir_id(d) == before.dir_id(d)
+        &&& forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 && (c != c0 || b != b0)
+            ==> #[trigger] self.entry(c, b) == before.entry(c, b)
+        &&& forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 && (c != c0 || b != b0)
+            ==> #[trigger] self.body(c, b) == before.body(c, b)
+    }
+
+    /// A copy right in all it had is right still in all but what changed.
+    proof fn lemma_beside(&self, before: &Self, c0: int, b0: int)
+        requires
+            before.copied(),
+            self.beside(before, c0, b0),
+        ensures
+            self.copied_but(c0, b0),
+    {
+        assert forall|c: int| 0 <= c < 65536 && c != c0 implies #[trigger] self.cell_right(c) by {
+            assert(before.cell_right(c));
+            assert(before.copies.cell_of(c) is Some ==> before.width_of(c) != 0) by {
+                before.copies.lemma_declared(c);
+            }
+            assert(before.dir_id(c / 256) != 0 ==> self.dir_id(c / 256) == before.dir_id(c / 256));
+        }
+        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 && (c != c0 || b != b0)
+            implies #[trigger] self.block_right(c, b) by {
+            assert(before.block_right(c, b));
+            assert(self.entry(c, b) == before.entry(c, b));
+            assert(self.body(c, b) == before.body(c, b));
+        }
+    }
+
+    /// The heap's copy is right once it took what the pages say of column `c0`'s cell and block
+    /// `b0`, or lacks them, having been right in all else.
+    proof fn lemma_copied(&self, before: &Self, c0: int, b0: int)
+        requires
+            before.copied_but(c0, b0),
+            self.root == before.root,
+            self.pages@ == before.pages@,
+            self.bodies@ == before.bodies@,
+            self.copies.cells_but(&before.copies, c0),
+            self.copies.blocks_but(&before.copies, c0, b0),
+            self.cell_right(c0),
+            self.block_right(c0, b0),
+        ensures
+            self.copied(),
+    {
+        self.lemma_same_pages(before, arbitrary());
+        assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.cell_right(c) by {
+            if c != c0 {
+                assert(before.cell_right(c));
+                assert(self.copies.cell_of(c) == before.copies.cell_of(c));
+            }
+        }
+        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 implies #[trigger] self.block_right(c, b) by {
+            if c != c0 || b != b0 {
+                assert(before.block_right(c, b));
+                assert(self.copies.block_of(c, b) == before.copies.block_of(c, b));
+                assert(self.body(c, b) == before.body(c, b));
+            }
+        }
+    }
+
+    /// The copy that is right in all it has is so but for any of it.
+    proof fn lemma_beside_self(&self, c0: int, b0: int)
+        requires
+            self.copied(),
+        ensures
+            self.copied_but(c0, b0),
+    {
+    }
+
+    /// The copy has no block numbered -1.
+    proof fn lemma_block_none(&self, c: int)
+        ensures
+            self.block_right(c, -1),
+    {
+        self.copies.lemma_none_below(c);
+    }
+
+    /// The columns are `before` but for what the heap's copy has.
+    pub(crate) closed spec fn same_but_copy(&self, before: &Self) -> bool {
+        &&& self.root == before.root
+        &&& self.pages@ == before.pages@
+        &&& self.bodies@ == before.bodies@
+        &&& forall|c: int| #[trigger] self.width_of(c) == before.width_of(c)
+        &&& forall|c: int| #[trigger] self.index_of(c) == before.index_of(c)
+        &&& forall|c: int| #[trigger] self.top_of(c) == before.top_of(c)
+        &&& forall|c: int, t: int| #[trigger] self.table_of(c, t) == before.table_of(c, t)
+        &&& forall|c: int, b: int| #[trigger] self.entry(c, b) == before.entry(c, b)
+    }
+
+    /// Changes beside each other are one.
+    proof fn lemma_beside_all(&self, mid: &Self, before: &Self, c0: int, b0: int)
+        requires
+            mid.beside(before, c0, b0),
+            self.beside(mid, c0, b0),
+        ensures
+            self.beside(before, c0, b0),
+    {
+        assert forall|d: int| 0 <= d < 256 && before.dir_id(d) != 0 implies #[trigger] self.dir_id(d) == before.dir_id(d) by {
+            assert(mid.dir_id(d) == before.dir_id(d));
+        }
+    }
+
+    /// Columns of the same root and tokens say the same, whatever the heap's copy of them has.
+    proof fn lemma_same_pages(&self, other: &Self, id: Loc)
+        requires
+            self.root == other.root,
+            self.pages@ == other.pages@,
+            self.bodies@ == other.bodies@,
+        ensures
+            self.held(id) == other.held(id),
+            forall|d: int| #[trigger] self.dir_id(d) == other.dir_id(d),
+            forall|c: int| #[trigger] self.width_of(c) == other.width_of(c),
+            forall|c: int| #[trigger] self.kind_of(c) == other.kind_of(c),
+            forall|c: int| #[trigger] self.index_of(c) == other.index_of(c),
+            forall|c: int| #[trigger] self.top_of(c) == other.top_of(c),
+            forall|c: int, i: int| #[trigger] self.index_at(c, i) == other.index_at(c, i),
+            forall|c: int, t: int| #[trigger] self.table_of(c, t) == other.table_of(c, t),
+            forall|c: int, b: int| #[trigger] self.entry(c, b) == other.entry(c, b),
+            forall|c: int, b: int| #[trigger] self.body(c, b) == other.body(c, b),
+            forall|c: int, n: int| #[trigger] self.value(c, n) == other.value(c, n),
+            self.declared_to() == other.declared_to(),
+    {
+        assert forall|d: int| #[trigger] self.dir_id(d) == other.dir_id(d) by {}
+        assert forall|c: int, k: int| #[trigger] self.cell(c, k) == other.cell(c, k) by {
+            assert(self.dir_id(c / 256) == other.dir_id(c / 256));
+        }
+        assert forall|c: int, i: int| #[trigger] self.index_at(c, i) == other.index_at(c, i) by {
+            assert(self.cell(c, 1) == other.cell(c, 1) && self.cell(c, 2) == other.cell(c, 2));
+        }
+        assert forall|c: int, t: int| #[trigger] self.table_of(c, t) == other.table_of(c, t) by {
+            assert(self.index_at(c, t / 1024) == other.index_at(c, t / 1024));
+        }
+        assert forall|c: int, b: int| #[trigger] self.entry(c, b) == other.entry(c, b) by {
+            assert(self.table_of(c, b / 512) == other.table_of(c, b / 512));
+        }
+        assert forall|c: int| #[trigger] self.width_of(c) == other.width_of(c) by {
+            assert(self.cell(c, 0) == other.cell(c, 0));
+        }
+        assert forall|c: int, n: int| #[trigger] self.value(c, n) == other.value(c, n) by {
+            assert(self.width_of(c) == other.width_of(c));
+            assert(self.entry(c, n / 256) == other.entry(c, n / 256));
+        }
+        assert forall|d: int| #[trigger] self.dir_ok(id, d) == other.dir_ok(id, d) by {
+            assert(self.dir_id(d) == other.dir_id(d));
+        }
+        assert forall|c: int| #[trigger] self.index_ok(id, c) == other.index_ok(id, c) by {
+            assert(self.cell(c, 0) == other.cell(c, 0));
+            assert(self.cell(c, 1) == other.cell(c, 1));
+            assert(self.cell(c, 2) == other.cell(c, 2));
+        }
+        assert forall|c: int, i: int| #[trigger] self.index_page_ok(id, c, i) == other.index_page_ok(id, c, i) by {
+            assert(self.index_at(c, i) == other.index_at(c, i));
+        }
+        assert forall|c: int, t: int| #[trigger] self.table_ok(id, c, t) == other.table_ok(id, c, t) by {
+            assert(self.table_of(c, t) == other.table_of(c, t));
+        }
+        assert forall|c: int, b: int| #[trigger] self.body_ok(id, c, b) == other.body_ok(id, c, b) by {
+            assert(self.entry(c, b) == other.entry(c, b));
+            assert(self.width_of(c) == other.width_of(c));
+        }
+        assert(self.root_bytes() == other.root_bytes());
+        assert(self.top_ok() == other.top_ok()) by {
+            assert(forall|c: int| #[trigger] other.width_of(c) == self.width_of(c));
+        }
+        assert(self.pages_ok(id) == other.pages_ok(id)) by {
+            assert(forall|d: int| #[trigger] other.dir_ok(id, d) == self.dir_ok(id, d));
+            assert(forall|c: int| #[trigger] other.index_ok(id, c) == self.index_ok(id, c));
+            assert(forall|c: int, i: int| #[trigger] other.index_page_ok(id, c, i) == self.index_page_ok(id, c, i));
+            assert(forall|c: int, t: int| #[trigger] other.table_ok(id, c, t) == self.table_ok(id, c, t));
+        }
+        assert(forall|c: int, b: int| #[trigger] other.body_ok(id, c, b) == self.body_ok(id, c, b));
+    }
+
     /// Every page and body the columns name is held, of the store's authority.
     pub(crate) open spec fn wf<M: Memory>(&self, store: &Store<M>) -> bool {
         self.held(store.id())
@@ -694,47 +965,7 @@ impl Columns {
             forall|c: int| #[trigger] self.width_of(c) == other.width_of(c),
             forall|c: int, n: int| #[trigger] self.value(c, n) == other.value(c, n),
     {
-        assert(self.pages@ == other.pages@);
-        assert(self.bodies@ == other.bodies@);
-        assert forall|d: int| #[trigger] self.dir_id(d) == other.dir_id(d) by {}
-        assert forall|c: int, k: int| #[trigger] self.cell(c, k) == other.cell(c, k) by {
-            assert(self.dir_id(c / 256) == other.dir_id(c / 256));
-        }
-        assert forall|c: int, i: int| #[trigger] self.index_at(c, i) == other.index_at(c, i) by {
-            assert(self.cell(c, 1) == other.cell(c, 1) && self.cell(c, 2) == other.cell(c, 2));
-        }
-        assert forall|c: int, t: int| #[trigger] self.table_of(c, t) == other.table_of(c, t) by {
-            assert(self.index_at(c, t / 1024) == other.index_at(c, t / 1024));
-        }
-        assert forall|c: int, b: int| #[trigger] self.entry(c, b) == other.entry(c, b) by {
-            assert(self.table_of(c, b / 512) == other.table_of(c, b / 512));
-        }
-        assert forall|c: int| #[trigger] self.width_of(c) == other.width_of(c) by {
-            assert(self.cell(c, 0) == other.cell(c, 0));
-        }
-        assert forall|c: int, n: int| #[trigger] self.value(c, n) == other.value(c, n) by {
-            assert(self.width_of(c) == other.width_of(c));
-            assert(self.entry(c, n / 256) == other.entry(c, n / 256));
-        }
-        let id = store.id();
-        assert forall|d: int| #[trigger] self.dir_ok(id, d) == other.dir_ok(id, d) by {
-            assert(self.dir_id(d) == other.dir_id(d));
-        }
-        assert forall|c: int| #[trigger] self.index_ok(id, c) == other.index_ok(id, c) by {
-            assert(self.cell(c, 0) == other.cell(c, 0));
-            assert(self.cell(c, 1) == other.cell(c, 1));
-            assert(self.cell(c, 2) == other.cell(c, 2));
-        }
-        assert forall|c: int, i: int| #[trigger] self.index_page_ok(id, c, i) == other.index_page_ok(id, c, i) by {
-            assert(self.index_at(c, i) == other.index_at(c, i));
-        }
-        assert forall|c: int, t: int| #[trigger] self.table_ok(id, c, t) == other.table_ok(id, c, t) by {
-            assert(self.table_of(c, t) == other.table_of(c, t));
-        }
-        assert forall|c: int, b: int| #[trigger] self.body_ok(id, c, b) == other.body_ok(id, c, b) by {
-            assert(self.entry(c, b) == other.entry(c, b));
-            assert(self.cell(c, 0) == other.cell(c, 0));
-        }
+        self.lemma_same_pages(other, store.id());
     }
 
     /// Word `16 g + j` of column `c`'s index page `i`, read among the 16 words from `16 g`, names
@@ -824,7 +1055,9 @@ held_aside!(
     256,
     crate::store::GRAPH_ROOTS + 8,
     "Columns of none declared.",
-    "columns"
+    "columns",
+    copies: Copies::new(),
+    uncopied
 );
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -885,13 +1118,7 @@ impl Columns {
     fn read_cell<M: Memory>(&self, store: &Store<M>, column: u16) -> Cell {
         let dir = self.dir(store, column);
         if dir == 0 {
-            return Cell {
-                dir,
-                width: 0,
-                index: 0,
-                top: 0,
-                kind: 0,
-            };
+            return Cell::none();
         }
         let x = u64::from(column) % CELLS;
         let mut cell = [0; 16];
@@ -964,6 +1191,7 @@ impl Columns {
         requires
             store.wf(),
             self.wf(store),
+            self.copied(),
             n < 0x1_0000_0000,
         ensures
             r is None <==> self.width_of(column as int) == 0,
@@ -978,8 +1206,12 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.index_ok(store.id(), column as int));
+            assert(self.cell_right(column as int));
         }
-        let cell = self.read_cell(store, column);
+        let cell = match self.copies.cell(column) {
+            Some(cell) => cell,
+            None => self.read_cell(store, column),
+        };
         if cell.width == 0 {
             return None;
         }
@@ -1414,6 +1646,7 @@ impl Columns {
         requires
             store.wf(),
             self.wf(store),
+            self.copied(),
             n < 0x1_0000_0000,
         ensures
             r is Ok <==> self.width_of(column as int) != 0 && old(out)@.len() == self.width_of(column as int),
@@ -1447,6 +1680,7 @@ impl Columns {
         requires
             store.wf(),
             self.wf(store),
+            self.copied(),
             self.at(slot, column, n),
         ensures
             r is Ok <==> old(out)@.len() == self.width_of(column as int),
@@ -1455,7 +1689,11 @@ impl Columns {
             !(r matches Ok(true)) ==> final(out)@ == old(out)@,
             r matches Err(e) ==> e == Error::WrongWidth,
     ))]
-    #[expect(clippy::as_conversions, reason = "Verus has no `u64::try_from`")]
+    #[expect(
+        clippy::as_conversions,
+        clippy::indexing_slicing,
+        reason = "Verus has no `u64::try_from`, and proves the byte within the bitmap"
+    )]
     #[inline]
     pub(crate) fn read_slot<M: Memory>(
         &self,
@@ -1466,6 +1704,60 @@ impl Columns {
         if out.len() as u64 != slot.width {
             return Err(Error::WrongWidth);
         }
+        if let Some(kept) = self.copies.block(slot.column, slot.block) {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost (c, b, w, x) = (column as int, slot.block as int, slot.width as int, slot.offset as int);
+                assert(self.block_right(c, b));
+                assert(self.body_ok(store.id(), c, b));
+                assert(kept.bitmap@[x / 8] == self.body(c, b)[x / 8]);
+                assert(0 <= x * w <= 256 * w) by (nonlinear_arith)
+                    requires 0 <= x < 256, 1 <= w <= 16;
+                self.lemma_extent(store.id(), c, b, x);
+            }
+            if (kept.bitmap[(slot.offset / 8) as usize] >> (slot.offset % 8)) & 1 != 1 {
+                return Ok(false);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(
+                self.bodies
+                    .borrow()
+                    .tracked_borrow(self.extent_key(c, b, x))
+            ));
+            store.read_aside(kept.values + slot.offset * slot.width, out);
+            return Ok(true);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        self.read_paged(store, slot, out)
+    }
+
+    /// As [`Self::read_slot`], where the heap's copy lacks the block: by the pages that lead to it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            store.wf(),
+            self.wf(store),
+            self.at(slot, slot.column, n),
+            old(out)@.len() == slot.width,
+        ensures
+            r is Ok,
+            r matches Ok(has) ==> has == self.value(slot.column as int, n as int) is Some
+                && (has ==> Some(final(out)@) == self.value(slot.column as int, n as int)),
+            !(r matches Ok(true)) ==> final(out)@ == old(out)@,
+    ))]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "with a bare `bool` the compiler takes a value read by way of the copy apart into \
+                  bytes and together again, which made such a read half as slow again"
+    )]
+    #[cold]
+    #[inline(never)]
+    fn read_paged<M: Memory>(
+        &self,
+        store: &Store<M>,
+        slot: &Slot,
+        out: &mut [u8],
+    ) -> Result<bool, Error> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n));
         let e = self.entry_of(store, slot);
@@ -1474,7 +1766,7 @@ impl Columns {
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost (c, b, w, x) = (column as int, slot.block as int, slot.width as int, slot.offset as int);
+            let ghost (c, b, w, x) = (slot.column as int, slot.block as int, slot.width as int, slot.offset as int);
             let ghost key = body_key(c, b);
             assert(self.body_ok(store.id(), c, b));
         }

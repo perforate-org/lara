@@ -118,3 +118,48 @@ test "values of any width are kept as bytes" {
     let wide: Vec<u8> = Vec.zeroed_u8(33)
     assert (try g.set_property_bytes(node(1), 90, wide)) is .Err(e) && e == .WrongWidth
 }
+
+test "properties are found again whatever was taken away, in the graph and reopened" {
+    let g = Graph.new()
+    let count: u64 = 1400
+    g.add_nodes(count)?
+    // Below and past the ids kept beside the bytes, and of one extent of values and of two.
+    let kinds: [(u16, u64); 6] = [(0, 8), (3, 1), (4095, 16), (4096, 8), (65535, 4), (7, 17)]
+    let told: Vec<u64> = Vec.filled(6 * count, 0u64)
+    let rng: u64 = 0x9E37_79B9_7F4A_7C15
+    for round in 0..6 {
+        for _ in 0..3000 {
+            rng ^= rng << 13
+            rng ^= rng >> 7
+            rng ^= rng << 17
+            let i = rng % 6
+            // A stretch of one block and a bit, so that blocks are emptied and filled again.
+            let v = (rng >> 8) % 300 + round % 3 * 256
+            if (rng >> 40) % 8 < (if round % 2 == 0 { 6 } else { 1 }) {
+                let x = 1 + (rng >> 20) % 200
+                g.set_property_bytes(node(v), kinds[i].0, told_value(x, kinds[i].1))?
+                told[i * count + v] = x
+            } else {
+                assert g.remove_property_bytes(node(v), kinds[i].0) == (told[i * count + v] != 0)
+                told[i * count + v] = 0
+            }
+        }
+        if round % 2 == 1 {
+            for v in 0..512 {
+                for i in 0..6 {
+                    assert g.remove_property_bytes(node(v), kinds[i].0) == (told[i * count + v] != 0)
+                    told[i * count + v] = 0
+                }
+            }
+        }
+        check_sound(g)?
+        if round % 2 == 0 { g = Graph.open(g.to_bytes())? }
+        for i in 0..6 {
+            for v in 0..count {
+                let x = told[i * count + v]
+                let have = g.property_bytes(node(v), kinds[i].0)
+                if x == 0 { assert have is .None } else { assert have is .Some(b) && b == told_value(x, kinds[i].1) }
+            }
+        }
+    }
+}

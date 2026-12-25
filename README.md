@@ -112,6 +112,9 @@ values, edges and values as bytes, and deleting a large node in bounded steps.
 `save` writes a graph on the heap to a file as a snapshot, and `load` reads it back; after a
 crash the file holds the old snapshot or the new one, never a mix. `open_file` instead works on
 a file in place, which is not crash-safe.
+A graph keeps in the heap where each block of 256 nodes' values of a property lies, so that a
+property is read without the pages that lead to it: 48 bytes a block, or 0.2 bytes a value where
+every node has one. `open` reads them from the memory, one short read a block.
 `CowMemory` opens a graph on bytes held elsewhere (a slice, an `Arc<[u8]>`, a read-only
 mapping) without copying them: reads lend the bytes where they lie, and a write copies only the
 page it lands on, leaving the bytes as they were.

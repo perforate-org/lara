@@ -47,6 +47,7 @@ impl Columns {
         requires
             store.wf(),
             self.wf(store),
+            self.copied(),
             halved(self.width_of(column as int) as int),
             from <= 0x1_0000_0000,
             targets(old(sink)@).len() == 0,

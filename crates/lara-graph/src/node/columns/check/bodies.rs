@@ -44,6 +44,7 @@ impl Columns {
     /// `self` is `old` but for the heads and values of blocks [`blocks`] names.
     spec fn bodies_kept(&self, old: &Self, lo: int, hi: int) -> bool {
         &&& self.root == old.root
+        &&& self.copies == old.copies
         &&& self.pages@ == old.pages@
         &&& forall|k: int| #![trigger self.bodies@.contains_key(k)] #![trigger self.bodies@[k]] !blocks(k, lo, hi)
             ==> self.bodies@.contains_key(k) == old.bodies@.contains_key(k) && self.bodies@[k] == old.bodies@[k]
@@ -240,6 +241,7 @@ impl Columns {
         ensures
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).root == old(self).root,
+            final(self).copies == old(self).copies,
             final(self).pages@ == old(self).pages@,
             forall|k: int| #![trigger final(self).bodies@.contains_key(k)] #![trigger final(self).bodies@[k]] k != key
                 ==> final(self).bodies@.contains_key(k) == old(self).bodies@.contains_key(k)
@@ -905,6 +907,7 @@ impl Columns {
         ensures
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).root_of() == old(self).root_of(),
+            final(self).copies == old(self).copies,
             r ==> final(self).held(final(store).id()),
             old(self).left_of(&kept, old(store).id(), *old(marks), contents)
                 && old(self).bodies_fresh(0, 0x100_0000_0000) ==> {

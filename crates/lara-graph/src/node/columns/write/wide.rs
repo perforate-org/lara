@@ -289,6 +289,8 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 3 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), slot.column as int, slot.block as int),
+            final(self).cell_as(old(self), slot.column as int),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
             final(self).at(slot, slot.column, n),
@@ -398,6 +400,8 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 3 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), slot.column as int, slot.block as int),
+            final(self).cell_as(old(self), slot.column as int),
             final(self).kept_but(old(self), slot.column as int, n as int / 256),
             r is Ok,
             forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(slot.column as int, m)
@@ -501,6 +505,8 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), slot.column as int, slot.block as int),
+            final(self).cell_as(old(self), slot.column as int),
             final(self).kept_but(old(self), slot.column as int, slot.block as int),
             forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == slot.block ==> #[trigger] final(self).value(slot.column as int, m)
                 == old(self).value(slot.column as int, m),

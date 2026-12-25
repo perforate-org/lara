@@ -48,6 +48,7 @@ impl<M: Memory> Graph<M> {
         &&& whole(&self.store, &self.labels, self.heads@)
         &&& self.labels.at(self.store.id())
         &&& self.columns.held(self.store.id())
+        &&& self.columns.copied()
         &&& self.scratch.ready()
         &&& forall|m: int| 0 <= m < self.store.nodes() && m != n ==> #[trigger] labels_at(&self.store, self.spills@, m)
     }

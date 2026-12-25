@@ -213,6 +213,7 @@ impl<M: Memory> Graph<M> {
             self.inv(),
         ensures
             self.columns.held(self.store.id()),
+            self.columns.copied(),
     {
     }
 
@@ -228,7 +229,7 @@ impl<M: Memory> Graph<M> {
             self.scratch == before.scratch,
             self.tally == before.tally,
             self.postings == before.postings,
-            self.columns == before.columns || self.columns.held(before.store.id()),
+            self.columns == before.columns || self.columns.held(before.store.id()) && self.columns.copied(),
         ensures
             self.inv(),
             self.same_but_columns(before),
