@@ -47,7 +47,11 @@ pub fn Graph.open(move bytes: Vec<u8>) -> Graph fails { OpenError } {
     if version != LAYOUT_VERSION { fail OpenError.UnsupportedVersion { version } }
     ok(r64_of(bytes, 0) == MAGIC && bytes.len() % (GROW_PAGES * PAGE) == 0)?
     let backed = bytes.len() / PAGE
-    let g = Graph { store: Store { mem: move bytes, freed: Vec.filled(backed, 0u16), node_pages: [], scratch: [] } }
+    let g = Graph {
+        store: Store {
+            mem: move bytes, freed: Vec.filled(backed, 0u16), node_pages: [], scratch: [], seats: []
+        }
+    }
     let c = Claims { words: Vec.filled(backed * 4, 0u64) }
     check_pages(g.store, mut c, backed)?
     check_slabs(mut g.store, mut c)?
@@ -57,7 +61,7 @@ pub fn Graph.open(move bytes: Vec<u8>) -> Graph fails { OpenError } {
         if page != 0 { claim_page(mut c, page)? }
     }
     check_postings(g.store, mut c)?
-    check_columns(g.store, mut c)?
+    check_columns(mut g.store, mut c)?
     check_records(mut g.store, mut c)?
     g
 }
@@ -446,7 +450,8 @@ priv fn check_chunk(s: Store, mut c: Claims, e: u64) -> u64 fails { OpenError } 
     count
 }
 
-priv fn check_columns(s: Store, mut c: Claims) fails { OpenError } {
+/// Checks the properties' values, and keeps beside the bytes where they are.
+priv fn check_columns(mut s: Store, mut c: Claims) fails { OpenError } {
     let root = r64(s, COLUMNS_AT)
     if root == 0 { return }
     ok(root % PAGE == 0)?
@@ -462,7 +467,9 @@ priv fn check_columns(s: Store, mut c: Claims) fails { OpenError } {
                 ok(r32(s, cell + 4) == 0 && r32(s, cell + 8) == 0)?
                 continue
             }
-            ok(width <= WIDEST && 256 * d + j < r32(s, root + DECLARED))?
+            let id = 256 * d + j
+            ok(width <= WIDEST && id < r32(s, root + DECLARED))?
+            seat_property(mut s, id, width, r32(s, cell + 12))
             if r32(s, cell + 8) != 0 { claim_page(mut c, r32(s, cell + 8))? }
             for i in 0..32 {
                 let index = property_index(s, cell, i)
@@ -471,14 +478,22 @@ priv fn check_columns(s: Store, mut c: Claims) fails { OpenError } {
                 for t in 0..TABLES {
                     if r32(s, index + 4 * t) == 0 { continue }
                     let table = claim_page(mut c, r32(s, index + 4 * t))?
-                    for k in 0..BLOCKS { check_block(s, mut c, width, r64(s, table + 8 * k))? }
+                    for k in 0..BLOCKS {
+                        let e = r64(s, table + 8 * k)
+                        if e == 0 { continue }
+                        // Only nodes that there are have values, so what is kept beside the bytes
+                        // is no more than a small part of the table of nodes.
+                        let block = (i * TABLES + t) * BLOCKS + k
+                        ok(block * BLOCK < node_count(s))?
+                        check_block(s, mut c, width, e)?
+                        if is_seated(id, width) { seat_block(mut s, id, block, e & ~15) }
+                    }
                 }
             }
         }
     }
 }
 priv fn check_block(s: Store, mut c: Claims, width: u64, e: u64) fails { OpenError } {
-    if e == 0 { return }
     let head = e & ~15
     let floor = block_floor(width)
     claim_extent(mut c, e % 16, head, floor + 2 * width)?

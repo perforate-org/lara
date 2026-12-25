@@ -230,6 +230,7 @@ impl Columns {
     /// `self` is `old` but for the pages [`touched`] names.
     spec fn pages_kept(&self, old: &Self, dlo: int, dhi: int, lo: int, hi: int) -> bool {
         &&& self.root == old.root
+        &&& self.copies == old.copies
         &&& self.bodies == old.bodies
         &&& forall|k: int| #![trigger self.pages@.contains_key(k)] #![trigger self.pages@[k]] !touched(k, dlo, dhi, lo, hi)
             ==> self.pages@.contains_key(k) == old.pages@.contains_key(k) && self.pages@[k] == old.pages@[k]
@@ -238,6 +239,7 @@ impl Columns {
     /// `self` is `old` but for column `c`'s index page `i` and the table pages it names.
     spec fn index_kept(&self, old: &Self, c: int, i: int) -> bool {
         &&& self.root == old.root
+        &&& self.copies == old.copies
         &&& self.bodies == old.bodies
         &&& forall|k: int| #![trigger self.pages@.contains_key(k)] #![trigger self.pages@[k]] !under(k, c, i)
             ==> self.pages@.contains_key(k) == old.pages@.contains_key(k) && self.pages@[k] == old.pages@[k]
@@ -1151,6 +1153,7 @@ impl Columns {
         ensures
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).root_of() == old(self).root_of(),
+            final(self).copies == old(self).copies,
             final(self).bodies == old(self).bodies,
             r ==> final(self).pages_ok(final(store).id()),
             r ==> final(self).top_ok(),
@@ -1327,7 +1330,7 @@ impl Columns {
             slot.bytes().len() == 8,
         ensures
             narrowed(final(store), old(store), final(marks), old(marks)),
-            r matches Some(c) ==> c.wf(final(store)),
+            r matches Some(c) ==> c.wf(final(store)) && c.copied(),
             Self::left_for(&kept, slot, old(store).id(), *old(marks), contents) ==> {
                 &&& r matches Some(c) && c.left_of(&kept, old(store).id(), *final(marks), contents)
                 &&& took_within(*old(marks), *final(marks), kept.held_tokens())
@@ -1363,6 +1366,7 @@ impl Columns {
             #[cfg(verus_keep_ghost)]
             proof! {
                 columns.lemma_none(store);
+                columns.lemma_uncopied();
             }
             return Some(columns);
         }
@@ -1388,6 +1392,11 @@ impl Columns {
                 lemma_took_trans(m0, m1, *marks, kept.held_tokens());
             }
         }
-        if ok { Some(columns) } else { None }
+        if ok {
+            columns.fill(store);
+            Some(columns)
+        } else {
+            None
+        }
     }
 }

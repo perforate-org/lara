@@ -359,6 +359,7 @@ impl Columns {
         requires
             store.wf(),
             self.wf(store),
+            self.copied(),
             self.width_of(column as int) != 0,
             !halved(self.width_of(column as int) as int),
             from <= 0x1_0000_0000,

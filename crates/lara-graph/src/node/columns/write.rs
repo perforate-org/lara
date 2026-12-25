@@ -5,7 +5,8 @@
 
 mod wide;
 
-use super::{BITMAP, CELLS, Columns, ENTRIES, FLOOR, ONE_PAGE, Slot, TABLES, TOP};
+use super::copies::Block;
+use super::{BITMAP, CELLS, Cell, Columns, ENTRIES, FLOOR, ONE_PAGE, Slot, TABLES, TOP};
 #[cfg(verus_keep_ghost)]
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, class_of, extent_as, floor_at, halved, index_key,
@@ -442,6 +443,7 @@ impl Columns {
             0 <= b < 0x100_0000,
             before.table_of(c0, b / 512) != 0,
             self.root == before.root,
+            self.copies == before.copies,
             self.pages@ == before.pages@.insert(table_key(c0, b / 512), page),
             page.id() == id,
             page.start() == before.table_of(c0, b / 512) * PAGE,
@@ -465,6 +467,7 @@ impl Columns {
             },
         ensures
             self.held(id),
+            self.beside(before, c0, b),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == before.width_of(c),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.kind_of(c) == before.kind_of(c),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.index_of(c) == before.index_of(c),
@@ -525,6 +528,11 @@ impl Columns {
         assert forall|c: int, u: int| 0 <= c < 65536 && 0 <= u < 32768 implies #[trigger] self.table_ok(id, c, u) by {
             assert(before.table_ok(id, c, u));
         }
+        assert forall|c: int, x: int| 0 <= c < 65536 && 0 <= x < 0x100_0000 && (c != c0 || x != b)
+            implies #[trigger] self.body(c, x) == before.body(c, x) by {
+            lemma_keys_apart(c, x, c0, b);
+            assert(self.bodies@.contains_key(body_key(c, x)) == before.bodies@.contains_key(body_key(c, x)));
+        }
         assert forall|c: int, x: int| 0 <= c < 65536 && 0 <= x < 0x100_0000 implies #[trigger] self.body_ok(id, c, x) by {
             assert(before.body_ok(id, c, x));
             assert(self.entry(c, x) == if c == c0 && x == b { e } else { before.entry(c, x) });
@@ -548,6 +556,7 @@ impl Columns {
             0 <= b < 0x100_0000,
             before.entry(c0, b) != 0,
             self.root == before.root,
+            self.copies == before.copies,
             self.pages@ == before.pages@,
             self.bodies@ == before.bodies@.insert(body_key(c0, b), body).insert(key, extent),
             key == values_key(c0, b) || (key == seconds_key(c0, b) && halved(before.width_of(c0) as int)),
@@ -562,6 +571,7 @@ impl Columns {
             bounded(body.bytes(), self.vals(c0, b), before.width_of(c0) as int),
         ensures
             self.held(id),
+            self.beside(before, c0, b),
             forall|c: int, x: int| #[trigger] self.entry(c, x) == before.entry(c, x),
             self.body(c0, b) == body.bytes(),
             self.kept_but(before, c0, b),
@@ -627,6 +637,7 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 1 >= old(store).spare(),
             final(self).wf(final(store)),
+            forall|c: int| #[trigger] final(self).beside(old(self), c, -1),
             final(self).same_view(old(self)),
             final(self).root_of() != 0,
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).cell(c, 0) == old(self).cell(c, 0)
@@ -691,6 +702,7 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 1 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), column as int, -1),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
             r != 0,
@@ -774,6 +786,7 @@ impl Columns {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
+            old(self).copied(),
             old(store).spare() >= 2,
             old(self).width_of(column as int) == 0,
             1 <= width <= 32,
@@ -781,6 +794,7 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 2 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).copied(),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).width_of(c)
                 == if c == column { width } else { old(self).width_of(c) },
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).kind_of(c)
@@ -788,6 +802,10 @@ impl Columns {
             forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x1_0000_0000 ==> #[trigger] final(self).value(c, n)
                 == old(self).value(c, n),
     ))]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the copy in the heap stays right"
+    )]
     pub(crate) fn declare<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -796,8 +814,22 @@ impl Columns {
         kind: u32,
     ) {
         self.ensure_root(store);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost rooted = *self;
+        }
         let dir = self.ensure_dir(store, column);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost listed = *self;
+        }
         self.raise_top(store, column);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(rooted.beside(old(self), column as int, -1));
+            listed.lemma_beside_all(&rooted, old(self), column as int, -1);
+            self.lemma_beside_all(&listed, old(self), column as int, -1);
+        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
@@ -873,6 +905,17 @@ impl Columns {
                 assert(before.width_of(c) == 0);
                 assert(self.cell(c, 0) == if c == column as int { width } else { before.cell(c, 0) });
             }
+            assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.index_of(c) == before.index_of(c)
+                && self.top_of(c) == before.top_of(c) by {
+                assert(self.cell(c, 1) == before.cell(c, 1) && self.cell(c, 2) == before.cell(c, 2));
+            }
+            assert(self.beside(&before, column as int, -1));
+            self.lemma_beside_all(&before, old(self), column as int, -1);
+            self.lemma_beside(old(self), column as int, -1);
+            assert(old(self).cell_right(column as int));
+            self.copies.lemma_declared(column as int);
+            self.lemma_block_none(column as int);
+            self.lemma_copied(self, column as int, -1);
         }
     }
 
@@ -888,6 +931,7 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 2 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), old(slot).column as int, old(slot).block as int),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
             final(self).at(final(slot), old(slot).column, n),
@@ -933,6 +977,7 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 1 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), old(slot).column as int, old(slot).block as int),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
             final(self).at(final(slot), old(slot).column, n),
@@ -977,6 +1022,7 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 1 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), slot.column as int, slot.block as int),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
             r != 0,
@@ -1108,6 +1154,8 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 1 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), slot.column as int, slot.block as int),
+            final(self).cell_as(old(self), slot.column as int),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
             final(self).at(slot, slot.column, n),
@@ -1211,6 +1259,8 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 1 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), slot.column as int, slot.block as int),
+            final(self).cell_as(old(self), slot.column as int),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
             r != 0,
@@ -1326,6 +1376,8 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 2 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), slot.column as int, slot.block as int),
+            final(self).cell_as(old(self), slot.column as int),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
             r is Ok,
@@ -1440,6 +1492,7 @@ impl Columns {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
+            old(self).copied(),
             n < 0x1_0000_0000,
             old(self).width_of(column as int) != 0,
             value@.len() == old(self).width_of(column as int),
@@ -1448,6 +1501,7 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 6 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).copied(),
             final(self).kept_but(old(self), column as int, n as int / 256),
             r is Ok ==> forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(column as int, m)
                 == if m == n { Some(value@) } else { old(self).value(column as int, m) },
@@ -1477,6 +1531,7 @@ impl Columns {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
+            old(self).copied(),
             old(self).at(&slot, column, n),
             value@.len() == old(self).width_of(column as int),
             old(store).spare() >= 6,
@@ -1484,43 +1539,103 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() + 6 >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).copied(),
             final(self).kept_but(old(self), column as int, n as int / 256),
             r is Ok ==> forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(column as int, m)
                 == if m == n { Some(value@) } else { old(self).value(column as int, m) },
             r is Ok,
     ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::indexing_slicing,
+        reason = "Verus proves the byte within the bitmap"
+    )]
     pub(crate) fn set_slot<M: Memory>(
         &mut self,
         store: &mut Store<M>,
         slot: Slot,
         value: &[u8],
     ) -> Result<(), Error> {
-        let mut slot = slot;
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(n));
-        let index = self.ensure_index(store, &mut slot);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost mid = *self;
-        }
-        let table = self.ensure_table(store, &slot, index);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            self.lemma_cells_kept(&mid, store.id());
-        }
-        if slot.width > ONE_PAGE {
+        let Some(kept) = self.copies.block(slot.column, slot.block) else {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n));
-            let set = self.set_wide(store, &slot, table, value);
+            let set = self.set_paged(store, slot, value);
             return set;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(n));
-        let e = self.ensure_body(store, &slot, table)?;
+        };
+        let place = (slot.offset / 8) as usize;
+        let (head, values, byte) = (kept.head, kept.values, kept.bitmap[place]);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
-            let ghost c0 = column as int;
+            let ghost (c0, b) = (column as int, slot.block as int);
+            assert(before.block_right(c0, b));
+            assert(before.body_ok(store.id(), c0, b));
+            assert(byte == before.body(c0, b)[place as int]);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        let made = self.put_value(store, &slot, (head, values, byte), value);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost put = *self;
+            put.lemma_beside(&before, c0, b);
+        }
+        self.copies.mark(slot.column, slot.block, place, made);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_same_pages(&put, store.id());
+            assert(before.cell_right(c0));
+            self.lemma_copied(&put, c0, b);
+        }
+        Ok(())
+    }
+
+    /// Writes `value` where `slot`'s is, into its block, whose head's entry, values' offset and
+    /// bitmap's byte are `block`: the bounds, the bit and the value. The byte as it is then.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            old(store).wf(),
+            old(self).wf(old(store)),
+            old(self).at(slot, slot.column, n),
+            !halved(slot.width as int),
+            value@.len() == slot.width,
+            block.0 != 0,
+            block.0 == old(self).entry(slot.column as int, slot.block as int),
+            block.1 == at_of(old(self).vals_entry(slot.column as int, slot.block as int)),
+            block.2 == old(self).body(slot.column as int, slot.block as int)[slot.offset as int / 8],
+        ensures
+            aside_kept(final(store), old(store)),
+            final(store).spare() == old(store).spare(),
+            final(self).wf(final(store)),
+            final(self).beside(old(self), slot.column as int, slot.block as int),
+            final(self).cell_as(old(self), slot.column as int),
+            final(self).cells_kept(old(self)),
+            final(self).kept_but(old(self), slot.column as int, slot.block as int),
+            forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == slot.block ==> #[trigger] final(self).value(slot.column as int, m)
+                == if m == n { Some(value@) } else { old(self).value(slot.column as int, m) },
+            final(self).entry(slot.column as int, slot.block as int) == block.0,
+            final(self).vals_entry(slot.column as int, slot.block as int)
+                == old(self).vals_entry(slot.column as int, slot.block as int),
+            final(self).body(slot.column as int, slot.block as int).subrange(0, 32)
+                == old(self).body(slot.column as int, slot.block as int).subrange(0, 32).update(slot.offset as int / 8, r),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the block's tokens from `self`"
+    )]
+    #[inline]
+    fn put_value<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        slot: &Slot,
+        block: (u64, u64, u8),
+        value: &[u8],
+    ) -> u8 {
+        let (e, values, byte) = block;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+            let ghost c0 = slot.column as int;
             let ghost b = slot.block as int;
             let ghost key = body_key(c0, b);
             let ghost vkey = values_key(c0, b);
@@ -1532,9 +1647,6 @@ impl Columns {
                 requires 0 <= x < 256, 1 <= w <= 16;
         }
         let at = e - e % 16;
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(c0), Ghost(b));
-        let v = self.values_of(store, at, BITMAP);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let tracked mut body = self.bodies.borrow_mut().tracked_remove(key);
@@ -1552,10 +1664,10 @@ impl Columns {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut body));
-        aside::put_bit(store, at, slot.offset, Bit::Set);
+        let made = aside::put_bit_in(store, at, slot.offset, byte, Bit::Set);
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut vals));
-        store.write_aside(v - v % 16 + slot.offset * slot.width, value);
+        store.write_aside(values + slot.offset * slot.width, value);
         #[cfg(verus_keep_ghost)]
         proof! {
             let now = body.bytes();
@@ -1567,6 +1679,7 @@ impl Columns {
             assert(now.subrange(f + w, f + 2 * w) =~= was.subrange(f + w, f + 2 * w));
             assert(be(value@) == be_at(nv, value_at(w, x), w));
             lemma_bounded_set(orig, now, old_vals, nv, w, x, value@);
+            assert(now.subrange(0, 32) =~= orig.subrange(0, 32).update(x / 8, made));
             self.bodies.borrow_mut().tracked_insert(key, body);
             self.bodies.borrow_mut().tracked_insert(vkey, vals);
             assert(self.bodies@ =~= before.bodies@.insert(key, body).insert(vkey, vals));
@@ -1580,6 +1693,137 @@ impl Columns {
                 }
             }
         }
+        made
+    }
+
+    /// As [`Self::set_slot`], where the heap's copy lacks the block: by the pages that lead to
+    /// it, taken where none are. The copy takes the block and the column's cell.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            old(store).wf(),
+            old(self).wf(old(store)),
+            old(self).copied(),
+            old(self).at(&slot, slot.column, n),
+            value@.len() == slot.width,
+            old(store).spare() >= 6,
+        ensures
+            aside_kept(final(store), old(store)),
+            final(store).spare() + 6 >= old(store).spare(),
+            final(self).wf(final(store)),
+            final(self).copied(),
+            final(self).kept_but(old(self), slot.column as int, n as int / 256),
+            r is Ok ==> forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(slot.column as int, m)
+                == if m == n { Some(value@) } else { old(self).value(slot.column as int, m) },
+            r is Ok,
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::indexing_slicing,
+        reason = "a width of at most 32, and Verus proves the byte within the bitmap"
+    )]
+    #[cold]
+    #[inline(never)]
+    fn set_paged<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        slot: Slot,
+        value: &[u8],
+    ) -> Result<(), Error> {
+        let mut slot = slot;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+            let ghost (c0, b) = (slot.column as int, slot.block as int);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        let index = self.ensure_index(store, &mut slot);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *self;
+        }
+        let table = self.ensure_table(store, &slot, index);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_cells_kept(&mid, store.id());
+            self.lemma_beside_all(&mid, &before, c0, b);
+        }
+        let cell = Cell {
+            dir: slot.dir,
+            width: slot.width as u32,
+            index: slot.index,
+            top: slot.top,
+            kind: slot.kind,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost tabled = *self;
+        }
+        if slot.width > ONE_PAGE {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n));
+            let set = self.set_wide(store, &slot, table, value);
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost put = *self;
+                put.lemma_beside_all(&tabled, &before, c0, b);
+                put.lemma_beside(&before, c0, b);
+                assert(before.block_right(c0, b));
+                assert(put.copies.block_of(c0, b) is None);
+            }
+            self.copies.seat(slot.column, cell);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_same_pages(&put, store.id());
+                assert(before.cell_right(c0));
+            self.lemma_copied(&put, c0, b);
+            }
+            return set;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        let e = self.ensure_body(store, &slot, table)?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost bodied = *self;
+            bodied.lemma_beside_all(&tabled, &before, c0, b);
+            assert(bodied.body_ok(store.id(), c0, b));
+        }
+        let mut bitmap = [0; 32];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(c0), Ghost(b));
+        let v = self.head_at(store, e - e % 16, 0, &mut bitmap);
+        let values = v - v % 16;
+        let place = (slot.offset / 8) as usize;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        let made = self.put_value(store, &slot, (e, values, bitmap[place]), value);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost put = *self;
+            assert(bitmap@ =~= bodied.body(c0, b).subrange(0, 32));
+            put.lemma_cells_kept(&bodied, store.id());
+            put.lemma_beside_all(&bodied, &before, c0, b);
+            put.lemma_beside(&before, c0, b);
+        }
+        bitmap[place] = made;
+        self.copies.seat(slot.column, cell);
+        self.copies.put(
+            slot.column,
+            slot.block,
+            Block {
+                head: e,
+                values,
+                bitmap,
+            },
+        );
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_same_pages(&put, store.id());
+            assert(before.cell_right(c0));
+            self.lemma_copied(&put, c0, b);
+        }
         Ok(())
     }
 
@@ -1589,11 +1833,13 @@ impl Columns {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
+            old(self).copied(),
             n < 0x1_0000_0000,
         ensures
             aside_kept(final(store), old(store)),
             final(store).spare() >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).copied(),
             final(self).kept_but(old(self), column as int, n as int / 256),
             r == old(self).value(column as int, n as int) is Some,
             forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(column as int, m)
@@ -1614,6 +1860,7 @@ impl Columns {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
+            old(self).copied(),
             n < 0x1_0000_0000,
             old(self).at(slot, column, n),
             old(self).width_of(column as int) != 0,
@@ -1621,6 +1868,7 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).copied(),
             final(self).kept_but(old(self), column as int, n as int / 256),
             r == old(self).value(column as int, n as int) is Some,
             forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(column as int, m)
@@ -1631,23 +1879,11 @@ impl Columns {
         clippy::indexing_slicing,
         reason = "Verus proves the byte within the bitmap"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the copy in the heap stays right"
+    )]
     pub(crate) fn clear_at<M: Memory>(&mut self, store: &mut Store<M>, slot: &Slot) -> bool {
-        let t = slot.block / ENTRIES;
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(n));
-        let index = self.index(store, slot, t / TABLES);
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(slot.column));
-        let table = self.table(store, index, t);
-        if table == 0 {
-            return false;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(slot.column), Ghost(t as int));
-        let e = self.read_entry(store, table, slot.block % ENTRIES);
-        if e == 0 {
-            return false;
-        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
@@ -1657,12 +1893,28 @@ impl Columns {
             let ghost w = slot.width as int;
             let ghost x = slot.offset as int;
             assert(before.body_ok(store.id(), c0, b));
+            assert(before.block_right(c0, b));
         }
+        let (e, mut bitmap) = if let Some(kept) = self.copies.block(slot.column, slot.block) {
+            (kept.head, kept.bitmap)
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n));
+            let e = self.entry_of(store, slot);
+            if e == 0 {
+                return false;
+            }
+            let mut bitmap = [0; 32];
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(self.bodies.borrow().tracked_borrow(key)));
+            store.read_aside(e - e % 16, &mut bitmap);
+            (e, bitmap)
+        };
         let at = e - e % 16;
-        let mut bitmap = [0; 32];
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.bodies.borrow().tracked_borrow(key)));
-        store.read_aside(at, &mut bitmap);
+        proof! {
+            assert(bitmap@ =~= before.body(c0, b).subrange(0, 32));
+        }
         let place = (slot.offset / 8) as usize;
         let byte = bitmap[place];
         #[cfg(verus_keep_ghost)]
@@ -1692,6 +1944,11 @@ impl Columns {
             self.bodies.borrow_mut().tracked_insert(key, body);
             assert(self.bodies@ =~= before.bodies@.insert(key, body).insert(vkey, before.bodies@[vkey]));
             self.lemma_body_changed(&before, store.id(), c0, b, body, vkey, before.bodies@[vkey]);
+            self.lemma_beside(&before, c0, b);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost cleared = *self;
         }
         if le::u64_at(&bitmap, 0) == 0
             && le::u64_at(&bitmap, 8) == 0
@@ -1703,8 +1960,40 @@ impl Columns {
                 lemma_empty_bitmap(bitmap@, self.body(c0, b));
             }
             #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(self.at(slot, slot.column, n));
+            }
+            let t = slot.block / ENTRIES;
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n));
+            let index = self.index(store, slot, t / TABLES);
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(slot.column));
+            let table = self.table(store, index, t);
+            #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n));
             self.give_back(store, slot, table, e);
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost given = *self;
+                given.lemma_beside_all(&cleared, &before, c0, b);
+                given.lemma_beside(&before, c0, b);
+            }
+            self.copies.forget(slot.column, slot.block);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_same_pages(&given, store.id());
+                assert(before.cell_right(c0));
+                self.lemma_copied(&given, c0, b);
+            }
+        } else {
+            self.copies.mark(slot.column, slot.block, place, left);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_same_pages(&cleared, store.id());
+                assert(before.cell_right(c0));
+                self.lemma_copied(&cleared, c0, b);
+            }
         }
         true
     }
@@ -1716,11 +2005,13 @@ impl Columns {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
+            old(self).copied(),
             n < 0x1_0000_0000,
         ensures
             aside_kept(final(store), old(store)),
             final(store).spare() >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).copied(),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).width_of(c) == old(self).width_of(c),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).kind_of(c) == old(self).kind_of(c),
             forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000 ==> #[trigger] final(self).value(c, m)
@@ -1748,6 +2039,7 @@ impl Columns {
             top == start.declared_to() || (top == 65536 && start.declared_to() > 65536),
             store.wf(),
             self.wf(store),
+            self.copied(),
             aside_kept(store, &s0),
             store.spare() >= s0.spare(),
             start.wf(&s0),
@@ -1846,6 +2138,7 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() == old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), column as int, -1),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
             final(self).declared_to() > column,
@@ -1919,6 +2212,8 @@ impl Columns {
             aside_kept(final(store), old(store)),
             final(store).spare() >= old(store).spare(),
             final(self).wf(final(store)),
+            final(self).beside(old(self), slot.column as int, slot.block as int),
+            final(self).cell_as(old(self), slot.column as int),
             final(self).kept_but(old(self), slot.column as int, slot.block as int),
             forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == slot.block ==> #[trigger] final(self).value(slot.column as int, m)
                 == old(self).value(slot.column as int, m),

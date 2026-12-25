@@ -12,6 +12,24 @@ priv fn check_sound(g: Graph) fails { OpenError } {
     let again = Graph.open(g.to_bytes())?
     assert again.edge_count() == g.edge_count()
     assert again.live_node_count() == g.live_node_count()
+    same_seats(g.store, again.store)
+}
+/// Fails where what the first keeps of its properties beside the bytes is not what the second does.
+priv fn same_seats(s: Store, t: Store) {
+    for id in 0..std.num.max(s.seats.len(), t.seats.len()) {
+        if id >= s.seats.len() || s.seats[id].width == 0 {
+            assert id >= t.seats.len() || t.seats[id].width == 0
+            continue
+        }
+        assert s.seats[id].width == t.seats[id].width && s.seats[id].kind == t.seats[id].kind
+        for block in 0..std.num.max(s.seats[id].heads.len(), t.seats[id].heads.len()) {
+            let head = seated_head(s, id, block)
+            assert head == seated_head(t, id, block)
+            if head == 0 { continue }
+            assert s.seats[id].values[block] == t.seats[id].values[block]
+            for k in 4 * block..4 * block + 4 { assert s.seats[id].bits[k] == t.seats[id].bits[k] }
+        }
+    }
 }
 
 /// The edges a graph should have: a list, searched from end to end.

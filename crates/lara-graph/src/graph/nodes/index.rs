@@ -149,6 +149,7 @@ impl<M: Memory> Graph<M> {
             self.scratch == before.scratch,
             self.tally == before.tally,
             self.columns.held(before.store.id()),
+            self.columns.copied(),
         ensures
             self.shaped(),
             self.aside_only(before),
