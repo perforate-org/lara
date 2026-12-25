@@ -326,6 +326,8 @@ impl List {
             assert(bytes_of(after.owned(), (self.base + offset_in(self.ext(after), n, i)) as nat, self.ext(after)[i] as nat)
                 == bytes_of(before.owned(), (self.base + offset_in(self.ext(before), n, i)) as nat, self.ext(before)[i] as nat));
         }
+        assert(heads.len() == n && ordered(heads));
+        assert(self.holds(after, heads));
     }
 
     /// Lists a record's bytes name are one list.
@@ -1294,6 +1296,17 @@ proof fn lemma_respliced<M: Memory>(after: &Store<M>, before: &Store<M>, list: L
     ensures
         respliced(after, before, list, next, kind_of(change), e, head, size),
 {
+    let kind = kind_of(change);
+    match change {
+        Change::Put(_, _) => assert(kind == 0),
+        Change::Swap(_, _) => assert(kind == 1),
+        Change::Drop => assert(kind == 2),
+    }
+    assert forall|j: int| 0 <= j < next.count && source(kind, e, j) >= 0 implies {
+        &&& #[trigger] next.head_at(after, j) == list.head_at(before, source(kind, e, j))
+        &&& next.ext(after)[j] == list.ext(before)[source(kind, e, j)]
+        &&& next.hint_of(after, j) == list.hint_of(before, source(kind, e, j))
+    } by {}
 }
 
 } // verus!

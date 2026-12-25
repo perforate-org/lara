@@ -1592,10 +1592,10 @@ impl<M: Memory> Graph<M> {
     /// fetched while the first is worked on.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
-            sound(&self.store, &self.labels, self.heads@),
+            self.inv(),
     ))]
     #[inline]
-    fn hint_both(&self, found_out: Option<Bucket>, found_in: Option<Bucket>) {
+    pub(super) fn hint_both(&self, found_out: Option<Bucket>, found_in: Option<Bucket>) {
         if let Some(bucket) = found_in {
             bucket.hint(&self.store);
         }

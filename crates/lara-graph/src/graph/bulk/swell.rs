@@ -331,8 +331,9 @@ impl<M: Memory> Graph<M> {
         ))]
         while k < n {
             let first = sorted[firsts[k]];
-            let bucket = self.bucket(NodeId::new(first.node), first.key);
-            self.hint_both(bucket, None);
+            if let Some(bucket) = self.bucket(NodeId::new(first.node), first.key) {
+                bucket.hint(&self.store);
+            }
             k += 1;
         }
         at

@@ -626,6 +626,7 @@ fn put_run(
         assert(w * from <= w * (from + n) && w * n <= w * (from + n) && w * to <= w * (to + n)) by (nonlinear_arith)
             requires 0 <= w, 0 <= from, 0 <= n, 0 <= to;
         assert(w * (from + n) <= usize::MAX && w * (to + n) <= usize::MAX);
+        assert(from * w == w * from && n * w == w * n && to * w == w * to) by (nonlinear_arith);
     }
     let (many, ids) = leaf.targets.part(from, n).parts();
     #[cfg(verus_keep_ghost)]
@@ -1415,6 +1416,7 @@ fn put_as(
 
 /// Writes the edges of `old` and `run`, each in ascending order of target, to the output in that
 /// order, those of `old` first among equals, its targets `ids` wide.
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
