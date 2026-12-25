@@ -16,7 +16,7 @@ use super::run;
 #[cfg(verus_keep_ghost)]
 use super::run::{arrays_wf, lemma_same_edges, run_edges};
 use super::search::nth;
-use super::{ARRAY_MAX, BODY, Bucket, Scratch, Tier, Want};
+use super::{ARRAY_MAX, BODY, Bucket, LINE, Scratch, Tier, Want};
 #[cfg(verus_keep_ghost)]
 use super::{
     Head, Place, changed, in_place, kept_but, lemma_changed, lemma_saved_apart,
@@ -399,6 +399,59 @@ pub(super) fn values_of(class: Class, at: u64, width: usize, ids: Ids) -> u64 {
             requires cap == room_of(class.id()) / (z + width), width >= 0, z >= 2, room_of(class.id()) <= size_of(class.id());
     }
     at + ids.offset(cap(class, width, ids))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bucket {
+    /// Where a read of an array's values, of `width` bytes each, starts, and where it ends or has
+    /// read two cache lines: `None` when there are none outside the head, or a hub's.
+    #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>
+        requires
+            self.ok(store, node, model),
+            width == model.size(),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the store is for the proofs")
+    )]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 33"
+    )]
+    pub(crate) fn values_at<M: Memory>(
+        &self,
+        store: &Store<M>,
+        width: usize,
+    ) -> Option<(u64, u64)> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_model(store, node, model);
+            self.lemma_ok(store, node, model);
+        }
+        match self.head.tier {
+            Tier::Array {
+                count,
+                class,
+                at,
+                ids,
+            } if width > 0 => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_arrays(store, self.head_of(), width as int, count as int);
+                    assert(count * width <= 65535 * 32) by (nonlinear_arith)
+                        requires count <= 65535, width <= 32;
+                }
+                let from = values_of(class, at, width, ids);
+                let bytes = u64::from(count) * width as u64;
+                Some((
+                    from,
+                    from.saturating_add(if bytes < 2 * LINE { bytes } else { 2 * LINE }),
+                ))
+            }
+            Tier::Array { .. } | Tier::Hub { .. } | Tier::Inline { .. } => None,
+        }
+    }
 }
 
 /// Where the value of edge `i` of an array of `class` at `at` is.
