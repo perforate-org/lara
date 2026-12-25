@@ -10,116 +10,115 @@ with other runs. Wins and losses are both shown.
 
 ## Rust graph libraries
 
-Measured 2026-12-24 with `benches/compare/run.sh` on lara-graph `d7664e4`, on a cloud machine
-with 4 cores of an Intel Xeon at 2.3 GHz and 15 GiB, Linux 6.18. Each figure is the least of
-three interleaved rounds (petgraph: two rounds, and none on `power`). Graphs have 1,000,000 nodes
-and 10,000,000 directed edges; reads are of one label, outgoing. Times are ns; memory is the
-growth of the resident set while building, in MiB.
+Measured 2026-12-25 with `benches/compare/run.sh` on lara-graph `1c3a753`, on a cloud
+machine with 4 cores of an Intel Xeon at 2.3 GHz and 15 GiB, Linux 6.18. Each figure is the least
+of six interleaved rounds (petgraph: one round, and none on `power`). Graphs have
+1,000,000 nodes and 10,000,000 directed edges; reads are of one label, outgoing. Times are ns;
+memory is the growth of the resident set while building, in MiB.
 
 ### `skew` (heavy-tailed degrees)
 
 | | lara | graph-builder | oxgraph | petgraph |
 |---|---|---|---|---|
-| 1-hop, per node | 177 | 166 | 51 | 1494 |
-| 1-hop in batches, per node | 83 | – | – | – |
-| 2-hop, per start | 2543 | 2969 | 972 | 126460 |
-| 3-hop, per path | 0.8 | 1.1 | 0.4 | 72 |
-| insert one by one, per edge | 439 | 211 | – | 19 |
-| bulk build, per edge | 106 | 52 | 35 (append + freeze) | 16 |
-| remove, per edge | 736 | – | – | 78656 |
-| memory, MiB | 126 | 340 | 157 | 202 |
+| 1-hop, per node | 184 | 172 | 54 | 1583 |
+| 1-hop in batches, per node | 80 | – | – | – |
+| 2-hop, per start | 2382 | 3359 | 1013 | 165334 |
+| 3-hop, per path | 0.8 | 1.3 | 0.4 | 85 |
+| insert one by one, per edge | 452 | 224 | – | 34 |
+| bulk build, per edge | 119 | 51 | 39 (append + freeze) | 18 |
+| remove, per edge | 726 | – | – | 90912 |
+| memory, MiB | 125 | 340 | 157 | 202 |
 
 ### `labels` (`skew` with four labels)
 
 | | lara | graph-builder | oxgraph | petgraph |
 |---|---|---|---|---|
-| 1-hop, per node | 185 | 196 | 36 | 1739 |
-| 1-hop in batches, per node | 124 | – | – | – |
-| 2-hop, per start | 870 | 1730 | 184 | 38277 |
-| 3-hop, per path | 3.4 | 12 | 0.8 | 288 |
-| insert one by one, per edge | 660 | 208 | – | 19 |
-| bulk build, per edge | 145 | 48 | 37 (append + freeze) | 16 |
-| remove, per edge | 1058 | – | – | 77142 |
-| memory, MiB | 179 | 340 | 176 | 202 |
+| 1-hop, per node | 196 | 191 | 36 | 1810 |
+| 1-hop in batches, per node | 136 | – | – | – |
+| 2-hop, per start | 885 | 1419 | 185 | 39578 |
+| 3-hop, per path | 3.4 | 8.8 | 0.8 | 277 |
+| insert one by one, per edge | 717 | 218 | – | 28 |
+| bulk build, per edge | 164 | 56 | 38 (append + freeze) | 19 |
+| remove, per edge | 1080 | – | – | 67940 |
+| memory, MiB | 176 | 340 | 176 | 202 |
 
 ### `power` (power law, exponent 2.1)
 
 | | lara | graph-builder | oxgraph |
 |---|---|---|---|
-| 1-hop, per node | 148 | 162 | 42 |
-| 1-hop in batches, per node | 76 | – | – |
-| 2-hop, per start | 36232 | 53866 | 19306 |
-| 3-hop, per path | 0.3 | 0.5 | 0.2 |
-| insert one by one, per edge | 476 | 146 | – |
-| bulk build, per edge | 104 | 62 | 30 (append + freeze) |
-| remove, per edge | 1136 | – | – |
-| memory, MiB | 121 | 318 | 168 |
+| 1-hop, per node | 134 | 138 | 50 |
+| 1-hop in batches, per node | 77 | – | – |
+| 2-hop, per start | 25589 | 61397 | 20465 |
+| 3-hop, per path | 0.1 | 0.6 | 0.2 |
+| insert one by one, per edge | 469 | 179 | – |
+| bulk build, per edge | 120 | 64 | 35 (append + freeze) |
+| remove, per edge | 1076 | – | – |
+| memory, MiB | 120 | 316 | 168 |
 
 ### `ring` (ten edges per node)
 
 | | lara | graph-builder | oxgraph | petgraph |
 |---|---|---|---|---|
-| 1-hop, per node | 187 | 133 | 45 | 646 |
-| 1-hop in batches, per node | 74 | – | – | – |
-| 2-hop, per start | 2145 | 1501 | 439 | 6740 |
-| 3-hop, per path | 6.8 | 5.8 | 2.0 | 24 |
-| insert one by one, per edge | 100 | 64 | – | 14 |
-| bulk build, per edge | 91 | 40 | 17 (append + freeze) | 10 |
-| remove, per edge | 657 | – | – | 388 |
-| memory, MiB | 124 | 352 | 157 | 202 |
+| 1-hop, per node | 198 | 183 | 54 | 703 |
+| 1-hop in batches, per node | 88 | – | – | – |
+| 2-hop, per start | 2361 | 1985 | 531 | 7443 |
+| 3-hop, per path | 7.5 | 6.8 | 2.3 | 26 |
+| insert one by one, per edge | 106 | 69 | – | 17 |
+| bulk build, per edge | 109 | 41 | 23 (append + freeze) | 11 |
+| remove, per edge | 668 | – | – | 492 |
+| memory, MiB | 123 | 352 | 157 | 202 |
 
 ### Insert latency, ns
 
-Every insert timed, each the least of three replays; lara on a heap reserved up front, so that
-growing the memory never copies it.
+Every insert timed, each the least of three replays, and each figure the lesser of two runs;
+lara on a heap reserved up front, so that growing the memory never copies it.
 
 | graph | library | mean | p50 | p99 | p99.9 | p99.99 | max |
 |---|---|---|---|---|---|---|---|
-| skew | lara | 463 | 443 | 852 | 1290 | 14766 | 32987 |
-| skew | graph-builder | 354 | 330 | 691 | 1419 | 4077 | 136155 |
-| skew | petgraph | 64 | 61 | 157 | 174 | 254 | 427509 |
-| labels | lara | 794 | 796 | 1361 | 1641 | 22776 | 34756 |
-| labels | graph-builder | 392 | 361 | 787 | 1593 | 4354 | 136329 |
-| labels | petgraph | 68 | 62 | 160 | 185 | 289 | 465931 |
-| power | lara | 549 | 497 | 1294 | 4583 | 7744 | 31447 |
-| power | graph-builder | 273 | 297 | 590 | 945 | 4826 | 513040 |
-| power | petgraph | 97 | 93 | 206 | 246 | 367 | 564036 |
-| ring | lara | 113 | 113 | 150 | 476 | 3402 | 26379 |
-| ring | graph-builder | 62 | 48 | 162 | 213 | 274 | 3826 |
-| ring | petgraph | 28 | 28 | 29 | 40 | 43 | 455791 |
+| labels | graph-builder | 386 | 353 | 770 | 1839 | 4795 | 224531 |
+| labels | lara | 697 | 693 | 1145 | 1383 | 26275 | 35761 |
+| labels | petgraph | 113 | 135 | 211 | 1327 | 1492 | 433590 |
+| power | graph-builder | 299 | 316 | 631 | 1263 | 5365 | 903837 |
+| power | lara | 501 | 460 | 1118 | 4113 | 6718 | 35357 |
+| power | petgraph | 92 | 66 | 197 | 1297 | 1459 | 440305 |
+| ring | graph-builder | 62 | 48 | 119 | 207 | 314 | 2596 |
+| ring | lara | 116 | 115 | 157 | 466 | 1364 | 32358 |
+| ring | petgraph | 33 | 28 | 29 | 1094 | 1224 | 428368 |
+| skew | graph-builder | 386 | 353 | 765 | 1876 | 4868 | 224592 |
+| skew | lara | 490 | 468 | 866 | 1362 | 23593 | 39020 |
+| skew | petgraph | 108 | 75 | 209 | 1345 | 1512 | 432404 |
 
 ### Reading
 
 - **Against the other stores that take updates, lara reads fast and is small.** One hop by node
-  is on par with graph_builder's vector per node on `skew` (6% slower), 1.1 times faster on
-  `power` and on `labels`, where graph_builder filters every edge by its label, and 1.4 times
-  slower on `ring`. Multi-hop reads are faster on the skewed graphs: 2-hop 1.2–2.0 times, 3-hop
-  1.3–3.3 times, most on `labels`. On `ring` graph_builder's 2-hop is 1.4 times faster and its
-  3-hop 1.2 times. lara takes 1.9–2.8 times less memory than graph_builder and 1.1–1.6 times less
-  than petgraph, whose one-hop reads are 3.5–9.4 times slower.
-- **A frozen CSR (oxgraph) reads 3.4–5.1 times faster** than lara node by node at one hop, and
+  is on par with graph_builder's vector per node: level on `power`, and on `labels`, where
+  graph_builder filters every edge by its label, and 1.1 times slower on `skew` and `ring`.
+  Multi-hop reads are faster on the skewed graphs, 2-hop 1.4–2.4 times and 3-hop 1.6–4.2 times,
+  and 1.1–1.2 times slower on `ring`. lara takes 1.9–2.9 times less memory than graph_builder and
+  1.1–1.6 times less than petgraph, whose one-hop reads are 3.6–9.2 times slower.
+- **A frozen CSR (oxgraph) reads 2.7–5.4 times faster** than lara node by node at one hop, and
   takes no inserts or removals: changing it means building it again. lara's batched read narrows
-  the gap to 1.6–3.4 times. lara is smaller than oxgraph on three graphs and level with it on
-  `labels`.
-- **Inserts are where lara loses.** One at a time it is 1.6–3.3 times slower than graph_builder
+  the gap to 1.5–3.7 times. At 3-hop on `power` lara is 1.3 times faster. lara is smaller than
+  oxgraph on three graphs and level with it on `labels`.
+- **Inserts are where lara loses.** One at a time it is 1.5–3.3 times slower than graph_builder
   and far slower than petgraph, which appends to an edge list. Building from the whole edge list
-  is 1.7–3.0 times slower than graph_builder's build. The cost buys the sorted buckets that the
+  is 1.9–2.9 times slower than graph_builder's build. The cost buys the sorted buckets that the
   read and memory figures come from.
-- **The slowest inserts are short.** lara's worst insert is 26–35 µs on every graph, where
-  petgraph and graph_builder reach 0.14–0.56 ms on the skewed graphs when a vector doubles.
-  lara's weak point is its p99.9 on `power`, 4.6 µs against graph_builder's 0.9 µs: a hub leaf
+- **The slowest inserts are short.** lara's worst insert is 32–39 µs on every graph, where
+  petgraph and graph_builder reach 0.22–0.90 ms on the skewed graphs when a vector doubles.
+  lara's weak point is its p99.9 on `power`, 4.1 µs against graph_builder's 1.3 µs: a hub leaf
   merges its tail when 64 inserts have filled it, and a full leaf moves edges to a neighbour. Its
-  p99 there is 1.3 µs against 0.6 µs.
+  p99 there is 1.1 µs against 0.6 µs.
 
 ## Research structures
 
-Measured 2026-12-24 with `benches/research/run.sh` on lara-graph `3c34d1b`, on a cloud machine
-with 4 cores of an Intel Xeon at 2.3 GHz and 15 GiB, Linux 6.18. Every structure stores the graph
-undirected, one edge at a time, on one thread, each in its own transaction where it has
+Measured 2026-12-25 with `benches/research/run.sh` on lara-graph `1c3a753`, on a cloud
+machine with 4 cores of an Intel Xeon at 2.3 GHz and 15 GiB, Linux 6.18. Every structure stores the
+graph undirected, one edge at a time, on one thread, each in its own transaction where it has
 transactions; then it is read, and a tenth of the edges are removed one at a time (VCSR and DGAP
 have no removal). Memory is the resident set's growth over the inserts, per undirected edge. The
 latency percentiles come from one insert in 64, so the true maximum can be higher. Each figure is
-the least of six rounds; Aspen, Teseo and LiveGraph ran once.
+the least of six rounds; Aspen, Teseo and LiveGraph ran once, a few hours before the others.
 
 RadixGraph has two rows because its reads depend on when they come: right after the inserts,
 when part of every node's edges is still in its log, and after `CreateSnapshots` has merged the
@@ -131,39 +130,79 @@ weight, as lara's do in the second lara row.
 
 | library | insert ns/edge | p50 ns | p99 ns | p99.99 µs | max µs | memory B/edge | 1-hop ns | scan ns/edge | BFS ms | PR×10 ms | remove ns/edge |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| vector<vector> | 42 | 138 | 572 | 38.2 | 52 | 14.1 | 54 | 0.17 | 167 | 1426 | 1117 |
-| csr(static) | 10 | 26 | 41 | 0.3 | 35916 | 16.1 | 41 | 0.03 | 169 | 776 | – |
-| lara | 498 | 468 | 3396 | 41.5 | 103 | 13.6 | 175 | 0.76 | 177 | 1928 | 1001 |
-| lara (4-byte weights) | 819 | 815 | 3400 | 41.3 | 98 | 23.2 | 207 | 0.74 | 234 | 2327 | 1659 |
-| vcsr | 216 | 235 | 989 | 42.4 | 248445 | 71.4 | 90 | 0.19 | 192 | 1335 | – |
-| dgap | 512 | 668 | 1087 | 36.2 | 188 | 40.8 | 174 | 0.78 | 192 | 1210 | – |
-| radixgraph | 308 | 456 | 1174 | 40.4 | 72 | 36.8 | 576 | 10.84 | 596 | 5954 | 468 |
-| radixgraph (compacted) | 350 | 565 | 1245 | 38.7 | 101 | 36.8 | 108 | 0.65 | 308 | 2428 | 335 |
-| aspen | 8103 | 7675 | 27901 | 121.4 | 2726 | 16.7 | 1587 | 12.28 | 1292 | 6422 | 10821 |
-| teseo | 3738 | 2833 | 10846 | 2200.6 | 9994 | 124.7 | 1123 | 4.66 | 556 | 2747 | 2714 |
-| livegraph | 27010 | 23017 | 69243 | 239.0 | 377 | 138.9 | 534 | 12.91 | 499 | 4969 | 35516 |
+| vector<vector> | 47 | 167 | 652 | 36.6 | 44 | 14.1 | 56 | 0.19 | 178 | 1453 | 1093 |
+| csr(static) | 14 | 28 | 42 | 3.5 | 48128 | 16.1 | 46 | 0.03 | 175 | 751 | – |
+| lara | 528 | 508 | 3121 | 35.4 | 78 | 13.6 | 134 | 0.63 | 145 | 1804 | 928 |
+| lara (4-byte weights) | 736 | 732 | 3100 | 37.3 | 98 | 23.2 | 182 | 0.63 | 188 | 2043 | 1242 |
+| vcsr | 230 | 244 | 1115 | 37.5 | 300730 | 64.4 | 99 | 0.21 | 208 | 1366 | – |
+| dgap | 520 | 693 | 1149 | 41.1 | 200 | 40.8 | 180 | 0.74 | 204 | 1287 | – |
+| radixgraph | 338 | 530 | 1235 | 36.2 | 60 | 36.8 | 580 | 11.20 | 603 | 5065 | 403 |
+| radixgraph (compacted) | 335 | 527 | 1236 | 36.1 | 75 | 36.8 | 107 | 0.65 | 294 | 2485 | 319 |
+| aspen | 7673 | 7274 | 23150 | 58.7 | 424 | 16.7 | 1633 | 11.59 | 1270 | 6562 | 10514 |
+| teseo | 4280 | 3159 | 16113 | 2753.0 | 6572 | 117.4 | 1620 | 24.81 | 1221 | 8634 | 3018 |
+| livegraph | 32105 | 26866 | 80799 | 238.1 | 839 | 135.7 | 519 | 12.86 | 522 | 6167 | 42570 |
 
 ### Uniform, scale 20 (1,048,576 nodes, 16,777,090 undirected edges)
 
 | library | insert ns/edge | p50 ns | p99 ns | p99.99 µs | max µs | memory B/edge | 1-hop ns | scan ns/edge | BFS ms | PR×10 ms | remove ns/edge |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| vector<vector> | 87 | 239 | 904 | 43.4 | 147 | 16.5 | 97 | 0.08 | 326 | 1891 | 269 |
-| csr(static) | 10 | 27 | 41 | 0.3 | 35186 | 16.1 | 62 | 0.03 | 315 | 1041 | – |
-| lara | 462 | 482 | 864 | 35.8 | 79 | 16.2 | 241 | 0.60 | 435 | 4265 | 495 |
-| lara (4-byte weights) | 567 | 615 | 1093 | 37.0 | 75 | 30.1 | 257 | 0.57 | 475 | 3627 | 624 |
-| vcsr | 310 | 337 | 1419 | 43.8 | 4804 | 77.2 | 168 | 0.13 | 424 | 1902 | – |
-| dgap | 499 | 757 | 1119 | 30.8 | 141769 | 39.1 | 289 | 0.92 | 461 | 1876 | – |
-| radixgraph | 441 | 713 | 1450 | 43.4 | 88 | 44.7 | 855 | 17.19 | 1054 | 7872 | 463 |
-| radixgraph (compacted) | 438 | 697 | 1468 | 43.7 | 139 | 44.7 | 222 | 0.60 | 685 | 3540 | 380 |
-| aspen | 7652 | 7411 | 23273 | 92.2 | 303 | 24.5 | 1495 | 11.78 | 1890 | 9859 | 8572 |
-| teseo | 4242 | 3269 | 6560 | 2776.7 | 10724 | 117.3 | 1758 | 28.91 | 2462 | 7065 | 3636 |
-| livegraph | 30933 | 23518 | 82898 | 271.5 | 24745 | 136.4 | 908 | 23.53 | 1146 | 10470 | 31758 |
+| vector<vector> | 100 | 277 | 1042 | 40.6 | 155 | 16.6 | 104 | 0.11 | 346 | 1907 | 274 |
+| csr(static) | 14 | 28 | 41 | 0.3 | 51215 | 16.1 | 74 | 0.03 | 398 | 1020 | – |
+| lara | 471 | 497 | 884 | 33.0 | 49 | 16.2 | 232 | 0.56 | 448 | 3643 | 404 |
+| lara (4-byte weights) | 574 | 620 | 1116 | 34.2 | 117 | 30.1 | 236 | 0.52 | 456 | 3700 | 663 |
+| vcsr | 341 | 366 | 1430 | 39.7 | 6450 | 77.2 | 165 | 0.15 | 429 | 1885 | – |
+| dgap | 512 | 783 | 1175 | 26.2 | 145123 | 39.1 | 300 | 0.91 | 477 | 1857 | – |
+| radixgraph | 455 | 731 | 1737 | 38.4 | 113 | 44.7 | 878 | 18.38 | 1091 | 8253 | 471 |
+| radixgraph (compacted) | 452 | 721 | 1717 | 39.7 | 58 | 44.7 | 235 | 0.66 | 753 | 3838 | 423 |
+| aspen | 8194 | 8046 | 29698 | 89.1 | 632 | 24.5 | 2156 | 18.65 | 2716 | 11381 | 10664 |
+| teseo | 4042 | 3159 | 5993 | 2340.9 | 18092 | 121.9 | 1549 | 22.42 | 2042 | 9587 | 3754 |
+| livegraph | 32470 | 27418 | 82807 | 266.0 | 36673 | 136.4 | 1246 | 35.24 | 1477 | 13144 | 33316 |
 
 lara also ran PageRank reading 256 nodes per call (`neighbors_each`), which prefetches across
-nodes: 1415 ms on Graph500 and 3379 ms on uniform, against 1928 and 4265 ms node by node. The
-uniform figure lands near 2.2 s or above 3.3 s from one run to the next, older versions' too, and
-all six rounds here fell on the slow side; with weights it was 2191 ms. Merging RadixGraph's logs
-took 388 and 814 ms, and left 48.2 and 53.8 bytes per edge resident.
+nodes: 1443 ms on Graph500 and 1982 ms on uniform, against 1804 and 3643 ms node by node; with
+weights 1558 and 2114 ms. Merging RadixGraph's logs took 412 and 856 ms, and left 48.2 and 53.8
+bytes per edge resident.
+
+### Up to 65,536 nodes
+
+A graph whose nodes all have ids below 65,536 is stored with 2 bytes per neighbour instead of 4.
+The same run on graphs of 65,536 nodes, `SCALE=16`, six rounds; Aspen, Teseo and LiveGraph once.
+
+Graph500, scale 16 (65,536 nodes, 955,306 undirected edges):
+
+| library | insert ns/edge | p50 ns | p99 ns | p99.99 µs | max µs | memory B/edge | 1-hop ns | scan ns/edge | BFS ms | PR×10 ms | remove ns/edge |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| vector<vector> | 25 | 64 | 352 | 5.1 | 36 | 15.2 | 29 | 0.15 | 4 | 25 | 275 |
+| csr(static) | 12 | 28 | 41 | 1420.2 | 3045 | 16.4 | 23 | 0.06 | 3 | 20 | – |
+| lara | 232 | 239 | 536 | 24.8 | 32 | 13.2 | 44 | 0.49 | 4 | 32 | 296 |
+| lara (4-byte weights) | 332 | 331 | 763 | 36.5 | 38 | 25.3 | 59 | 0.53 | 4 | 38 | 471 |
+| vcsr | 145 | 85 | 690 | 34.6 | 281 | 70.0 | 43 | 0.13 | 4 | 27 | – |
+| dgap | 497 | 549 | 944 | 35.7 | 2128 | 66.5 | 51 | 0.79 | 4 | 24 | – |
+| radixgraph | 127 | 183 | 668 | 23.5 | 35 | 36.8 | 399 | 10.38 | 30 | 220 | 203 |
+| radixgraph (compacted) | 120 | 174 | 640 | 16.4 | 33 | 36.8 | 47 | 0.33 | 6 | 41 | 107 |
+| aspen | 4405 | 4080 | 12648 | 79.3 | 81 | 212.0 | 500 | 7.73 | 25 | 196 | 5671 |
+| teseo | 3913 | 2074 | 33074 | 819.3 | 2214 | 522.3 | 1180 | 25.01 | 60 | 424 | 1967 |
+| livegraph | 29615 | 24510 | 75844 | 179.6 | 362 | 154.6 | 469 | 17.82 | 34 | 357 | 34007 |
+
+Uniform, scale 16 (65,536 nodes, 1,048,449 undirected edges):
+
+| library | insert ns/edge | p50 ns | p99 ns | p99.99 µs | max µs | memory B/edge | 1-hop ns | scan ns/edge | BFS ms | PR×10 ms | remove ns/edge |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| vector<vector> | 43 | 97 | 446 | 29.5 | 35 | 16.7 | 34 | 0.08 | 6 | 31 | 104 |
+| csr(static) | 11 | 28 | 38 | 1205.4 | 2775 | 16.4 | 25 | 0.06 | 6 | 22 | – |
+| lara | 181 | 196 | 449 | 24.1 | 26 | 13.7 | 57 | 0.33 | 7 | 53 | 207 |
+| lara (4-byte weights) | 274 | 267 | 700 | 30.4 | 31 | 26.2 | 75 | 0.32 | 8 | 69 | 325 |
+| vcsr | 176 | 132 | 598 | 11.2 | 160 | 75.4 | 58 | 0.05 | 8 | 40 | – |
+| dgap | 477 | 609 | 911 | 21.4 | 22 | 60.6 | 79 | 0.88 | 7 | 26 | – |
+| radixgraph | 189 | 241 | 1030 | 34.0 | 35 | 45.3 | 599 | 14.82 | 47 | 310 | 230 |
+| radixgraph (compacted) | 188 | 254 | 1031 | 6.0 | 22 | 45.3 | 75 | 0.25 | 13 | 81 | 160 |
+| aspen | 2719 | 2632 | 4158 | 134.8 | 237 | 193.2 | 367 | 6.39 | 32 | 166 | 3170 |
+| teseo | 3488 | 2006 | 36478 | 702.8 | 1789 | 406.6 | 1278 | 7.59 | 90 | 162 | 2610 |
+| livegraph | 29788 | 26164 | 79663 | 224.8 | 436 | 144.6 | 904 | 25.33 | 52 | 546 | 30184 |
+
+PageRank reading 256 nodes per call took lara 42 and 44 ms, 42 and 47 ms with weights: slower
+than node by node on Graph500 and faster on uniform. Merging RadixGraph's logs took 20 and 39 ms,
+and left 50.9 and 54.4 bytes per edge resident.
 
 ### Reads over several threads
 
@@ -176,68 +215,74 @@ Graph500:
 
 | library | 1-hop ns, 1 thr. | 1-hop ns, 2 thr. | 1-hop ns, 4 thr. | BFS ms, 1 thr. | BFS ms, 2 thr. | BFS ms, 4 thr. | PR×10 ms, 1 thr. | PR×10 ms, 2 thr. | PR×10 ms, 4 thr. |
 |---|---|---|---|---|---|---|---|---|---|
-| csr(static) | 44 | 24 | 12 | 166 | 85 | 41 | 761 | 373 | 219 |
-| lara | 186 | 87 | 43 | 212 | 129 | 69 | 3431 | 1315 | 651 |
-| lara (4-byte weights) | 211 | 118 | 51 | 275 | 155 | 72 | 3534 | 1524 | 766 |
-| radixgraph | 616 | 303 | 147 | 614 | 312 | 155 | 5686 | 2433 | 1148 |
-| radixgraph (compacted) | 126 | 64 | 33 | 325 | 166 | 83 | 1901 | 966 | 535 |
+| csr(static) | 51 | 27 | 19 | 188 | 118 | 65 | 878 | 480 | 328 |
+| lara | 160 | 92 | 43 | 230 | 143 | 63 | 2745 | 1348 | 664 |
+| lara (4-byte weights) | 204 | 96 | 51 | 263 | 127 | 66 | 2943 | 1459 | 690 |
+| radixgraph | 618 | 350 | 179 | 626 | 324 | 194 | 4780 | 2435 | 1409 |
+| radixgraph (compacted) | 128 | 74 | 40 | 335 | 200 | 105 | 2189 | 1107 | 632 |
 
 Uniform:
 
 | library | 1-hop ns, 1 thr. | 1-hop ns, 2 thr. | 1-hop ns, 4 thr. | BFS ms, 1 thr. | BFS ms, 2 thr. | BFS ms, 4 thr. | PR×10 ms, 1 thr. | PR×10 ms, 2 thr. | PR×10 ms, 4 thr. |
 |---|---|---|---|---|---|---|---|---|---|
-| csr(static) | 75 | 37 | 20 | 374 | 137 | 70 | 1139 | 579 | 305 |
-| lara | 250 | 128 | 64 | 522 | 258 | 127 | 3933 | 2017 | 1065 |
-| lara (4-byte weights) | 256 | 131 | 69 | 549 | 263 | 141 | 4569 | 2113 | 1099 |
-| radixgraph | 1093 | 420 | 250 | 1423 | 563 | 307 | 10912 | 5380 | 2116 |
-| radixgraph (compacted) | 238 | 137 | 61 | 665 | 364 | 168 | 3234 | 1610 | 703 |
+| csr(static) | 86 | 41 | 26 | 352 | 146 | 100 | 1182 | 602 | 345 |
+| lara | 238 | 120 | 59 | 440 | 232 | 110 | 3981 | 2060 | 1025 |
+| lara (4-byte weights) | 249 | 144 | 70 | 488 | 299 | 124 | 5006 | 2295 | 1187 |
+| radixgraph | 1035 | 478 | 233 | 1448 | 599 | 297 | 9203 | 4694 | 2251 |
+| radixgraph (compacted) | 241 | 115 | 63 | 664 | 313 | 175 | 2696 | 1553 | 690 |
 
 ### Reading
 
 - **Memory: lara is the smallest of the structures that take updates,** at 13.6–16.2 bytes per
-  undirected edge, both directions stored: as small as a vector per node, 2.4–5.3 times smaller
-  than VCSR and DGAP, and 7–10 times smaller than Teseo and LiveGraph. With a 4-byte weight on
+  undirected edge, both directions stored: as small as a vector per node, 2.4–4.8 times smaller
+  than VCSR and DGAP, and 7.5–10 times smaller than Teseo and LiveGraph. With a 4-byte weight on
   each edge it takes 23.2–30.1 bytes, 1.5–1.6 times less than RadixGraph, which stores the same.
 - **Against RadixGraph, lara loses on writes to skewed graphs** and wins on memory and on reads
   that come between writes:
-  - Insert: RadixGraph is 1.4–1.6 times faster on Graph500, 2.3–2.7 times with weights on both
-    sides. On uniform the two are within 6%, and with weights RadixGraph is 1.3 times faster. Its
-    p99 is 2.7–2.9 times lower on Graph500 (1.2 against 3.4 µs) and lara's 1.7 times lower on
-    uniform.
-  - Remove: RadixGraph is 2.1–3.0 times faster on Graph500 and 1.1–1.3 times on uniform; with
-    weights 3.5–5.0 and 1.3–1.6 times. It appends a mark to the log and does not look for the
-    edge, nor say whether there was one; lara finds the edge and takes it out of a sorted list.
-  - Reads right after the inserts: lara is 3.3–3.5 times faster at 1-hop, 2.4–3.4 times at BFS
-    and 1.8–3.1 times at PageRank, and scans 14–29 times faster. RadixGraph checks every
-    neighbour against a bitmap there, to drop entries that a later one replaced.
-  - Reads after merging every log: RadixGraph's 1-hop is 1.6 times faster on Graph500 and 1.1
-    times on uniform, for its neighbours lie in one array per node. lara's BFS is 1.6–1.7 times
-    faster. PageRank node by node is 1.3 times faster in lara on Graph500 and 1.2 times slower
-    on uniform; lara's batched read is 1.7 times faster than RadixGraph's on Graph500 and level
-    with it on uniform.
-- **Reads scale alike over four threads.** lara's run 3.1–5.3 times as fast as on one thread, and
-  RadixGraph's 3.6–5.2 times; more than four times is the spread between runs. At four threads
-  lara is 1.8–3.9 times faster than RadixGraph with its logs unmerged. With them merged,
-  RadixGraph is 1.3 times faster at 1-hop on Graph500, level on uniform, and 1.2–1.5 times faster
-  at PageRank, and lara 1.2–1.3 times faster at BFS.
+  - Insert: RadixGraph is 1.6 times faster on Graph500, 2.2 times with weights on both sides. On
+    uniform the two are level, and with weights RadixGraph is 1.3 times faster. Its p99 is 2.5
+    times lower on Graph500 (1.2 against 3.1 µs) and lara's 1.9–2.0 times lower on uniform.
+  - Remove: RadixGraph is 2.3–2.9 times faster on Graph500, and lara 1.1–1.2 times faster on
+    uniform; with weights RadixGraph is 3.1–3.9 and 1.4–1.6 times faster. It appends a mark to the
+    log and does not look for the edge, nor say whether there was one; lara finds the edge and
+    takes it out of a sorted list.
+  - Reads right after the inserts: lara, with weights or without, is 3.2–4.3 times faster at
+    1-hop, 2.4–4.2 times at BFS and 2.2–2.8 times at PageRank, and scans 18–35 times faster.
+    RadixGraph checks every neighbour against a bitmap there, to drop entries that a later one
+    replaced.
+  - Reads after merging every log: RadixGraph's 1-hop is 1.3 times faster on Graph500 (1.7 times
+    against lara with weights) and level on uniform, for its neighbours lie in one array per node.
+    lara's BFS is 1.7–2.0 times faster. PageRank node by node is 1.4 times faster in lara on
+    Graph500 and level on uniform, and lara's batched read is 1.7–1.9 times faster than
+    RadixGraph's.
+- **Reads scale alike over four threads.** lara's run 3.6–4.3 times as fast as on one thread, and
+  RadixGraph's 3.2–4.9 times; more than four times is the spread between runs. At four threads
+  lara without weights is 2.1–4.2 times faster than RadixGraph with its logs unmerged. With them
+  merged, the two are within 8% at 1-hop, PageRank is level on Graph500 and 1.5 times faster in
+  RadixGraph on uniform, and lara is 1.6–1.7 times faster at BFS.
 - **Against the transactional structures, lara wins every column.** Teseo, LiveGraph and Aspen
-  pay for a transaction or a new version per edge: 3.7–31 µs per insert, against lara's 0.5 µs.
-  Their removals are 2.7–64 times slower, 1-hop reads 3.0–9.1 times, BFS 2.6–7.3 times and
-  PageRank 1.4–3.3 times. Their papers, and RadixGraph's, report updates over many threads, which
+  pay for a transaction or a new version per edge: 4.0–32 µs per insert, against lara's 0.5 µs.
+  Their removals are 3.3–82 times slower, 1-hop reads 3.9–12 times, BFS 3.3–8.8 times and
+  PageRank 2.6–4.8 times. Their papers, and RadixGraph's, report updates over many threads, which
   this does not measure.
 - **Against the packed-memory-array CSRs (VCSR, DGAP), lara loses on raw speed** and wins on
   memory and worst cases:
-  - Mean insert: VCSR is 2.3 times faster on Graph500 and 1.5 times on uniform; DGAP is within 8%
-    of lara.
-  - 1-hop: VCSR is 1.4–1.9 times faster; DGAP is level with lara on Graph500 and 1.2 times slower
-    on uniform.
-  - BFS: all three are within 10% of each other.
-  - PageRank node by node: both are 1.4–2.3 times faster. Against lara's batched read they are
-    1.1–1.2 times faster on Graph500 and 1.8 times on uniform.
-  - Worst insert: VCSR stops for 248 ms on Graph500 and DGAP for 142 ms on uniform, when they
+  - Mean insert: VCSR is 2.3 times faster on Graph500 and 1.4 times on uniform; DGAP is level
+    with lara on Graph500 and 1.1 times slower on uniform.
+  - 1-hop: VCSR is 1.4 times faster, and DGAP 1.3 times slower than lara.
+  - BFS: lara is 1.4 times faster than both on Graph500, and within 6% of them on uniform.
+  - PageRank node by node: both are 1.3–2.0 times faster. Against lara's batched read they are up
+    to 1.1 times faster.
+  - Worst insert: VCSR stops for 301 ms on Graph500 and DGAP for 145 ms on uniform, when they
     rebuild or resize the whole array. lara's worst sampled insert is 0.1 ms.
-  - lara's p99 insert on Graph500 (3.4 µs) is worse than theirs (1.0–1.1 µs): a hub leaf merges
-    its tail when 64 inserts have filled it, and a full leaf moves edges to a neighbour.
+  - lara's p99 insert on Graph500 (3.1 µs) is worse than theirs (1.1 µs): a hub leaf merges its
+    tail when 64 inserts have filled it, and a full leaf moves edges to a neighbour.
+- **Up to 65,536 nodes, lara is smaller than a vector per node,** at 13.2–13.7 bytes per edge
+  against 15.2–16.7. That is 4.4–5.5 times less than VCSR and DGAP and 2.8–3.3 times less than
+  RadixGraph; with weights, 1.5–1.7 times less than RadixGraph. The order of the rest is close to
+  that of the large graphs. RadixGraph still inserts 1.8–1.9 times faster on Graph500, and on
+  uniform the two are level. VCSR's 1-hop is level with lara's here, and lara's 1-hop is 1.1–1.3
+  times faster than RadixGraph's with its logs merged.
 - **Not every structure counts a repeated edge alike.** Teseo, LiveGraph and Aspen keep a set of
   edges, so the input's reverse pairs count once in them and twice in the others: about 2% of
   Graph500's edges. RadixGraph expects no repeats: it keeps both copies when it merges a log of

@@ -10,6 +10,8 @@
 //! and every proof about a bucket's edges is about that sequence. The lemmas here say what joining,
 //! cutting and overwriting bytes does to it, for both widths at once.
 
+#[cfg(verus_keep_ghost)]
+use crate::edge::MAX_WIDTH;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, lemma_u32, placed, u16_bytes, u16_of, u32_bytes, u32_of, window};
@@ -335,6 +337,33 @@ impl Ids {
             self.lemma_off(n as int);
         }
         n * self.len()
+    }
+
+    /// How many edges `room` bytes hold with values of `width` bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            room <= u32::MAX,
+            width <= MAX_WIDTH,
+        ensures
+            r == room as int / (self.size() + width),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "Verus has no `u64::from(usize)`, and `From` is not const; widths are below 33, and `room` fits 32 bits, as required"
+    )]
+    #[inline]
+    pub(crate) const fn edges_in(self, room: u64, width: usize) -> u64 {
+        // Every insert and removal in an array asks: without values, no division; with them, one
+        // of 32 bits, where each fits.
+        if width == 0 {
+            match self {
+                Self::Short => room / 2,
+                Self::Long => room / 4,
+            }
+        } else {
+            (room as u32 / (self.bytes() as u32 + width as u32)) as u64
+        }
     }
 
     /// Where target `k` of a run is from its start.

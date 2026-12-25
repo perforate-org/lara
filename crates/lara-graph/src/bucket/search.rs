@@ -280,7 +280,6 @@ spec fn parted<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target:
 fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) -> (u32, u32) {
     let (at, ids) = run;
     let (mut low, mut high) = (0, count);
-    let mut before = 0;
     // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -292,7 +291,6 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
             run_ascending(store, at as int, count as int, ids),
             forall|k: int| 0 <= k < low ==> #[trigger] nth_of(store, at as int, k as int, ids) <= target,
             high < count ==> nth_of(store, at as int, high as int, ids) > target,
-            low > 0 ==> before == nth_of(store, at as int, low - 1, ids),
         decreases high - low,
     ))]
     while high - low > WINDOW {
@@ -303,7 +301,6 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
         let _right = store.prefetch(at + ids.offset(mid + (high - mid) / 2));
         let here = nth(store, at, mid, ids);
         if here <= target {
-            before = here;
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|k: int| 0 <= k <= mid implies #[trigger] nth_of(store, at as int, k as int, ids) <= target by {
@@ -324,6 +321,7 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
         }
     }
     let bytes = window(store, from, n, ids);
+    let mut before = 0;
     let mut k = 0;
     // Bound: constant: at most `WINDOW` words.
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -337,7 +335,9 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
             forall|j: int| 0 <= j < n ==> #[trigger] ids.all(bytes@)[j as int] == nth_of(store, from as int, j as int, ids),
             forall|j: int| 0 <= j < low + k ==> #[trigger] nth_of(store, at as int, j as int, ids) <= target,
             high < count ==> nth_of(store, at as int, high as int, ids) > target,
-            low + k > 0 ==> before == nth_of(store, at as int, low + k - 1, ids),
+            k > 0 ==> before == nth_of(store, at as int, low + k - 1, ids),
+        ensures
+            low + k < count ==> nth_of(store, at as int, low + k, ids) > target,
         decreases n - k,
     ))]
     while k < n {
@@ -348,12 +348,18 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
             lemma_nth_on(store.owned(), at as int, low as int, k as int, ids);
         }
         if here > target {
-            return (low + k, before);
+            break;
         }
         before = here;
         k += 1;
     }
-    (high, before)
+    // The target before the window is read only when needed, rather than carried through the search
+    // above, whose steps the compiler would then make wait for each target instead of guessing the
+    // half: slower where targets come from main memory.
+    if k == 0 && low > 0 {
+        before = nth(store, at, low - 1, ids);
+    }
+    (low + k, before)
 }
 
 /// Where `target` goes among the `count` targets of a tail at `at`: after every one not above it

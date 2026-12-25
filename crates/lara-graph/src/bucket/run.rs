@@ -700,51 +700,87 @@ impl Stop {
 ))]
 #[inline]
 fn scan(words: (&[u8], Ids), count: u32, target: u32, stop: Stop) -> u32 {
+    let (bytes, ids) = words;
     // The width is chosen once, out of the loop: each arm is compiled for its own.
-    match words.1 {
-        Ids::Short => scan_each((words.0, Ids::Short), count, target, stop),
-        Ids::Long => scan_each((words.0, Ids::Long), count, target, stop),
+    match ids {
+        Ids::Short => {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(ids.all(bytes@)));
+            scan_each(le::words::<2>(bytes), le::short_from, count, (target, stop))
+        }
+        Ids::Long => {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(ids.all(bytes@)));
+            scan_each(le::words::<4>(bytes), le::u32_from, count, (target, stop))
+        }
     }
 }
 
-/// [`scan`], compiled anew where the width is known.
+/// [`scan`] for the targets `want`, each of which `read` gives of its `N` bytes. The bytes come
+/// in arrays of that length, not as a slice to cut anew for each target: with a bound to check
+/// for each, removing an edge from a graph in main memory takes a fifth longer.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    with
+        Ghost(want): Ghost<Seq<u32>>,
     requires
-        count <= SCAN,
-        count <= words.1.all(words.0@).len(),
+        count <= want.len(),
+        want.len() == words@.len(),
+        forall|k: int| 0 <= k < want.len() ==> call_requires(read, (#[trigger] words@[k],)),
+        forall|k: int, t: u32| 0 <= k < want.len() && #[trigger] call_ensures(read, (words@[k],), t) ==> t == want[k],
     ensures
         r <= count,
-        forall|j: int| 0 <= j < r ==> !stop.spec_at(#[trigger] words.1.all(words.0@)[j], target),
-        r < count ==> stop.spec_at(words.1.all(words.0@)[r as int], target),
+        forall|j: int| 0 <= j < r ==> !sought.1.spec_at(#[trigger] want[j], sought.0),
+        r < count ==> sought.1.spec_at(want[r as int], sought.0),
 ))]
 #[expect(
     clippy::inline_always,
-    reason = "compiled for the width each caller names"
+    reason = "compiled for the width and the stop each caller names"
+)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "in bounds, as Verus proves; the compiler drops the checks"
 )]
 #[inline(always)]
-fn scan_each(words: (&[u8], Ids), count: u32, target: u32, stop: Stop) -> u32 {
-    let (bytes, ids) = words;
-    let n = if count < SCAN { count } else { SCAN };
+fn scan_each<const N: usize>(
+    words: &[[u8; N]],
+    read: impl Fn([u8; N]) -> u32,
+    count: u32,
+    sought: (u32, Stop),
+) -> u32 {
+    let (target, stop) = sought;
+    let len = words.len();
+    // Always `count`: said so that the compiler sees each index in bounds.
+    let n = if index(count) < len {
+        index(count)
+    } else {
+        len
+    };
     let mut k = 0;
+    let mut at = 0;
     // Bound: constant: at most `SCAN` entries.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             k <= n,
+            at == k,
             n == count,
-            n <= SCAN,
-            n <= ids.all(bytes@).len(),
-            words == (bytes, ids),
-            forall|j: int| 0 <= j < k ==> !stop.spec_at(#[trigger] ids.all(bytes@)[j], target),
+            n <= len,
+            len == words@.len(),
+            len == want.len(),
+            sought == (target, stop),
+            forall|k: int| 0 <= k < want.len() ==> call_requires(read, (#[trigger] words@[k],)),
+            forall|k: int, t: u32| 0 <= k < want.len() && #[trigger] call_ensures(read, (words@[k],), t) ==> t == want[k],
+            forall|j: int| 0 <= j < k ==> !stop.spec_at(#[trigger] want[j], target),
         decreases n - k,
     ))]
     while k < n {
-        if stop.at(ids.key(bytes, index(k)), target) {
-            return k;
+        if stop.at(read(words[k]), target) {
+            return at;
         }
         k += 1;
+        at += 1;
     }
-    n
+    count
 }
 
 #[cfg(verus_keep_ghost)]
@@ -812,7 +848,12 @@ fn scan_run<M: Memory>(
     let r = scan(held, count, target, stop);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_scanned(store, (at as int, ids), (bytes@, count as int), r as int, (target, stop));
+        let read = held.0@;
+        assert(read =~= bytes@);
+        assert forall|j: int| 0 <= j < r implies !stop.spec_at(#[trigger] ids.all(read)[j], target) by {
+            assert(!stop.spec_at(held.1.all(held.0@)[j], target));
+        }
+        lemma_scanned(store, (at as int, ids), (read, count as int), r as int, (target, stop));
     }
     r
 }
@@ -1115,6 +1156,7 @@ pub(super) fn remove_at<M: Memory>(
             == pairs(run.1.all(source.0@), source.1@, edge.1@.len() as int).insert(place.1 as int, (edge.0, edge.1@)),
 ))]
 #[expect(clippy::as_conversions, reason = "Verus has no `u64::from(usize)`")]
+#[inline]
 pub(super) fn lay<M: Memory>(
     store: &mut Store<M>,
     run: Run,
