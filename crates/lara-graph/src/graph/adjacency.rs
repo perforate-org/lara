@@ -1323,9 +1323,27 @@ impl<M: Memory> Graph<M> {
         direction: Direction,
     ) -> Edges<'_, M> {
         let width = self.labels.width(label).len();
-        let key = Key::new(label, direction);
+        let look = self.look(node, Key::new(label, direction), Need::Bucket);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(label), Ghost(direction));
+        self.lend_looked(look, width)
+    }
+
+    /// The numbers of the nodes at the other end of a node's edges of a key, each with its edge's
+    /// value of `width` bytes, in storage order, from what a look for its bucket found.
+    #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<NodeId>, Ghost(label): Ghost<Label>, Ghost(direction): Ghost<Direction>
+        requires
+            self.inv(),
+            self.looked(node, Key::of(label, direction), look),
+            !(look is Array),
+            width == self.labels.width_of(label).size(),
+        ensures
+            r.left() == self.adjacent(node, label, direction),
+    ))]
+    pub(super) fn lend_looked(&self, look: Look, width: usize) -> Edges<'_, M> {
         let at = (&self.store, &self.buffer);
-        let found = match self.look(node, key, Need::Bucket) {
+        let found = match look {
             Look::Inline(bytes, size, count) => {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {

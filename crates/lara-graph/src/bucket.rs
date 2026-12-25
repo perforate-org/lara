@@ -951,6 +951,56 @@ impl Bucket {
         }
     }
 
+    /// Where a read of an array's values, of `width` bytes each, starts, and where it ends or has
+    /// read two cache lines: `None` when there are none outside the head, or a hub's.
+    #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>
+        requires
+            self.ok(store, node, model),
+            width == model.size(),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the store is for the proofs")
+    )]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 33"
+    )]
+    pub(crate) fn values_at<M: Memory>(
+        &self,
+        store: &Store<M>,
+        width: usize,
+    ) -> Option<(u64, u64)> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_model(store, node, model);
+            self.lemma_ok(store, node, model);
+        }
+        match self.head.tier {
+            Tier::Array {
+                count,
+                class,
+                at,
+                ids,
+            } if width > 0 => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    array::lemma_arrays(store, self.head_of(), width as int, count as int);
+                    assert(count * width <= 65535 * 32) by (nonlinear_arith)
+                        requires count <= 65535, width <= 32;
+                }
+                let from = array::values_of(class, at, width, ids);
+                let bytes = u64::from(count) * width as u64;
+                Some((
+                    from,
+                    from.saturating_add(if bytes < 2 * LINE { bytes } else { 2 * LINE }),
+                ))
+            }
+            Tier::Array { .. } | Tier::Hub { .. } | Tier::Inline { .. } => None,
+        }
+    }
+
     /// The bytes a packed entry needs for the bucket to take `more` edges, when its place has
     /// too few: an inline head in a packed list grows before it spills.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>

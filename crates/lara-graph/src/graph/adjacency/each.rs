@@ -1,11 +1,12 @@
-//! Reading the neighbours of many nodes at once, a stage at a time: every node's record is
-//! hinted, then every node's bucket is looked up and its edges hinted, after the bucket's head
-//! where that lies in a list outside the record, then every node's edges are read, so that the
-//! memory waits of a stage's nodes overlap instead of following one another.
+//! Reading the neighbours or the edges of many nodes at once, a stage at a time: every node's
+//! record is hinted, then every node's bucket is looked up and its edges hinted, after the
+//! bucket's head where that lies in a list outside the record, then every node's edges are read,
+//! so that the memory waits of a stage's nodes overlap instead of following one another.
 
 use super::Look;
 #[cfg(verus_keep_ghost)]
 use super::*;
+use crate::bucket::read::lend::edges::Edges;
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::graph::Graph;
 use crate::neighbors::Neighbors;
@@ -24,10 +25,48 @@ const STAGE: usize = 16;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const LINE: u64 = 64;
 
+/// What a read of many nodes reads of each one's edges.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+pub(super) enum Part {
+    /// Their other ends.
+    Targets,
+    /// Their other ends and their values, of so many bytes each.
+    Edges(usize),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Part {
+    /// What a look at a node's bucket is to find for it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            (r is Bucket) == (self is Edges),
+    ))]
+    const fn need(self) -> Need {
+        match self {
+            Self::Targets => Need::Targets,
+            Self::Edges(_) => Need::Bucket,
+        }
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
 
+impl Part {
+    /// The values are as wide as those of the label of `key` are.
+    pub(super) open spec fn fits<M: Memory>(self, graph: &Graph<M>, key: Key) -> bool {
+        self matches Part::Edges(width) ==> width == graph.labels.width_of(key.label_of()).size()
+    }
+}
+
 impl<M: Memory> Graph<M> {
+    /// A look at `node`'s bucket of the key `sought.0` found what `look` says, for a read of
+    /// `sought.1`: with values to read, never an array's targets alone.
+    pub(super) open spec fn looked_for(&self, node: NodeId, sought: (Key, Part), look: Look) -> bool {
+        self.looked(node, sought.0, look) && (sought.1 is Edges ==> !(look is Array))
+    }
+
     /// The nodes at the other end of the edges of `label` in `direction` of each of `nodes`, in
     /// storage order, node after node.
     pub open spec fn adjacent_each(&self, nodes: Seq<NodeId>, label: Label, direction: Direction) -> Seq<u32>
@@ -179,7 +218,7 @@ impl<M: Memory> Graph<M> {
             } else {
                 nodes.len()
             };
-            self.look_stage(nodes, (i, end), key, &mut looks);
+            self.look_stage(nodes, (i, end), (key, Part::Targets), &mut looks);
             let mut k = 0;
             // Bound: slice: a stage of the nodes asked about.
             #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -189,7 +228,7 @@ impl<M: Memory> Graph<M> {
                 end - i <= STAGE,
                 k <= end - i,
                 key == Key::of(label, direction),
-                forall|m: int| 0 <= m < end - i ==> self.looked(#[trigger] nodes@[i + m], key, looks@[m]),
+                forall|m: int| 0 <= m < end - i ==> self.looked_for(#[trigger] nodes@[i + m], (key, Part::Targets), looks@[m]),
                 out@ == self.adjacent_each(nodes@.take(i + k), label, direction),
                 ends@.len() == i + k,
                 forall|m: int| 0 <= m < i + k ==> #[trigger] ends@[m]
@@ -212,7 +251,7 @@ impl<M: Memory> Graph<M> {
                 }
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    assert(self.looked(nodes@[i + k], key, looks@[k as int]));
+                    assert(self.looked_for(nodes@[i + k], (key, Part::Targets), looks@[k as int]));
                     self.lemma_each_step(nodes@, label, direction, (i + k) as int);
                 }
                 #[cfg(verus_keep_ghost)]
@@ -238,19 +277,21 @@ impl<M: Memory> Graph<M> {
             self.inv(),
             range.0 <= range.1 <= nodes@.len(),
             range.1 - range.0 <= STAGE,
+            sought.1.fits(self, sought.0),
         ensures
             forall|k: int| 0 <= k < range.1 - range.0
-                ==> self.looked(#[trigger] nodes@[range.0 + k], key, final(looks)@[k]),
+                ==> self.looked_for(#[trigger] nodes@[range.0 + k], sought, final(looks)@[k]),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
     fn look_stage(
         &self,
         nodes: &[NodeId],
         range: (usize, usize),
-        key: Key,
+        sought: (Key, Part),
         looks: &mut [Look; STAGE],
     ) {
         let (i, end) = range;
+        let (key, part) = sought;
         self.hint_records(nodes, range);
         let mut later = [false; STAGE];
         let mut j = i;
@@ -259,18 +300,22 @@ impl<M: Memory> Graph<M> {
         invariant
             self.inv(),
             i <= j <= end <= nodes@.len(),
+            sought == (key, part),
+            part.fits(self, key),
             end - i <= STAGE,
-            forall|k: int| 0 <= k < j - i ==> later@[k] || self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
+            forall|k: int| 0 <= k < j - i ==> later@[k] || self.looked_for(#[trigger] nodes@[i + k], sought, looks@[k]),
         ensures
-            forall|k: int| 0 <= k < end - i ==> later@[k] || self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
+            forall|k: int| 0 <= k < end - i ==> later@[k] || self.looked_for(#[trigger] nodes@[i + k], sought, looks@[k]),
         decreases end - j,
         ))]
         while j < end {
             let Some(&node) = nodes.get(j) else {
                 break;
             };
-            if let Some(look) = self.look_or_hint(node, key) {
-                self.hint_look(look);
+            if let Some(look) = self.look_or_hint(node, key, part.need()) {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node));
+                self.hint_look(look, sought);
                 looks[j - i] = look;
             } else {
                 later[j - i] = true;
@@ -283,11 +328,13 @@ impl<M: Memory> Graph<M> {
         invariant
             self.inv(),
             i <= j <= end <= nodes@.len(),
+            sought == (key, part),
+            part.fits(self, key),
             end - i <= STAGE,
-            forall|k: int| 0 <= k < end - i ==> later@[k] || self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
-            forall|k: int| 0 <= k < j - i ==> self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
+            forall|k: int| 0 <= k < end - i ==> later@[k] || self.looked_for(#[trigger] nodes@[i + k], sought, looks@[k]),
+            forall|k: int| 0 <= k < j - i ==> self.looked_for(#[trigger] nodes@[i + k], sought, looks@[k]),
         ensures
-            forall|k: int| 0 <= k < end - i ==> self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
+            forall|k: int| 0 <= k < end - i ==> self.looked_for(#[trigger] nodes@[i + k], sought, looks@[k]),
         decreases end - j,
         ))]
         while j < end {
@@ -295,32 +342,34 @@ impl<M: Memory> Graph<M> {
                 break;
             };
             if later[j - i] {
-                let look = self.look(node, key, Need::Targets);
-                self.hint_look(look);
+                let look = self.look(node, key, part.need());
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node));
+                self.hint_look(look, sought);
                 looks[j - i] = look;
             }
             j += 1;
         }
     }
 
-    /// [`Self::look`] of `node`'s targets of `key`, unless its record names a list that may hold
+    /// [`Self::look`] at `node`'s bucket of `key`, unless its record names a list that may hold
     /// the head: then that is hinted, and there is no look yet.
     #[inline]
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
         ensures
-            r matches Some(look) ==> self.looked(node, key, look),
+            r matches Some(look) ==> self.looked(node, key, look) && (need is Bucket ==> !(look is Array)),
     ))]
-    fn look_or_hint(&self, node: NodeId, key: Key) -> Option<Look> {
+    fn look_or_hint(&self, node: NodeId, key: Key, need: Need) -> Option<Look> {
         let Some(record) = Record::read(&self.store, node.id()) else {
-            return Some(self.look(node, key, Need::Targets));
+            return Some(self.look(node, key, need));
         };
         if let Some((from, to)) = record.sought(key) {
             self.hint_bytes(from, to);
             None
         } else {
-            Some(self.look(node, key, Need::Targets))
+            Some(self.look(node, key, need))
         }
     }
 
@@ -374,20 +423,70 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// Hints where the edges a look found lie outside their head.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
+    /// Hints where the edges a look at `node`'s bucket found lie outside their head, as much of
+    /// them as `sought` names.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<NodeId>
         requires
             self.inv(),
+            self.looked_for(node, sought, look),
+            sought.1.fits(self, sought.0),
     ))]
-    fn hint_look(&self, look: Look) {
+    fn hint_look(&self, look: Look, sought: (Key, Part)) {
         let at = match look {
-            Look::Found(Some(bucket)) => bucket.edges_at(),
+            Look::Found(Some(bucket)) => {
+                if let Part::Edges(width) = sought.1 {
+                    #[cfg(verus_keep_ghost)]
+                    proof_decl! {
+                        let ghost n = node.number() as int;
+                        let ghost model = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, sought.0));
+                        self.lemma_bucket_of(n, sought.0);
+                    }
+                    #[cfg(verus_keep_ghost)]
+                    proof_with!(Ghost(n), Ghost(model));
+                    let values = bucket.values_at(&self.store, width);
+                    if let Some((from, to)) = values {
+                        self.hint_bytes(from, to);
+                    }
+                }
+                bucket.edges_at()
+            }
             Look::Array((at, _), _) => Some(at),
             Look::Found(None) | Look::Inline(..) => None,
         };
         if let Some(at) = at {
             // A line's worth of edges, which lie in two lines unless they start one.
             self.hint_bytes(at, at.saturating_add(LINE));
+        }
+    }
+
+    /// Calls `f` with each of `nodes`, in their order, and its edges of `relation`, a label and a
+    /// direction, read a stage of the nodes at a time as [`Self::neighbors_each`] reads: the
+    /// proved looks and [`Self::lend_looked`], for a caller the proofs do not cover.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub(crate) fn edges_each<'g>(
+        &'g self,
+        nodes: &[NodeId],
+        relation: (Label, Direction),
+        mut f: impl FnMut(NodeId, Edges<'g, M>),
+    ) {
+        let (label, direction) = relation;
+        if matches!(self.store.prefetch(0), Prefetch::Ignored) {
+            // Bound: slice: the nodes asked about.
+            for &node in nodes {
+                f(node, self.lend_edges(node, label, direction));
+            }
+            return;
+        }
+        let key = Key::new(label, direction);
+        let width = self.labels.width(label).len();
+        let mut looks = [Look::Found(None); STAGE];
+        // Bound: slice: the nodes asked about.
+        for some in nodes.chunks(STAGE) {
+            self.look_stage(some, (0, some.len()), (key, Part::Edges(width)), &mut looks);
+            // Bound: slice: a stage of the nodes asked about.
+            for (&node, &look) in some.iter().zip(&looks) {
+                f(node, self.lend_looked(look, width));
+            }
         }
     }
 }

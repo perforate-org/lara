@@ -10,7 +10,7 @@
 use core::ops::ControlFlow;
 use lara_graph::low_level::LowLevel;
 use lara_graph::memory::{CowMemory, GrowFailed, HeapMemory, Memory, Prefetch};
-use lara_graph::{Direction, EdgeLabel, Graph, Neighbors, NodeId, NodeLabel, Property};
+use lara_graph::{Direction, EdgeLabel, Graph, Neighbors, NodeId, NodeLabel, Property, Value};
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 const WEIGHS: EdgeLabel<u64> = EdgeLabel::new(1);
@@ -89,7 +89,33 @@ fn check_each<M: Memory>(graph: &Graph<M>) {
         }
         assert_eq!(out.iter().collect::<Vec<_>>(), alone);
         assert_eq!(ends, lengths);
+        check_edges_each(graph, &nodes, WEIGHS, direction);
+        check_edges_each(graph, &nodes, FOLLOWS, direction);
     }
+}
+
+/// Checks the edges of `nodes` read at once, each with its value, against those of each read alone.
+fn check_edges_each<M: Memory, V>(
+    graph: &Graph<M>,
+    nodes: &[NodeId],
+    label: EdgeLabel<V>,
+    direction: Direction,
+) {
+    let graph = LowLevel::new(graph);
+    let mut together = Vec::new();
+    graph.edges_each(nodes, label, direction, |v, edges| {
+        let mut read = Vec::new();
+        edges.for_each(|other, value| read.push((other, value.to_vec())));
+        together.push((v, read));
+    });
+    let alone = nodes.iter().map(|&v| {
+        let mut read = Vec::new();
+        graph.visit_values(v, label, direction, |other, value| {
+            read.push((other, value.to_vec()));
+        });
+        (v, read)
+    });
+    assert_eq!(together, alone.collect::<Vec<_>>(), "{direction:?}");
 }
 
 /// Nodes read at once whose heads lie in their records, in lists that the record hints at whole
@@ -120,8 +146,40 @@ fn many_nodes_of_many_labels() {
             }
             assert_eq!(out.iter().collect::<Vec<_>>(), alone, "{l} {direction:?}");
             assert_eq!(ends, lengths, "{l} {direction:?}");
+            check_edges_each(&graph, &nodes, label(l), direction);
         }
     }
+}
+
+/// Nodes read at once whose edges carry values of widths that place them within a cache line of
+/// their targets or lines away, few enough for the head and too many for one array.
+#[test]
+fn many_nodes_with_values_of_many_widths() {
+    fn weigh<const N: usize>(graph: &mut Graph, l: u16)
+    where
+        [u8; N]: Value,
+    {
+        let label = EdgeLabel::<[u8; N]>::new(l);
+        for (v, few) in (0u32..).zip([0, 1, 2, 3, 5, 9, 17, 40, 130, 600].iter().cycle().take(50)) {
+            for e in 0..*few {
+                let value = [u8::try_from((v + e) % 251).unwrap(); N];
+                let b = NodeId::new((v + 7 * e) % 1000);
+                graph
+                    .add_edge_with_value(NodeId::new(v), b, label, value)
+                    .unwrap();
+            }
+        }
+        let nodes: Vec<NodeId> = (0..60).chain([5000, 9]).map(NodeId::new).collect();
+        for direction in [Direction::Outgoing, Direction::Incoming] {
+            check_edges_each(graph, &nodes, label, direction);
+        }
+    }
+    let mut graph = Graph::new();
+    graph.add_nodes(1000).unwrap();
+    weigh::<1>(&mut graph, 0);
+    weigh::<8>(&mut graph, 1);
+    weigh::<16>(&mut graph, 2);
+    weigh::<32>(&mut graph, 3);
 }
 
 /// Grows node 0's edges to `most` in steps, checking it and a target at every size the bucket

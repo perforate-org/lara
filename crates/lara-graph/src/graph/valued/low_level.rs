@@ -397,6 +397,26 @@ impl<'g, M: Memory> LowLevel<'g, M> {
             .neighbors_each(nodes, label.label(), direction, out, ends);
     }
 
+    /// Calls `f` with each of `nodes`, in their order, and its edges of `label` in `direction`,
+    /// each with its value, as [`Self::iter_values`] hands them out.
+    ///
+    /// On a memory that prefetches ([`Memory::prefetch`]), the memory waits of a few nodes at a
+    /// time overlap, as in [`Self::neighbors_each`]. Nothing is gathered here: each value is lent
+    /// where it lies when the memory lends it.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub fn edges_each<V>(
+        self,
+        nodes: &[NodeId],
+        label: EdgeLabel<V>,
+        direction: Direction,
+        mut f: impl FnMut(NodeId, ValueBytes<'g, M>),
+    ) {
+        self.graph
+            .edges_each(nodes, (label.label(), direction), |node, raw| {
+                f(node, ValueBytes::new(raw));
+            });
+    }
+
     /// Every label and direction of `node`'s edges, each once with how many edges it has, in
     /// the order the node keeps them: one read of the node, where [`Graph::edge_labels`] and
     /// [`Graph::degree`] read it once per call.
