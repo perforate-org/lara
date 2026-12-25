@@ -140,8 +140,8 @@ impl Memory for Reserved {
     }
 
     fn copy_within(&mut self, from: u64, to: u64, len: usize) -> bool {
-        let to = self.range(to, len).start;
-        self.0.copy_within(self.range(from, len), to);
+        let (from, to) = (self.range(from, len), self.range(to, len));
+        self.0.copy_within(from, to.start);
         true
     }
 }
