@@ -321,14 +321,7 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
         }
     }
     let bytes = window(store, from, n, ids);
-    // Read again rather than carried through the search above, whose steps the compiler would then
-    // make wait for each target instead of guessing the half: slower where targets come from main
-    // memory.
-    let mut before = if low == 0 {
-        0
-    } else {
-        nth(store, at, low - 1, ids)
-    };
+    let mut before = 0;
     let mut k = 0;
     // Bound: constant: at most `WINDOW` words.
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -342,7 +335,9 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
             forall|j: int| 0 <= j < n ==> #[trigger] ids.all(bytes@)[j as int] == nth_of(store, from as int, j as int, ids),
             forall|j: int| 0 <= j < low + k ==> #[trigger] nth_of(store, at as int, j as int, ids) <= target,
             high < count ==> nth_of(store, at as int, high as int, ids) > target,
-            low + k > 0 ==> before == nth_of(store, at as int, low + k - 1, ids),
+            k > 0 ==> before == nth_of(store, at as int, low + k - 1, ids),
+        ensures
+            low + k < count ==> nth_of(store, at as int, low + k, ids) > target,
         decreases n - k,
     ))]
     while k < n {
@@ -353,12 +348,18 @@ fn halve<M: Memory>(store: &Store<M>, run: (u64, Ids), count: u32, target: u32) 
             lemma_nth_on(store.owned(), at as int, low as int, k as int, ids);
         }
         if here > target {
-            return (low + k, before);
+            break;
         }
         before = here;
         k += 1;
     }
-    (high, before)
+    // The target before the window is read only when needed, rather than carried through the search
+    // above, whose steps the compiler would then make wait for each target instead of guessing the
+    // half: slower where targets come from main memory.
+    if k == 0 && low > 0 {
+        before = nth(store, at, low - 1, ids);
+    }
+    (low + k, before)
 }
 
 /// Where `target` goes among the `count` targets of a tail at `at`: after every one not above it
