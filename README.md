@@ -150,14 +150,14 @@ The API documentation is built with `cargo doc -p lara-graph --all-features --op
 
 ## Performance
 
-Against other Rust graph libraries that take updates, lara reads one hop on skewed graphs about
-as fast as a vector per node and several hops up to three times faster, in two to three times
-less memory; a frozen CSR reads faster still. Inserts are where it loses: 1.6–3.3 times slower
-than a vector per node, though its slowest insert takes about 35 µs where a vector's doubling
-reaches up to 0.6 ms. [`docs/benchmarks.md`](docs/benchmarks.md) has the figures, wins and losses both, and the
-comparison with dynamic graph structures from the literature; [`benches/`](benches/README.md)
-has the code. The instruction counts of every operation on the Internet Computer are in
-[`benches/ic/canbench_results.yml`](benches/ic/canbench_results.yml).
+Against other Rust graph libraries that take updates, lara reads one hop about as fast as a
+vector per node, and several hops on skewed graphs up to three and a half times faster, in two to
+three times less memory; a frozen CSR reads faster still. Inserts are where it loses: 1.6–3.4
+times slower than a vector per node, though its slowest insert takes about 40 µs where a vector's
+doubling reaches up to 0.8 ms. [`docs/benchmarks.md`](docs/benchmarks.md) has the figures, wins
+and losses both, and the comparison with dynamic graph structures from the literature;
+[`benches/`](benches/README.md) has the code. The instruction counts of every operation on the
+Internet Computer are in [`benches/ic/canbench_results.yml`](benches/ic/canbench_results.yml).
 
 ## What you can rely on
 
