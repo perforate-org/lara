@@ -30,8 +30,9 @@ use vstd::prelude::*;
 pub(crate) enum Want<'a> {
     /// Any edge to the target.
     Target,
-    /// An edge to the target carrying this value.
-    Edge(&'a [u8]),
+    /// An edge to the target carrying this value: a reference to the slice, so that a search is a
+    /// tag and one pointer, which calls pass in registers.
+    Edge(&'a &'a [u8]),
     /// An edge to the target carrying a value of these.
     Among(&'a Bag<'a>),
 }
@@ -111,7 +112,7 @@ impl<'a> Want<'a> {
         ensures
             r == (if value@.len() == 0 { Want::Target } else { Want::Edge(value) }),
     ))]
-    pub(crate) fn carrying(value: &'a [u8]) -> Self {
+    pub(crate) fn carrying(value: &'a &'a [u8]) -> Self {
         if value.is_empty() {
             Want::Target
         } else {

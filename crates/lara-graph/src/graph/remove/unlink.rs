@@ -575,7 +575,8 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(w));
         at.0.read(&self.store, at.1, was);
-        let want = Want::carrying(was);
+        let was: &[u8] = was;
+        let want = Want::carrying(&was);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(was@ == e.1);

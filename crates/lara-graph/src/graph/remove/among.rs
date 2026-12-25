@@ -1,10 +1,10 @@
 //! Removing many of the parallel edges between two nodes at once, by the values they carry: each
 //! end's bucket walked once over its edges to the other end, rather than once for every value.
 
-use crate::bucket::{Bag, Removed, Want};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::{Spot, values_in};
-use crate::edge::{Direction, Key, Label, MAX_LEN, NodeId};
+use crate::bucket::values_in;
+use crate::bucket::{Bag, Bucket, Removed, Spot, Want};
+use crate::edge::{Direction, Key, Label, MAX_LEN, NodeId, Width};
 use crate::error::Error;
 use crate::graph::count::Counts;
 #[cfg(verus_keep_ghost)]
@@ -534,24 +534,13 @@ impl<M: Memory> Graph<M> {
                 spot
             } else {
                 // Done with the leaf, or the array: joined to the next now, or it would stay.
-                if let Some(spot) = last.take() {
-                    #[cfg(verus_keep_ghost)]
-                    proof_decl! {
-                        let ghost unsettled = self.store;
-                    }
-                    #[cfg(verus_keep_ghost)]
-                    proof_with!(Ghost(n), Ghost(key), Ghost((n, key, Spot::Index(0))));
-                    let settled = self.settle_at(bucket, (width, Removed::At(spot)));
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        bucket.edges_in(&unsettled, w).to_multiset_ensures();
-                        settled.edges_in(&self.store, w).to_multiset_ensures();
-                    }
-                    bucket = settled;
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        self.lemma_bucket_of(n, key);
-                    }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(n), Ghost(key));
+                let settled = self.settle_last(bucket, width, last.take());
+                bucket = settled;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_bucket_of(n, key);
                 }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(n), Ghost(w));
@@ -601,15 +590,58 @@ impl<M: Memory> Graph<M> {
             }
             removed += 1;
         }
-        if let Some(spot) = last {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(key), Ghost((n, key, Spot::Index(0))));
-            let settled = self.settle_at(bucket, (width, Removed::At(spot)));
-            bucket = settled;
-        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n), Ghost(key));
+        let settled = self.settle_last(bucket, width, last);
+        bucket = settled;
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(key));
         let left = self.settle_drained(bucket, (width, other.id()), removed);
         (removed, left)
+    }
+
+    /// Moves `bucket`, node `node`'s of `key`, to a smaller place if removals left it far from
+    /// full, the graph's edges as they were, and gives it back: a hub checks the leaf of `last`,
+    /// where an edge was removed; with none removed since the last check nothing is to do.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>
+        requires
+            sound(&old(self).store, &old(self).labels, old(self).heads@),
+            old(self).scratch.ready(),
+            labeled(&old(self).labels, old(self).heads@),
+            has_key(old(self).heads@, node, key),
+            bucket == bucket_at(&old(self).store, old(self).heads@, node, key_at(old(self).heads@, node, key)),
+            width == old(self).labels.width_of(key.label_of()),
+            last matches Some(s) ==> bucket.lists(&old(self).store, s),
+        ensures
+            final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
+            final(self).columns == old(self).columns,
+            sound(&final(self).store, &final(self).labels, final(self).heads@),
+            final(self).scratch.ready(),
+            final(self).labels == old(self).labels,
+            final(self).store.id() == old(self).store.id(),
+            labeled(&final(self).labels, final(self).heads@),
+            forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
+                == half(&old(self).store, &old(self).labels, old(self).heads@, d),
+            rest_kept(&final(self).store, &old(self).store, &old(self).labels, final(self).heads@, old(self).heads@, key.direction_of()),
+            marks_kept(&final(self).store, &old(self).store),
+            final(self).store.nodes() == old(self).store.nodes(),
+            has_key(final(self).heads@, node, key),
+            r == bucket_at(&final(self).store, final(self).heads@, node, key_at(final(self).heads@, node, key)),
+            r.edges_in(&final(self).store, width).len() == bucket.edges_in(&old(self).store, width).len(),
+    ))]
+    fn settle_last(&mut self, bucket: Bucket, width: Width, last: Option<Spot>) -> Bucket {
+        let Some(spot) = last else {
+            return bucket;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(key), Ghost((node, key, Spot::Index(0))));
+        let settled = self.settle_at(bucket, (width, Removed::At(spot)));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            bucket.edges_in(&old(self).store, width).to_multiset_ensures();
+            settled.edges_in(&self.store, width).to_multiset_ensures();
+        }
+        settled
     }
 }

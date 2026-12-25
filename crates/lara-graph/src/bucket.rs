@@ -1517,7 +1517,8 @@ impl Bucket {
         ensures
             r == want.admits(self.edge_in(store, spot, width), target),
     ))]
-    #[inline]
+    // A call of its own, so that the search it comes before stays inline in what removes an edge.
+    #[inline(never)]
     fn holds_at<M: Memory>(
         &self,
         store: &Store<M>,
