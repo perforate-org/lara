@@ -5,7 +5,7 @@ mod dice;
 
 use dice::Dice;
 use lara_graph::low_level::LowLevel;
-use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, Property};
+use lara_graph::{Direction, EdgeLabel, Graph, Neighbors, NodeId, NodeLabel, Property};
 use std::time::Instant;
 
 const LABEL: EdgeLabel = EdgeLabel::new(0);
@@ -18,13 +18,13 @@ const PROBES: usize = 200_000;
 /// The graph's edges and the nodes that are looked up.
 struct Work {
     nodes: u64,
-    edges: Vec<(u32, u32)>,
+    edges: Vec<(u32, u32, u16)>,
     probes: Vec<u32>,
 }
 
 impl Work {
     /// The ends of an edge that the `i`-th lookup is about.
-    fn picked(&self, i: usize) -> (NodeId, NodeId) {
+    fn picked(&self, i: usize) -> (NodeId, NodeId, EdgeLabel) {
         ends(self.edges[i * 7 % self.edges.len()])
     }
 }
@@ -37,25 +37,31 @@ fn skewed(d: &mut Dice, nodes: u64, power: u32) -> u32 {
     (y * nodes / one) as u32
 }
 
-fn draw(shape: &str, nodes: u64, edges: u64) -> Vec<(u32, u32)> {
+fn draw(shape: &str, nodes: u64, edges: u64) -> Vec<(u32, u32, u16)> {
     let mut d = Dice(7);
     match shape {
         "skew" => (0..edges)
-            .map(|_| (skewed(&mut d, nodes, 2), skewed(&mut d, nodes, 3)))
+            .map(|_| (skewed(&mut d, nodes, 2), skewed(&mut d, nodes, 3), 0))
+            .collect(),
+        "labels" => (0..edges)
+            .map(|_| {
+                let (a, b) = (d.roll(nodes) as u32, d.roll(nodes) as u32);
+                (a, b, d.roll(4) as u16)
+            })
             .collect(),
         "ring" => (0..edges)
             .map(|i| (i % nodes, (i % nodes + (i / nodes + 1) * 7919) % nodes))
-            .map(|(a, b)| (a as u32, b as u32))
+            .map(|(a, b)| (a as u32, b as u32, 0))
             .collect(),
-        _ => panic!("the shape is skew or ring"),
+        _ => panic!("the shape is skew, ring or labels"),
     }
 }
 
 fn node(id: u64) -> NodeId {
     NodeId::new(id as u32)
 }
-fn ends((a, b): (u32, u32)) -> (NodeId, NodeId) {
-    (NodeId::new(a), NodeId::new(b))
+fn ends((a, b, label): (u32, u32, u16)) -> (NodeId, NodeId, EdgeLabel) {
+    (NodeId::new(a), NodeId::new(b), EdgeLabel::new(label))
 }
 
 /// Does the work and prints how long it took and what it answered.
@@ -68,7 +74,7 @@ fn timed(name: &str, ops: usize, work: impl FnOnce() -> u64) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let [_, shape, nodes, edges, file] = &args[..] else {
-        panic!("usage: lara-bench skew|ring NODES EDGES FILE")
+        panic!("usage: lara-bench skew|ring|labels NODES EDGES FILE")
     };
     let nodes: u64 = nodes.parse().unwrap();
     let edges = draw(shape, nodes, edges.parse().unwrap());
@@ -95,13 +101,13 @@ fn build(work: &Work, graph: &mut Graph) {
     timed("insert", m, || {
         graph.add_nodes(work.nodes as u32).unwrap();
         for &e in &work.edges {
-            let (a, b) = ends(e);
-            graph.add_edge(a, b, LABEL).unwrap();
+            let (a, b, label) = ends(e);
+            graph.add_edge(a, b, label).unwrap();
         }
         graph.edge_count() as u64
     });
     timed("bulk", m, || {
-        let listed = work.edges.iter().map(|&e| (ends(e).0, ends(e).1, LABEL));
+        let listed = work.edges.iter().map(|&e| ends(e));
         Graph::from_edges(listed).unwrap().edge_count() as u64
     });
 }
@@ -114,6 +120,16 @@ fn read(work: &Work, graph: &Graph) {
             graph.visit(NodeId::new(v), LABEL, Direction::Outgoing, |b| {
                 sum += b.index() as u64;
             });
+        }
+        sum
+    });
+    timed("1-hop-each", PROBES, || {
+        let nodes: Vec<NodeId> = work.probes.iter().map(|&v| NodeId::new(v)).collect();
+        let (mut out, mut ends) = (Neighbors::new(), Vec::new());
+        let mut sum = 0;
+        for some in nodes.chunks(1000) {
+            graph.neighbors_each(some, LABEL, Direction::Outgoing, &mut out, &mut ends);
+            sum += out.iter().map(|b| b.index() as u64).sum::<u64>();
         }
         sum
     });
@@ -143,8 +159,8 @@ fn read(work: &Work, graph: &Graph) {
 fn look_up(work: &Work, graph: &Graph) {
     timed("contains-hit", PROBES, || {
         let found = |&i: &usize| {
-            let (a, b) = work.picked(i);
-            graph.contains_edge(a, b, LABEL)
+            let (a, b, label) = work.picked(i);
+            graph.contains_edge(a, b, label)
         };
         (0..PROBES).filter(found).count() as u64
     });
@@ -155,7 +171,7 @@ fn look_up(work: &Work, graph: &Graph) {
     });
     timed("common", 20_000, || {
         let common = |i| {
-            let (a, b) = work.picked(i);
+            let (a, b, _) = work.picked(i);
             graph
                 .common_neighbors(a, b, LABEL, Direction::Outgoing)
                 .len() as u64
@@ -169,14 +185,14 @@ fn values(work: &Work) {
     timed("insert-valued", work.edges.len(), || {
         graph.add_nodes(work.nodes as u32).unwrap();
         for &e in &work.edges {
-            let (a, b) = ends(e);
+            let (a, b, _) = ends(e);
             graph.add_edge_with_value(a, b, WEIGHT, e.0 ^ e.1).unwrap();
         }
         graph.edge_count() as u64
     });
     timed("edge-value", PROBES, || {
         let value = |i| {
-            let (a, b) = work.picked(i);
+            let (a, b, _) = work.picked(i);
             u64::from(graph.edge_value(a, b, WEIGHT).unwrap().unwrap_or(0))
         };
         (0..PROBES).map(value).sum()
@@ -225,8 +241,8 @@ fn remove(work: &Work, graph: &mut Graph) {
     timed("remove", tenth, || {
         let mut gone = 0;
         for &e in work.edges.iter().step_by(10).take(tenth) {
-            let (a, b) = ends(e);
-            gone += u64::from(graph.remove_edge(a, b, LABEL));
+            let (a, b, label) = ends(e);
+            gone += u64::from(graph.remove_edge(a, b, label));
         }
         gone
     });

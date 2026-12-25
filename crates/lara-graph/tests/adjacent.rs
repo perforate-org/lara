@@ -92,6 +92,38 @@ fn check_each<M: Memory>(graph: &Graph<M>) {
     }
 }
 
+/// Nodes read at once whose heads lie in their records, in lists that the record hints at whole
+/// or in part, or in a tree. Labels 64 apart share a hint.
+#[test]
+fn many_nodes_of_many_labels() {
+    let mut graph = Graph::new();
+    graph.add_nodes(1000).unwrap();
+    let label = |l: u16| EdgeLabel::<()>::new(if l % 2 == 0 { l } else { l + 63 });
+    let labels = [0, 1, 2, 3, 4, 7, 8, 9, 40, 163, 164, 300];
+    for (v, &most) in (0u32..).zip(labels.iter().cycle().take(60)) {
+        for l in 0..most {
+            for e in 0..=(v + u32::from(l)) % 7 * (v % 3) {
+                let b = NodeId::new((v + 7 * u32::from(l) + 13 * e) % 1000);
+                graph.add_edge(NodeId::new(v), b, label(l)).unwrap();
+            }
+        }
+    }
+    let nodes: Vec<NodeId> = (0..70).chain([5000, 9]).map(NodeId::new).collect();
+    let (mut out, mut ends) = (Neighbors::new(), Vec::new());
+    for l in (0..300).chain([500]) {
+        for direction in [Direction::Outgoing, Direction::Incoming] {
+            LowLevel::new(&graph).neighbors_each(&nodes, label(l), direction, &mut out, &mut ends);
+            let (mut alone, mut lengths) = (Vec::new(), Vec::new());
+            for &v in &nodes {
+                alone.extend(graph.iter_neighbors(v, label(l), direction));
+                lengths.push(alone.len());
+            }
+            assert_eq!(out.iter().collect::<Vec<_>>(), alone, "{l} {direction:?}");
+            assert_eq!(ends, lengths, "{l} {direction:?}");
+        }
+    }
+}
+
 /// Grows node 0's edges to `most` in steps, checking it and a target at every size the bucket
 /// changes shape near, with targets out of order so that a hub's recent edges follow.
 fn grow<M: Memory>(mut graph: Graph<M>, most: u32) {

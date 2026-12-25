@@ -236,6 +236,47 @@ pub(super) fn short_hit<M: Memory>(
     None
 }
 
+/// The bytes a lookup of `key` in the list reads, for a prefetch, from the first offset up to the
+/// second: the first head whose hint the record matches or, when the record does not hold every
+/// hint, the list as far as [`AHEAD`]. `None` when no hint matches: the lookup reads nothing then.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[expect(
+    clippy::as_conversions,
+    reason = "an offset within a list is below a page"
+)]
+pub(super) fn sought_in(list: &List, key: Key) -> Option<(u64, u64)> {
+    let count = usize::from(list.count);
+    if count > HINTS {
+        let used = u64::from(list.used);
+        let len = if used < AHEAD { used } else { AHEAD };
+        return Some((list.base, list.base.saturating_add(len)));
+    }
+    let marks = marked(list.hints, hint(super::super::extent::rank(key)));
+    let lanes = lanes(count);
+    let found = marks & lanes;
+    if found == 0 {
+        return None;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(marks & !0x8080_8080_8080_8080u64 == 0 ==> (marks & lanes) & !0x8080_8080_8080_8080u64 == 0) by (bit_vector);
+    }
+    let (j, _) = next_lane(found);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        list.lemma_sizes_bound(j as int);
+    }
+    let offset = prefix(count) + list.before(j);
+    let from = list.base.saturating_add(offset as u64);
+    Some((from, from.saturating_add(u64::from(list.size(j)))))
+}
+
+/// The most bytes of a list worth a prefetch: a lookup in a longer one reads its first bytes and
+/// then a head that they place.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const AHEAD: u64 = 256;
+
 /// The bucket of `key` in a list of at most [`HINTS`] heads, all of whose hints the record holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>

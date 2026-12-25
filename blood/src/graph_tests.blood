@@ -262,6 +262,41 @@ test "common neighbors are those of both, each once" {
     assert ids(g.common_neighbors(node(2), node(0), PLAIN, .Outgoing)) == even
 }
 
+test "many nodes read at once have the neighbors that each has alone" {
+    let g = Graph.new()
+    g.add_nodes(1000)?
+    // As many labels as the record has heads for, as it has hints for, more, and enough for a tree.
+    // Labels 64 apart have the same hint.
+    let labels: [u64; 12] = [0, 1, 2, 3, 4, 7, 8, 9, 40, 163, 164, 300]
+    for v in 0..60 {
+        for l in 0..labels[v % 12] {
+            for e in 0..1 + (v + l) % 7 * (v % 3) {
+                let label: EdgeLabel<()> = EdgeLabel { id: (if l % 2 == 0 { l } else { l + 63 }).to_u16() }
+                g.add_edge(node(v), node((v + 7 * l + 13 * e) % 1000), label)?
+            }
+        }
+    }
+    let nodes: Vec<NodeId> = []
+    for v in 0..70 { nodes.push(node(v)) }
+    nodes.push(node(5000))
+    nodes.push(node(9))
+    let out: Vec<NodeId> = [node(3)]
+    let ends: Vec<u64> = [7]
+    for l in [0u16, 1, 2, 64, 66, 128, 298] {
+        for d in [Direction.Outgoing, .Incoming] {
+            let label: EdgeLabel<()> = EdgeLabel { id: l }
+            g.neighbors_each(nodes[0..nodes.len()], label, d, mut out, mut ends)
+            assert ends.len() == nodes.len()
+            let alone: Vec<NodeId> = []
+            for k in 0..nodes.len() {
+                g.for_each_neighbor(nodes[k], label, d) { b => alone.push(b) }
+                assert ends[k] == alone.len()
+            }
+            assert out == alone
+        }
+    }
+}
+
 test "a graph made of a list of edges is the graph of those edges" {
     let d = Dice { state: 3 }
     let edges: Vec<Edge> = []

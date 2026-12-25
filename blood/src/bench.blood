@@ -2,7 +2,7 @@
 // same work on the same graph, drawn from the same seed, and print for each kind of work how many
 // operations it was, the nanoseconds it took, and a number that depends on every answer.
 //
-//   SHAPE NODES EDGES FILE   SHAPE is `skew` or `ring`; FILE is written, then loaded
+//   SHAPE NODES EDGES FILE   SHAPE is `skew`, `ring` or `labels`; FILE is written, then loaded
 namespace lara.bench
 
 struct Usage {}
@@ -20,7 +20,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.IoError { path, .. } => say_why("$path could not be read or written"),
         lara.LoadError.Io(e) => say_why("${e.path} could not be read"),
         lara.LoadError.Open(e) => say_why("the file is no graph: $e"),
-        Usage {} => say_why("usage: lara-bench skew|ring NODES EDGES FILE"),
+        Usage {} => say_why("usage: lara-bench skew|ring|labels NODES EDGES FILE"),
         e => say_why("$e"),
     }
 }
@@ -60,12 +60,20 @@ priv fn draw(shape: str, nodes: u64, edges: u64) -> Vec<lara.Edge> fails { Usage
             let source = i % nodes
             out.push(lara.Edge { source: source.to_u32(), target: ((source + (i / nodes + 1) * 7919) % nodes).to_u32(), label: 0 })
         }
+    } else if shape == "labels" {
+        for _ in 0..edges {
+            let source = roll(mut d, nodes).to_u32()
+            let target = roll(mut d, nodes).to_u32()
+            out.push(lara.Edge { source, target, label: roll(mut d, 4).to_u16() })
+        }
     } else { fail Usage {} }
     out
 }
 
 priv fn node(id: u64) -> lara.NodeId { lara.NodeId { id: id.to_u32() } }
 priv fn ends(e: lara.Edge) -> (lara.NodeId, lara.NodeId) { (lara.NodeId { id: e.source }, lara.NodeId { id: e.target }) }
+
+priv fn named(e: lara.Edge) -> lara.EdgeLabel<()> { lara.EdgeLabel { id: e.label } }
 
 priv fn say(name: str, ops: u64, since: u64, check: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let ns = std.perf.now_ns() - since
@@ -91,7 +99,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     g.add_nodes(nodes)?
     for e in edges {
         let (a, b) = ends(e)
-        g.add_edge(a, b, LABEL)?
+        g.add_edge(a, b, named(e))?
     }
     say("insert", m, t, g.edge_count())?
 
@@ -111,6 +119,18 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     say("1-hop", probes.len(), t, sum)?
 
     t = std.perf.now_ns()
+    let starts: Vec<lara.NodeId> = []
+    for v in probes { starts.push(lara.NodeId { id: v }) }
+    let out: Vec<lara.NodeId> = []
+    let stops: Vec<u64> = []
+    sum = 0
+    for part in 0..probes.len() / 1000 {
+        g.neighbors_each(starts[part * 1000..part * 1000 + 1000], LABEL, .Outgoing, mut out, mut stops)
+        for b in out { sum += b.id.to_u64() }
+    }
+    say("1-hop-each", probes.len(), t, sum)?
+
+    t = std.perf.now_ns()
     sum = 0
     for v in 0..nodes { g.for_each_neighbor(node(v), LABEL, .Incoming) { b => sum += b.id.to_u64() } }
     say("scan", m, t, sum)?
@@ -128,8 +148,9 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     t = std.perf.now_ns()
     sum = 0
     for i in 0..200_000 {
-        let (a, b) = ends(edges[i * 7 % m])
-        if g.contains_edge(a, b, LABEL) { sum += 1 }
+        let e = edges[i * 7 % m]
+        let (a, b) = ends(e)
+        if g.contains_edge(a, b, named(e)) { sum += 1 }
     }
     say("contains-hit", 200_000, t, sum)?
 
@@ -193,7 +214,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     sum = 0
     for i in 0..m / 10 {
         let (a, b) = ends(edges[i * 10])
-        if g.remove_edge(a, b, LABEL) { sum += 1 }
+        if g.remove_edge(a, b, named(edges[i * 10])) { sum += 1 }
     }
     say("remove", m / 10, t, sum)?
 }

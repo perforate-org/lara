@@ -7,7 +7,7 @@ use super::{
     Bucket, Change, Entry, FULL, HINTS, Head, Key, LIST, Labels, List, Memory, Need, Peek, Place,
     Probe, SHORT, Scratch, ShortHeads, Slot, Sought, Store, Walk, find, find_short, le, nth,
     peek_bare, peek_short, peek_to, place_of, prefix, probe_short, read_whole, seek, short_nth,
-    splice, swap,
+    sought_in, splice, swap,
 };
 use crate::store::ids::Ids;
 #[cfg(verus_keep_ghost)]
@@ -140,6 +140,13 @@ impl Record {
             }
             _ => Peek::Slow,
         }
+    }
+
+    /// The bytes outside the record that a lookup of `key` reads, for a prefetch, from the first
+    /// offset up to the second, when the record names a packed list that may have the key.
+    #[inline]
+    pub(crate) fn sought(&self, key: Key) -> Option<(u64, u64)> {
+        sought_in(&self.packed()?, key)
     }
 
     /// The packed list the record names, if it names one.
