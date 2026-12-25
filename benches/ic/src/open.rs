@@ -6,7 +6,7 @@ use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use lara_graph::low_level::LowLevelMut;
 use lara_graph::low_level::Width;
-use lara_graph::{EdgeLabel, Graph};
+use lara_graph::{EdgeLabel, Graph, Property};
 
 /// A graph of 1024 nodes with `labels` given 8-byte values, opened again.
 fn open_with_widths(labels: &[EdgeLabel]) -> BenchResult {
@@ -45,6 +45,20 @@ fn open_width_high_label_1024() -> BenchResult {
 fn open_262144() -> BenchResult {
     let mut g: Bench = graph();
     nodes(&mut g, 262_144);
+    let memory = g.into_memory();
+    bench_fn(|| black_box(Graph::open(memory).unwrap_or_else(|e| panic!("open: {e}"))))
+}
+
+/// 262,144 nodes, each with a value in one property: opening reads where the values are, which
+/// the graph keeps in the heap.
+#[bench(raw)]
+fn open_column_262144() -> BenchResult {
+    const COLUMN: Property<u64> = Property::new(0);
+    let mut g: Bench = graph();
+    for (i, v) in (0..).zip(nodes(&mut g, 262_144)) {
+        g.set_property(v, COLUMN, i)
+            .unwrap_or_else(|e| panic!("property: {e}"));
+    }
     let memory = g.into_memory();
     bench_fn(|| black_box(Graph::open(memory).unwrap_or_else(|e| panic!("open: {e}"))))
 }

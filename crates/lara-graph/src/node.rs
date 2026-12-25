@@ -5,9 +5,10 @@
 /// tokens, `pages` and `$rest`, the root's `$dirs` directories among the pages: making one
 /// empty, naming its root, giving its tokens up and back, and lending a directory's. The root's
 /// offset is kept at `$slot` of page 0, whose token is the pages' at key -2: written through
-/// whenever the root changes, so the memory always names it.
+/// whenever the root changes, so the memory always names it. An index may keep a copy of parts of
+/// it in the heap besides, in the field `$copy`: it starts as `$none`, which is `$right`.
 macro_rules! held_aside {
-    ($name:ident, $rest:ident, $dirs:literal, $slot:expr, $empty:literal, $what:literal) => {
+    ($name:ident, $rest:ident, $dirs:literal, $slot:expr, $empty:literal, $what:literal $(, $copy:ident: $none:expr, $right:ident)?) => {
         #[cfg(verus_keep_ghost)]
         verus! {
             impl $name {
@@ -92,6 +93,7 @@ macro_rules! held_aside {
                     final(store).census_fields() == old(store).census_fields(),
                     r.root_of() == 0,
                     r.slot_ok(final(store).id()),
+                    $(r.$right(),)?
             ))]
             pub(crate) fn new<M: Memory>(store: &mut Store<M>) -> Self {
                 #[cfg(verus_keep_ghost)]
@@ -115,6 +117,7 @@ macro_rules! held_aside {
                 proof_with! {pages: Tracked(pages), $rest: Tracked(Map::tracked_empty())}
                 Self {
                     root: 0,
+                    $($copy: $none,)?
                     #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
                     pages: erased!(Tracked),
                     #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -136,6 +139,7 @@ macro_rules! held_aside {
                     final(self).slot_ok(final(store).id()),
                     final(self).pages@ == old(self).pages@.insert(-2, final(self).pages@[-2]),
                     final(self).$rest@ == old(self).$rest@,
+                    $(final(self).$copy == old(self).$copy,)?
             ))]
             fn name_root<M: Memory>(&mut self, store: &mut Store<M>, root: u64) {
                 #[cfg(verus_keep_ghost)]
@@ -190,6 +194,7 @@ macro_rules! held_aside {
                 ensures
                     r.root_of() == crate::store::le::u64_of(parts.0[-2].bytes()),
                     r.parts() == parts,
+                    $(r.$right(),)?
             ))]
             pub(crate) fn load<M: Memory>(store: &Store<M>) -> Self {
                 let mut eight = [0; 8];
@@ -206,6 +211,7 @@ macro_rules! held_aside {
                 proof_with! {pages: Tracked(pages), $rest: Tracked(rest)}
                 Self {
                     root,
+                    $($copy: $none,)?
                     #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
                     pages: erased!(Tracked),
                     #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]

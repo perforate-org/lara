@@ -49,6 +49,7 @@ impl Columns {
     pub(crate) closed spec fn named(&self) -> Self {
         Columns {
             root: self.root,
+            copies: self.copies,
             pages: Tracked(self.pages@.restrict(self.pages@.dom().filter(|k: int| self.names_page(k)))),
             bodies: Tracked(self.bodies@.restrict(self.bodies@.dom().filter(|k: int| self.names_body(k)))),
         }
@@ -245,6 +246,7 @@ impl Columns {
     pub(crate) closed spec fn rebased_to(&self, map: GhostSubmap<nat, u8>, slot: Span) -> Self {
         Columns {
             root: self.root,
+            copies: self.copies,
             pages: Tracked(self.pages@.map_values(|t: Span| rebased(t, map)).insert(-2, slot)),
             bodies: Tracked(self.bodies@.map_values(|t: Span| rebased(t, map))),
         }

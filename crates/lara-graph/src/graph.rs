@@ -321,6 +321,7 @@ impl<M: Memory> Graph<M> {
         &&& whole(&self.store, &self.labels, self.heads@)
         &&& self.labels.at(self.store.id())
         &&& self.columns.held(self.store.id())
+        &&& self.columns.copied()
         &&& self.scratch.ready()
         &&& labels_rise(&self.store, self.spills@)
     }
@@ -794,7 +795,12 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(values));
-        let columns = Columns::load(&store);
+        let mut columns = Columns::load(&store);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            columns.lemma_same_parts(&kept_columns, &store);
+        }
+        columns.fill(&store);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             columns.lemma_same_parts(&kept_columns, &store);
@@ -992,6 +998,7 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             columns.lemma_none(&store);
+            columns.lemma_uncopied();
             postings.lemma_none(&store);
             assert forall|l: int| 0 <= l < 65536 implies #[trigger] postings.spec_count(l) as int
                 == with_label(store.nodes(), has_label(&store, Map::empty()), l).len() by {
