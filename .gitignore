@@ -7,6 +7,8 @@ Cargo.lock
 !benches/compare/Cargo.lock
 # The cost counts pin the runtime that counts.
 !benches/cost/Cargo.lock
+# The costs that are recorded are of these versions.
+!benches/growth/Cargo.lock
 
 # OS
 .DS_Store

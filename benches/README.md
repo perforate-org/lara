@@ -138,3 +138,20 @@ prints those furthest above what the same step takes in graphs of random edges, 
 what matters. One seed always prints the same. A line is a lead, not a fault: a node of 60 labels
 has more to look through than one of a single label. What to look for is work that grows faster
 than the graph's shape explains, or that stays after the edges behind it are gone.
+
+## `growth`: how the cost grows with a node's edges
+
+Each operation declares how its cost grows, such as `if d <= 1024 { d } else { log(d) }` for adding an
+edge to a node of `d`. [landaulet](https://github.com/perforate-org/landaulet) counts the x86-64
+instructions it takes with Valgrind, measures right beside where the storage changes, and finds the
+formula. CI fails when an operation grows faster than it declares, or costs over 5% more than
+`growth/costs.json` says for the same degree.
+
+```sh
+just growth-install   # once: the landaulet command
+just growth           # as CI does; needs Linux with Valgrind
+just growth-record    # after a change that is meant to cost more
+```
+
+The record is of the compiler that `growth/rust-toolchain.toml` pins and of Ubuntu 24.04, whose C
+library is part of the count.
