@@ -119,7 +119,8 @@ pub(super) fn check_common(g: &Graph, m: &Ends, (u, v): (u32, u32), direction: D
             .collect();
         want.sort_unstable();
         want.dedup();
-        g.common_neighbors_inner(node(u), node(v), label(l), direction, &mut out);
+        let side = |x| (node(x), label(l), direction);
+        g.common_neighbors_inner(side(u), side(v), &mut out);
         assert_eq!(out, want, "common {u} {v} {l} {direction:?}");
     }
 }
@@ -240,6 +241,35 @@ fn common_neighbors_of_a_hub_and_small_nodes() {
     for (u, v) in [(0, 1), (1, 0), (0, 2), (2, 0), (0, 3), (3, 1), (1, 1)] {
         check_common(&g, &outs, (u, v), Direction::Outgoing);
         check_common(&g, &ins, (u, v), Direction::Incoming);
+    }
+}
+
+/// Common neighbours of nodes of every few edges, whose lists end within, at and just past the
+/// blocks a list is searched by, agree with the model, parallel edges on either side or both.
+#[test]
+fn common_neighbors_of_lists_that_end_anywhere_in_a_block() {
+    let mut g = graph();
+    for _ in 0..200 {
+        g.add_node().unwrap();
+    }
+    let mut model = Model::new();
+    let degrees = [1, 2, 7, 8, 15, 16, 17, 31, 32, 33, 47, 48, 49, 64];
+    for (u, degree) in (0..).zip(degrees) {
+        for i in 0..degree {
+            // Spread over 100 targets, each node's own way; every fifth edge is doubled.
+            let v = 100 + (i * 37 + u * 11) % 100;
+            for _ in 0..=u32::from(i % 5 == u % 5) {
+                g.add_edge_inner(node(u), label(0), node(v)).unwrap();
+                *model.entry((u, 0, v)).or_default() += 1;
+            }
+        }
+    }
+    let (outs, ins) = ends(&model);
+    for u in 0..14 {
+        for v in 0..14 {
+            check_common(&g, &outs, (u, v), Direction::Outgoing);
+        }
+        check_common(&g, &ins, (100 + u, 150), Direction::Incoming);
     }
 }
 

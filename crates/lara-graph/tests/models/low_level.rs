@@ -408,20 +408,26 @@ fn check_by_label(
         assert_eq!(seen, want);
         assert_eq!(usize::try_from(edges.count()).unwrap(), want.len());
     }
+    let ends = |x: usize, label: u16, way: Direction| -> BTreeSet<usize> {
+        let edges = model.edges(x, EdgeLabel::new(label), way).into_iter();
+        edges.map(|(e, _)| e).collect()
+    };
+    let shared = |one: &BTreeSet<usize>, other: &BTreeSet<usize>| -> Vec<NodeId> {
+        one.intersection(other).map(|&e| node(e)).collect()
+    };
+    let mine = ends(v, VALUED.id(), direction);
     let mut common = vec![node(99)];
     low.common_neighbors_into(n, m, VALUED, direction, &mut common);
-    let mine: BTreeSet<usize> = model
-        .edges(v, VALUED, direction)
+    assert_eq!(common, shared(&mine, &ends(w, VALUED.id(), direction)));
+    // Each node followed along edges of its own label and direction.
+    for (label, way) in [VALUED.id(), PLAIN.id()]
         .into_iter()
-        .map(|(e, _)| e)
-        .collect();
-    let theirs: BTreeSet<usize> = model
-        .edges(w, VALUED, direction)
-        .into_iter()
-        .map(|(e, _)| e)
-        .collect();
-    let both: Vec<NodeId> = mine.intersection(&theirs).map(|&e| node(e)).collect();
-    assert_eq!(common, both);
+        .flat_map(|l| [Direction::Outgoing, Direction::Incoming].map(|way| (l, way)))
+    {
+        let other: (NodeId, EdgeLabel, Direction) = (m, EdgeLabel::new(label), way);
+        low.common_neighbors_along_into((n, VALUED, direction), other, &mut common);
+        assert_eq!(common, shared(&mine, &ends(w, label, way)));
+    }
 }
 
 /// An order of the directions, to sort by.

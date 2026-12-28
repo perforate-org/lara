@@ -229,6 +229,8 @@ fn read_label(graph: &Graph, n: NodeId, label: EdgeLabel) {
         );
     }
     low.common_neighbors_into(n, NodeId::from(0), label, Direction::Outgoing, &mut sorted);
+    let back = (NodeId::from(0), label, Direction::Incoming);
+    low.common_neighbors_along_into((n, label, Direction::Outgoing), back, &mut sorted);
     let _ = graph.contains_edge(n, NodeId::from(0), label);
 }
 

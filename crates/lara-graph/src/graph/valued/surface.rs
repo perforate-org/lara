@@ -626,7 +626,10 @@ impl<M: Memory> Graph<M> {
     }
 
     /// The nodes that both `a` and `b` have edges of `label` to in `direction`, each once, in
-    /// ascending order.
+    /// ascending order. [`LowLevel::common_neighbors_along_into`] takes a label and a direction
+    /// for each.
+    ///
+    /// [`LowLevel::common_neighbors_along_into`]: crate::low_level::LowLevel::common_neighbors_along_into
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
@@ -645,7 +648,8 @@ impl<M: Memory> Graph<M> {
         direction: Direction,
     ) -> Vec<NodeId> {
         let mut out = Vec::new();
-        self.common_neighbors_inner(a, b, label.label(), direction, &mut out);
+        let label = label.label();
+        self.common_neighbors_inner((a, label, direction), (b, label, direction), &mut out);
         out
     }
 
