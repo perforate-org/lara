@@ -362,9 +362,37 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         direction: Direction,
         out: &mut Vec<NodeId>,
     ) {
-        out.clear();
+        let label = label.label();
         self.graph
-            .common_neighbors_inner(a, b, label.label(), direction, out);
+            .common_neighbors_inner((a, label, direction), (b, label, direction), out);
+    }
+
+    /// The nodes that both `one` and `other` lead to, each a node with the label and the direction
+    /// of the edges to follow from it: each once, in ascending order, into `out`, cleared first.
+    ///
+    /// Closes a cycle in one step: with `a -> b` known, the nodes `c` of every `a -> b -> c -> a`
+    /// are those that `(b, label, Outgoing)` and `(a, label, Incoming)` share. That is far less
+    /// work than trying each node past `b` for an edge to `a`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.graph().inv(),
+        ensures
+            ascending(numbers(final(out)@)),
+            forall|t: u32| #[trigger] numbers(final(out)@).contains(t) <==>
+                targets(self.graph().adjacent(one.0, (one.1.named()), one.2)).contains(t)
+                && targets(self.graph().adjacent(other.0, (other.1.named()), other.2)).contains(t),
+    ))]
+    pub fn common_neighbors_along_into<V, W>(
+        self,
+        one: (NodeId, EdgeLabel<V>, Direction),
+        other: (NodeId, EdgeLabel<W>, Direction),
+        out: &mut Vec<NodeId>,
+    ) {
+        self.graph.common_neighbors_inner(
+            (one.0, one.1.label(), one.2),
+            (other.0, other.1.label(), other.2),
+            out,
+        );
     }
 
     /// [`Self::neighbors_into`] for each of `nodes`, into one list: `out` gets the neighbours of

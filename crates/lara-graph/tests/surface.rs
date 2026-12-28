@@ -86,6 +86,26 @@ fn common_neighbors_are_each_listed_once() {
     );
 }
 
+/// The nodes that close a cycle over an edge: each end followed its own way, by its own label.
+#[test]
+fn common_neighbors_along_a_side_each_close_a_cycle() {
+    let mut graph = small();
+    // 0 -> 1 -> 3 -> 0 by road, twice from 1 to 3, and 1 -- 2 by rail, where 0 -> 2 by road.
+    graph.add_edge(n(1), n(3), ROAD).unwrap();
+    graph.add_edge(n(1), n(3), ROAD).unwrap();
+    graph.add_edge(n(3), n(0), ROAD).unwrap();
+    let low = LowLevel::new(&graph);
+    let mut out = vec![n(9)];
+    let (one, back) = ((n(1), ROAD, Direction::Outgoing), Direction::Incoming);
+    low.common_neighbors_along_into(one, (n(0), ROAD, back), &mut out);
+    assert_eq!(out, [n(3)]);
+    let rail = (n(1), RAIL, Direction::Undirected);
+    low.common_neighbors_along_into(rail, (n(0), ROAD, Direction::Outgoing), &mut out);
+    assert_eq!(out, [n(2)]);
+    low.common_neighbors_along_into(rail, (n(0), ROAD, back), &mut out);
+    assert_eq!(out, []);
+}
+
 #[test]
 fn edge_labels_name_each_label_once() {
     let graph = small();
