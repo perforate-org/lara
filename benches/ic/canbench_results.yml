@@ -310,63 +310,63 @@ benches:
   common_1024:
     total:
       calls: 1
-      instructions: 111172
+      instructions: 111247
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_1024_x64_pairs:
     total:
       calls: 1
-      instructions: 4064167
+      instructions: 1774579
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_16:
     total:
       calls: 1
-      instructions: 5060
+      instructions: 5135
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_256:
     total:
       calls: 1
-      instructions: 30801
+      instructions: 30876
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_4096_4096:
     total:
       calls: 1
-      instructions: 497618
+      instructions: 497693
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_64:
     total:
       calls: 1
-      instructions: 10509
+      instructions: 10584
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_65536_1024:
     total:
       calls: 1
-      instructions: 1758129
+      instructions: 1737067
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_65536_256:
     total:
       calls: 1
-      instructions: 541940
+      instructions: 537063
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_65536_64:
     total:
       calls: 1
-      instructions: 178446
+      instructions: 177246
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -1024,14 +1024,14 @@ benches:
   triangles_1024_16_pairs:
     total:
       calls: 1
-      instructions: 61013164
+      instructions: 62553260
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_256_64_pairs:
     total:
       calls: 1
-      instructions: 138831107
+      instructions: 140371203
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
