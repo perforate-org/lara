@@ -8,6 +8,9 @@ bench := "--manifest-path benches/ic/Cargo.toml"
 compare := "--manifest-path benches/compare/Cargo.toml"
 # So is the count of what each operation costs (benches/cost).
 cost := "--manifest-path benches/cost/Cargo.toml"
+# And how that cost grows, checked by landaulet (benches/growth), of which this commit is used.
+growth := "--manifest-path benches/growth/Cargo.toml"
+growth_rev := "69c4e36596e7de27a4925d9299de0185984135f5"
 
 # Every gate; CI and pre-commit run this.
 gate: fmt clippy test doc deslop smells unproved loops
@@ -17,6 +20,7 @@ fmt:
     cargo fmt {{bench}} --check
     cargo fmt {{compare}} --check
     cargo fmt {{cost}} --check
+    cargo fmt {{growth}} --check
 
 clippy:
     cargo clippy -p {{crate}} --all-targets --all-features -- -D warnings
@@ -34,6 +38,24 @@ compare-check:
 # own as well.
 cost-check:
     cargo clippy {{cost}} --all-targets --locked -- -D warnings
+
+# No operation grows faster with a node's edges than it declares, or costs over 5% more than when
+# `benches/growth/costs.json` was recorded. Needs Linux with Valgrind, and the command
+# (`just growth-install`); a CI job of its own, whose C library the record is of.
+growth: growth-build
+    landaulet measure --against benches/growth/costs.json -- benches/growth/target/release/lara-graph-growth
+
+# Records what the operations cost now, for a change that is meant to cost more. Look at the diff.
+growth-record: growth-build
+    landaulet measure --record benches/growth/costs.json -- benches/growth/target/release/lara-graph-growth
+
+# From its directory, for the compiler that is pinned there.
+growth-build:
+    cd benches/growth && cargo clippy --release --locked -- -D warnings
+    cd benches/growth && cargo build --release --locked
+
+growth-install:
+    cargo install --locked --git https://github.com/perforate-org/landaulet --rev {{growth_rev}} landaulet-cli
 
 # The modules' documentation is the specification: every link in it must resolve.
 doc:

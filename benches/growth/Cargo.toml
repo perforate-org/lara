@@ -1,0 +1,32 @@
+# A workspace of its own, outside the library's: what measures the operations never becomes a
+# dependency of lara-graph, and the committed `Cargo.lock` builds what was measured.
+[workspace]
+
+[package]
+name = "lara-graph-growth"
+description = "How the cost of lara-graph's operations grows with a node's edges, declared and checked by landaulet."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+# Keep the commit in step with `growth_rev` in the justfile, which installs the command.
+landaulet = { git = "https://github.com/perforate-org/landaulet", rev = "69c4e36596e7de27a4925d9299de0185984135f5" }
+lara-graph = { path = "../../crates/lara-graph" }
+
+[lints.rust]
+unsafe_code = "deny"
+unused_qualifications = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+mod_module_files = "deny"
+
+# One codegen unit, so that inlining does not follow how rustc splits the crate.
+[profile.release]
+codegen-units = 1
+lto = true

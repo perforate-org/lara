@@ -1,0 +1,5 @@
+# Pinned: `costs.json` holds what this compiler makes of the operations. Record it anew when the
+# version changes (`just growth-record`).
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

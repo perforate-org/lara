@@ -85,6 +85,25 @@ jobs:
           tool: just
       - run: just cost-check
 
+  growth:
+    name: Cost of each operation as a node grows
+    # The C library is part of what an operation costs, and another release's differs.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      # The compiler that benches/growth pins.
+      - run: rustup toolchain install
+        working-directory: benches/growth
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: benches/growth -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: sudo apt-get update && sudo apt-get install --yes valgrind
+      - run: just growth-install
+      - run: just growth
+
   deny:
     name: Dependencies (cargo-deny)
     runs-on: ubuntu-latest
