@@ -10,7 +10,7 @@ compare := "--manifest-path benches/compare/Cargo.toml"
 cost := "--manifest-path benches/cost/Cargo.toml"
 # And how that cost grows, checked by landaulet (benches/growth), of which this commit is used.
 growth := "--manifest-path benches/growth/Cargo.toml"
-growth_rev := "69c4e36596e7de27a4925d9299de0185984135f5"
+growth_rev := "d38c1e9d068840adc70536eae9886165a9231f10"
 
 # Every gate; CI and pre-commit run this.
 gate: fmt clippy test doc deslop smells unproved loops

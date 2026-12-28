@@ -153,12 +153,14 @@ fn main() -> ExitCode {
     // An array moves the edges after the one that comes or goes. A hub's leaf holds a bounded
     // number of them.
     let change = "if d <= 1024 { d } else { log(d) }, worst: ?, max: 2500";
+    // The leaf that an edge goes to is put in order once its tail of 64 edges is full.
+    let add = "if d <= 1024 { d } else { log(d) }, every(64): 1, worst: ?, max: 2500";
     // The peer has only the hubs' edges, and the shorter of the two lists is searched.
     let look = "if d <= 32 { d } else { 1 }, worst: ?";
     let count = "if d <= 10 { 1 } else if d <= 1024 { 1 } else { 1 }, worst: ?";
     Suite::default()
         .with(
-            on("add_edge", change)
+            on("add_edge", add)
                 .in_a_row("d", CALLS, State::empty)
                 .run(|s| s.graph.add_edge(s.hub(), s.apart(), LABEL).unwrap()),
         )
