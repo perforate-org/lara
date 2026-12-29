@@ -93,6 +93,7 @@ crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_range
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_valued
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_values
 crates/lara-graph/src/graph/valued/petgraph.rs: module: never read by Verus
+crates/lara-graph/src/graph/valued/petgraph/numbers.rs: module: never read by Verus
 crates/lara-graph/src/graph/valued/properties.rs: external: fn node_indices
 crates/lara-graph/src/graph/valued/range.rs: external: fn edges_in_range
 crates/lara-graph/src/graph/valued/surface.rs: external: fn iter_edges

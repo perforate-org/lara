@@ -12,16 +12,14 @@ minimum_test_timeout = 60
 # The examples and benches are not the library.
 exclude_globs = ["examples/**", "benches/**"]
 # Mutants that change no behaviour a test can see: `Visited` only sizes its words ahead, and
-# grows them on demand anyway; in release a shift by 64 or more wraps as `% 64` does, and a
-# node's word may be any one that no other node's bit shares.
+# grows them on demand anyway; in release a shift by 64 or more wraps as `% 64` does.
 exclude_re = [
     # The verification build's copy of a graph (`cfg(verus_keep_ghost)`), which a test build
     # does not compile.
     "graph\\.rs:(687):.*replace <impl Clone for Graph<M>>::clone \\-> Self with Default::default\\(\\)$",
     "petgraph\\.rs:.*replace <impl Visitable for View<'_, M, W, S>>::visit_map -> Visited with Default::default\\(\\)",
     "petgraph\\.rs:.*replace Visited::with_room -> Self with Default::default\\(\\)",
-    "petgraph\\.rs:.*replace / with \\* in place$",
-    "petgraph\\.rs:.*replace % with \\+ in place$",
+    "petgraph/numbers\\.rs:.*replace % with \\+ in place$",
     # A header naming more nodes than `MAX_NODES` is refused, but the tests build with a root
     # fan-out of 2, so that the root pages alone refuse every count well below it.
     "store/open\\.rs:430:14: replace > with (==|>=) in roots_ok$",
