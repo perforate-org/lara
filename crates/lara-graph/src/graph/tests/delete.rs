@@ -1,7 +1,9 @@
 //! Deleting nodes, step by step, against the model.
 
 use super::*;
+use crate::low_level::{LowLevel, LowLevelMut};
 use crate::node::Progress;
+use crate::{EdgeLabel, NodeLabel, Property};
 
 /// Deletes `d` from the model: every edge at it goes.
 fn delete_in_model(model: &mut Model, d: u32) {
@@ -81,6 +83,16 @@ impl Deletions {
         }
     }
 
+    /// Takes one of the deleted nodes into use again: it has no edges, and takes new ones.
+    fn reuse(&mut self, g: &mut Graph, rng: &mut Rng) {
+        let k = usize::try_from(rng.below(u64::try_from(self.deleted.len()).unwrap())).unwrap();
+        let d = self.deleted.swap_remove(k);
+        g.reuse_node(node(d)).unwrap();
+        assert_eq!(g.node_state(node(d)).unwrap(), NodeState::Live);
+        assert_eq!(g.edge_degrees::<Label>(node(d)), []);
+        assert_eq!(g.reuse_node(node(d)), Err(Error::NotDeleted));
+    }
+
     /// Why an edge between `u` and `v` is refused, if it is: a deleted end wins over one being
     /// deleted.
     fn refusal(&self, u: u32, v: u32) -> Option<Error> {
@@ -122,7 +134,8 @@ impl Deletions {
 }
 
 /// Adds, removes and deletes nodes at random: an edge to a node being deleted or deleted is
-/// refused, a step removes at most its budget, and a deleted node has no edges.
+/// refused, a step removes at most its budget, and a deleted node has no edges, nor has it any
+/// when it is taken into use again.
 fn run_deleting(seed: u64, n: u32, steps: u32) {
     let mut g = graph();
     for _ in 0..n {
@@ -136,6 +149,8 @@ fn run_deleting(seed: u64, n: u32, steps: u32) {
         let roll = rng.below(1024);
         if roll == 0 && deletions.room(n) {
             deletions.begin(&mut g, &mut rng, n);
+        } else if roll == 1 && !deletions.deleted.is_empty() {
+            deletions.reuse(&mut g, &mut rng);
         } else if roll < 64 && !deletions.deleting.is_empty() {
             deletions.step(&mut g, &mut model, &mut rng);
         } else if rng.below(4) == 0 && !model.is_empty() {
@@ -321,4 +336,109 @@ fn nodes_of_many_labels_deleted_in_steps() {
         assert_eq!(left, 0);
         assert_eq!(g.degree_inner(t, label(1), Direction::Outgoing), 1);
     }
+}
+
+const LINK: EdgeLabel = EdgeLabel::new(0);
+const NEAR: EdgeLabel = EdgeLabel::new(1);
+const AGE: Property<u32> = Property::new(0);
+/// More labels than fit a node's record.
+const LABELS: u16 = 40;
+
+/// `count` nodes, node `n` linked to the ten after it, around, and with a label and an age.
+fn ring(count: u32) -> Graph {
+    let mut graph = Graph::new();
+    graph.declare_property(AGE).unwrap();
+    graph.add_nodes(count).unwrap();
+    for n in 0..count {
+        fill(&mut graph, n, count);
+    }
+    graph
+}
+
+fn fill(graph: &mut Graph, n: u32, count: u32) {
+    let v = NodeId::from(n);
+    for k in 1..=10 {
+        let to = NodeId::from((n + 2 * k) % count);
+        graph.add_edge(v, to, LINK).unwrap();
+    }
+    for l in 0..LABELS {
+        graph.add_node_label(v, NodeLabel::new(l)).unwrap();
+    }
+    graph.set_property(v, AGE, n).unwrap();
+}
+
+#[test]
+fn a_reused_node_is_a_new_one() {
+    let mut graph = ring(50);
+    let (v, w) = (NodeId::from(7), NodeId::from(9));
+    graph.add_undirected_edge(v, w, NEAR).unwrap();
+    graph.add_edge(v, v, LINK).unwrap();
+    graph.remove_node(v).unwrap();
+    let edges = graph.edge_count();
+    graph.reuse_node(v).unwrap();
+    assert_eq!(LowLevel::new(&graph).node_state(v), Ok(NodeState::Live));
+    assert_eq!((graph.node_count(), graph.live_node_count()), (50, 50));
+    assert_eq!(graph.edge_count(), edges);
+    for direction in [
+        Direction::Outgoing,
+        Direction::Incoming,
+        Direction::Undirected,
+    ] {
+        assert_eq!(graph.edge_labels(v, direction), []);
+    }
+    assert_eq!(graph.node_labels(v), Ok(vec![]));
+    assert_eq!(graph.property(v, AGE), Ok(None));
+    assert_eq!(graph.property(w, AGE), Ok(Some(9)));
+    graph.add_undirected_edge(w, v, NEAR).unwrap();
+    assert_eq!(
+        graph
+            .neighbors_directed(v, NEAR, Direction::Undirected)
+            .get(0),
+        Some(w)
+    );
+
+    let bytes = graph.into_memory();
+    let opened = Graph::open_checked(bytes).unwrap();
+    assert_eq!(opened.live_node_count(), 50);
+    assert_eq!(opened.edge_count(), edges + 1);
+}
+
+#[test]
+fn only_a_deleted_node_is_reused() {
+    let mut graph = ring(20);
+    let v = NodeId::from(3);
+    assert_eq!(graph.reuse_node(v), Err(Error::NotDeleted));
+    LowLevelMut::new(&mut graph).begin_delete(v).unwrap();
+    assert_eq!(graph.reuse_node(v), Err(Error::NotDeleted));
+    assert_eq!(LowLevel::new(&graph).node_state(v), Ok(NodeState::Deleting));
+    assert_eq!(graph.reuse_node(NodeId::from(20)), Err(Error::UnknownNode));
+    graph.remove_node(v).unwrap();
+    graph.reuse_node(v).unwrap();
+    assert_eq!(graph.reuse_node(v), Err(Error::NotDeleted));
+    // A new node still gets an id no node had.
+    graph.remove_node(v).unwrap();
+    assert_eq!(graph.add_node(), Ok(NodeId::from(20)));
+}
+
+/// Half the nodes deleted and taken into use again, over and over: the graph does not grow.
+#[test]
+fn a_graph_of_reused_nodes_does_not_grow() {
+    let count = 1_000;
+    let mut graph = ring(count);
+    let mut sizes = Vec::new();
+    for _ in 0..6 {
+        for n in (0..count).step_by(2) {
+            graph.remove_node(NodeId::from(n)).unwrap();
+        }
+        for n in (0..count).step_by(2) {
+            graph.reuse_node(NodeId::from(n)).unwrap();
+        }
+        // The steps of `fill` are even, so the odd nodes kept every edge they had.
+        for n in (0..count).step_by(2) {
+            fill(&mut graph, n, count);
+        }
+        assert_eq!(graph.edge_count(), 10_000);
+        sizes.push(LowLevel::new(&graph).memory().size());
+    }
+    assert!(sizes.iter().all(|&s| s == sizes[0]), "{sizes:?}");
 }

@@ -53,6 +53,7 @@ enum Write {
     /// An edge of one of the [`MANY`] labels.
     Many(u16, u16),
     RemoveNode(u16),
+    ReuseNode(u16),
     Batch(Vec<(u16, u16, u8)>),
     SetValue(u16, u16, u8),
     AddLabel(u16, u8),
@@ -315,6 +316,9 @@ fn apply(graph: &mut Graph, write: &Write) {
         }
         Write::RemoveNode(a) => {
             graph.remove_node(node(a)).ok();
+        }
+        Write::ReuseNode(a) => {
+            graph.reuse_node(node(a)).ok();
         }
         Write::Batch(ref edges) => {
             let batch: Vec<Edge<'_>> = edges

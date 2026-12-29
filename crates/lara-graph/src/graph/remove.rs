@@ -5,6 +5,7 @@ mod among;
 mod between;
 mod delete;
 mod end;
+mod reuse;
 mod shrink;
 mod unlink;
 

@@ -1,5 +1,5 @@
-//! Deleting nodes: a hub whole or in steps, a satellite of a hub, and many of a hub's
-//! neighbours one by one.
+//! Deleting nodes and taking them into use again: a hub whole or in steps, a satellite of a hub,
+//! and many of a hub's neighbours one by one.
 
 use crate::{Bench, directed, graph, node, nodes, seed_hub, seed_parallel};
 use canbench_rs::{BenchResult, bench, bench_fn};
@@ -82,6 +82,25 @@ fn detach_satellite_4096() -> BenchResult {
 #[bench(raw)]
 fn detach_satellite_65536() -> BenchResult {
     detach_satellite(65536)
+}
+
+/// Takes 1024 deleted nodes, each once with an edge, into use again.
+#[bench(raw)]
+fn reuse_node_1024() -> BenchResult {
+    let mut g = graph();
+    let gone = nodes(&mut g, 1024);
+    for (&a, &b) in gone.iter().zip(gone.iter().skip(1)) {
+        directed(&mut g, a, b);
+    }
+    for &v in &gone {
+        delete(&mut g, v, u32::MAX);
+    }
+    bench_fn(|| {
+        for &v in &gone {
+            g.reuse_node(black_box(v))
+                .unwrap_or_else(|e| panic!("reuse: {e}"));
+        }
+    })
 }
 
 /// Deletes `n` of a hub's `degree` in-neighbours, spread evenly, one by one.

@@ -296,6 +296,7 @@ fn step_node(graph: &mut Graph, model: &mut Model, random: &mut Draws, v: usize)
             NodeState::Live => {
                 low.begin_delete(n).unwrap();
                 model.states[v] = NodeState::Deleting;
+                assert_eq!(graph.reuse_node(n), Err(Error::NotDeleted));
             }
             NodeState::Deleting => {
                 let left = model.edges(v, VALUED, Direction::Outgoing).len()
@@ -323,6 +324,9 @@ fn step_node(graph: &mut Graph, model: &mut Model, random: &mut Draws, v: usize)
             NodeState::Deleted => {
                 assert_eq!(low.begin_delete(n), Err(Error::Deleted));
                 assert_eq!(low.delete_step(n, 1), Err(Error::NotDeleting));
+                // It comes back with nothing it had: the checks read its edges, labels and score.
+                graph.reuse_node(n).unwrap();
+                model.states[v] = NodeState::Live;
             }
         },
     }

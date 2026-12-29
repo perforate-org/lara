@@ -23,6 +23,8 @@ pub enum Error {
     Deleted,
     /// A node was not being deleted ([`crate::low_level::LowLevelMut::begin_delete`]).
     NotDeleting,
+    /// A node was not deleted ([`crate::Graph::reuse_node`]).
+    NotDeleted,
     /// A value is not as wide as its label declares.
     WrongWidth,
     /// A value is not of the kind its label or property declares: a float where integers are
@@ -214,6 +216,7 @@ impl fmt::Display for Error {
             Self::Deleting => f.write_str("an edge's end is being deleted"),
             Self::Deleted => f.write_str("a node is deleted"),
             Self::NotDeleting => f.write_str("a node is not being deleted"),
+            Self::NotDeleted => f.write_str("a node is not deleted"),
             Self::WrongWidth => f.write_str("a value is not as wide as its label declares"),
             Self::WrongKind => f.write_str("a value is not of the kind its label declares"),
             Self::TooManyKeys => {
