@@ -413,7 +413,8 @@ fn extend<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws
     extended.unwrap();
 }
 
-/// Adds or removes one of node `at`'s labels or properties, or removes the node.
+/// Adds or removes one of node `at`'s labels or properties, or removes the node, or takes
+/// it into use again.
 fn step_node<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws, at: usize) {
     let v = node(at);
     let alive = model.alive[at];
@@ -485,6 +486,11 @@ fn step_node<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Dr
                 }
                 removed.unwrap();
                 model.remove(at);
+            } else if alive {
+                assert_eq!(graph.reuse_node(v), Err(Error::NotDeleted));
+            } else {
+                graph.reuse_node(v).unwrap();
+                model.alive[at] = true;
             }
         }
     }

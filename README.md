@@ -251,7 +251,8 @@ the others.
   says what it leaves alone (an edge write keeps every node, label width, column and property
   value; a node-label write keeps every edge; declaring a label or a property keeps every other's
   width and kind; deleting a node keeps every column's width and kind and every other node's
-  values);
+  values; taking a deleted node into use again leaves it live, with no edge, label or value, and
+  changes nothing else);
 - deleting a node stops after at most as many edge removals as the memory has bytes, plus
   twenty for each of the node's label-direction buckets, and a well-formed graph always finishes
   within that: a node's buckets hold at most half as many edges as the bytes they take,
@@ -325,7 +326,8 @@ unseen):
 
 ## Limits
 
-- Nodes: 2<sup>32</sup> − 1, with ids that are never reused.
+- Nodes: 2<sup>32</sup> − 1, with ids given out once: `Graph::reuse_node` takes a deleted
+  node into use again under its id, and nothing else does.
 - Edge labels, node labels and properties: 65,536 of each (`u16` ids); a node carries up to
   2,047 labels.
 - Memory: 16 TiB of pages.

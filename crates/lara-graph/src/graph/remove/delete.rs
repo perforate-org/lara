@@ -476,7 +476,7 @@ impl<M: Memory> Graph<M> {
             final(self).state(v) == state,
             forall|n: NodeId| n.number() < old(self).nodes() ==> #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
     ))]
-    fn mark(&mut self, v: NodeId, from: NodeState, state: NodeState) {
+    pub(super) fn mark(&mut self, v: NodeId, from: NodeState, state: NodeState) {
         self.stain();
         let id = u64::from(v.id());
         let at = self.store.record_at(id);

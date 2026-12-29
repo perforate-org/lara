@@ -83,7 +83,8 @@ impl<M: Memory> Graph<M> {
         Self::create_in(memory)
     }
 
-    /// How many nodes there are, deleted ones too: node ids are never reused.
+    /// How many nodes there are, deleted ones too: a deleted node keeps its id, which
+    /// [`Self::reuse_node`] alone takes into use again.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == if self.nodes() <= usize::MAX { self.nodes() as usize } else { usize::MAX },

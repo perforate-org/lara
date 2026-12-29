@@ -240,7 +240,8 @@ const DELETING: u8 = 1;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const DELETED: u8 = 2;
 
-/// Where a node is in its life. Node ids are never reused.
+/// Where a node is in its life. A deleted node's id names no node again until
+/// [`Graph::reuse_node`](crate::Graph::reuse_node) is asked to take it into use.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeState {
