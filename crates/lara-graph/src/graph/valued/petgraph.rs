@@ -3,9 +3,15 @@
 //!
 //! A view borrows the graph: [`View::directed`] sees the directed edges of a label and
 //! [`View::undirected`] its undirected edges, with no weights; [`View::valued`] and
-//! [`View::undirected_valued`] see them weighted by their values. A view's nodes are every
-//! id the graph has given, a removed node among them with no edges; an edge's id is its pair of
-//! ends, shared by parallel edges.
+//! [`View::undirected_valued`] see them weighted by their values. The algorithms take a view by
+//! reference, as they take petgraph's own graphs. A view's nodes are the graph's that are not
+//! deleted, under the ids they have in the graph; an edge's id is its pair of ends, shared by
+//! parallel edges.
+//!
+//! Some algorithms keep what they find of a node under a number from 0 with no gaps
+//! ([`NodeIndexable`]). A node's id is that number while no node is deleted. Otherwise a view
+//! reads every node's record once, when a number is first asked of it, and keeps under two bits
+//! for each id: one view serves several algorithms best.
 //!
 //! ```
 //! use lara_graph::petgraph::View;
@@ -20,7 +26,7 @@
 //! graph.add_edge_with_value(a, b, ROAD, 4)?;
 //! graph.add_edge_with_value(b, c, ROAD, 3)?;
 //! graph.add_edge_with_value(a, c, ROAD, 9)?;
-//! let far = dijkstra(View::valued(&graph, ROAD), a, Some(c), |e| *e.weight());
+//! let far = dijkstra(&View::valued(&graph, ROAD), a, Some(c), |e| *e.weight());
 //! assert_eq!(far.get(&c), Some(&7));
 //! # Ok::<(), lara_graph::Error>(())
 //! ```
@@ -32,12 +38,22 @@ use crate::store::memory::Memory;
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
+use numbers::{Numbers, place};
 use petgraph::visit::{
-    Data, EdgeRef, GraphBase, GraphProp, GraphRef, IntoEdgeReferences, IntoEdges,
-    IntoEdgesDirected, IntoNeighbors, IntoNeighborsDirected, IntoNodeIdentifiers,
-    NodeCompactIndexable, NodeCount, NodeIndexable, VisitMap, Visitable,
+    Data, EdgeRef, GraphBase, GraphProp, IntoEdgeReferences, IntoEdges, IntoEdgesDirected,
+    IntoNeighbors, IntoNeighborsDirected, IntoNodeIdentifiers, NodeCompactIndexable, NodeCount,
+    NodeIndexable, VisitMap, Visitable,
 };
 use petgraph::{EdgeType, Incoming, Outgoing};
+
+mod numbers;
+
+/// A cell written once, by the first reader.
+#[cfg(feature = "std")]
+type Once<T> = std::sync::OnceLock<T>;
+/// A cell written once, by the first reader: without `std`, for one thread.
+#[cfg(not(feature = "std"))]
+type Once<T> = core::cell::OnceCell<T>;
 
 /// Keeps [`Sides`] to the two kinds of edges a view can see.
 mod sealed {
@@ -78,15 +94,9 @@ pub struct View<'g, M: Memory, W, S> {
     label: Label,
     list: Lister<M, W>,
     sides: PhantomData<S>,
+    /// The nodes' numbers, once one was asked for.
+    numbers: Once<Numbers>,
 }
-
-impl<M: Memory, W, S> Clone for View<'_, M, W, S> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<M: Memory, W, S> Copy for View<'_, M, W, S> {}
 
 impl<M: Memory, W, S: Sides> fmt::Debug for View<'_, M, W, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -166,12 +176,13 @@ impl<'g, M: Memory, W, S: Sides> View<'g, M, W, S> {
             label,
             list,
             sides: PhantomData,
+            numbers: Once::new(),
         }
     }
 
     /// `node`'s edges facing `facing`: each edge's ends as petgraph orders them, and its weight.
     /// An undirected edge leaves the node it is listed from.
-    fn edges_of(self, node: NodeId, facing: petgraph::Direction) -> Edges<W> {
+    fn edges_of(&self, node: NodeId, facing: petgraph::Direction) -> Edges<W> {
         let (direction, facing) = match facing {
             Incoming if S::is_directed() => (S::IN, Incoming),
             Incoming | Outgoing => (S::OUT, Outgoing),
@@ -186,12 +197,17 @@ impl<'g, M: Memory, W, S: Sides> View<'g, M, W, S> {
     }
 }
 
+impl<M: Memory, W, S> View<'_, M, W, S> {
+    /// The numbers of the graph's nodes.
+    fn numbers(&self) -> &Numbers {
+        self.numbers.get_or_init(|| Numbers::of(self.graph))
+    }
+}
+
 impl<M: Memory, W, S> GraphBase for View<'_, M, W, S> {
     type NodeId = NodeId;
     type EdgeId = (NodeId, NodeId);
 }
-
-impl<M: Memory, W, S> GraphRef for View<'_, M, W, S> {}
 
 impl<M: Memory, W, S> Data for View<'_, M, W, S> {
     type NodeWeight = ();
@@ -202,7 +218,7 @@ impl<M: Memory, W, S: Sides> GraphProp for View<'_, M, W, S> {
     type EdgeType = S;
 }
 
-impl<M: Memory, W, S: Sides> IntoNeighbors for View<'_, M, W, S> {
+impl<M: Memory, W, S: Sides> IntoNeighbors for &View<'_, M, W, S> {
     type Neighbors = crate::neighbors::IntoIter;
 
     fn neighbors(self, a: NodeId) -> Self::Neighbors {
@@ -212,7 +228,7 @@ impl<M: Memory, W, S: Sides> IntoNeighbors for View<'_, M, W, S> {
     }
 }
 
-impl<M: Memory, W, S: Sides> IntoNeighborsDirected for View<'_, M, W, S> {
+impl<M: Memory, W, S: Sides> IntoNeighborsDirected for &View<'_, M, W, S> {
     type NeighborsDirected = crate::neighbors::IntoIter;
 
     fn neighbors_directed(self, n: NodeId, d: petgraph::Direction) -> Self::NeighborsDirected {
@@ -226,20 +242,20 @@ impl<M: Memory, W, S: Sides> IntoNeighborsDirected for View<'_, M, W, S> {
     }
 }
 
-impl<'g, M: Memory, W, S: Sides> IntoNodeIdentifiers for View<'g, M, W, S> {
+impl<'g, M: Memory, W, S: Sides> IntoNodeIdentifiers for &'g View<'_, M, W, S> {
     type NodeIdentifiers = NodeIdentifiers<'g, M, W, S>;
 
     fn node_identifiers(self) -> Self::NodeIdentifiers {
         NodeIdentifiers {
             view: self,
-            next: 0,
+            next: Some(NodeId::new(0)),
         }
     }
 }
 
 impl<M: Memory, W, S> NodeCount for View<'_, M, W, S> {
     fn node_count(&self) -> usize {
-        self.graph.node_count()
+        self.numbers().count()
     }
 }
 
@@ -249,30 +265,30 @@ impl<M: Memory, W, S> NodeIndexable for View<'_, M, W, S> {
     }
 
     fn to_index(&self, a: NodeId) -> usize {
-        usize::try_from(a.id()).unwrap_or(usize::MAX)
+        self.numbers().number(a)
     }
 
     fn from_index(&self, i: usize) -> NodeId {
-        NodeId::new(u32::try_from(i).unwrap_or(u32::MAX))
+        self.numbers().node(i)
     }
 }
 
-/// Nodes are numbered from 0 with no gaps: a removed node keeps its number.
+/// Nodes are numbered from 0 with no gaps, past the deleted ones.
 impl<M: Memory, W, S> NodeCompactIndexable for View<'_, M, W, S> {}
 
 impl<M: Memory, W, S> Visitable for View<'_, M, W, S> {
     type Map = Visited;
 
     fn visit_map(&self) -> Visited {
-        Visited::with_room(self.node_bound())
+        Visited::with_room(self.graph.node_count())
     }
 
     fn reset_map(&self, map: &mut Visited) {
-        map.clear(self.node_bound());
+        map.clear(self.graph.node_count());
     }
 }
 
-impl<M: Memory, W: Copy, S: Sides> IntoEdges for View<'_, M, W, S> {
+impl<M: Memory, W: Copy, S: Sides> IntoEdges for &View<'_, M, W, S> {
     type Edges = Edges<W>;
 
     fn edges(self, a: NodeId) -> Edges<W> {
@@ -280,7 +296,7 @@ impl<M: Memory, W: Copy, S: Sides> IntoEdges for View<'_, M, W, S> {
     }
 }
 
-impl<M: Memory, W: Copy, S: Sides> IntoEdgesDirected for View<'_, M, W, S> {
+impl<M: Memory, W: Copy, S: Sides> IntoEdgesDirected for &View<'_, M, W, S> {
     type EdgesDirected = Edges<W>;
 
     fn edges_directed(self, a: NodeId, dir: petgraph::Direction) -> Edges<W> {
@@ -288,7 +304,7 @@ impl<M: Memory, W: Copy, S: Sides> IntoEdgesDirected for View<'_, M, W, S> {
     }
 }
 
-impl<'g, M: Memory, W: Copy, S: Sides> IntoEdgeReferences for View<'g, M, W, S> {
+impl<'g, M: Memory, W: Copy, S: Sides> IntoEdgeReferences for &'g View<'_, M, W, S> {
     type EdgeRef = EdgeReference<W>;
     type EdgeReferences = EdgeReferences<'g, M, W, S>;
 
@@ -357,20 +373,18 @@ impl<W> Iterator for Edges<W> {
 
 /// A view's nodes, ascending.
 pub struct NodeIdentifiers<'g, M: Memory, W, S> {
-    view: View<'g, M, W, S>,
-    next: u32,
+    view: &'g View<'g, M, W, S>,
+    /// The lowest id not yet passed.
+    next: Option<NodeId>,
 }
 
 impl<M: Memory, W, S: Sides> Iterator for NodeIdentifiers<'_, M, W, S> {
     type Item = NodeId;
 
     fn next(&mut self) -> Option<NodeId> {
-        if u64::from(self.next) >= self.view.graph.node_count_inner() {
-            return None;
-        }
-        let node = NodeId::new(self.next);
-        self.next = self.next.checked_add(1)?;
-        Some(node)
+        let node = self.view.numbers().first_from(self.next?);
+        self.next = node.and_then(|node| node.id().checked_add(1).map(NodeId::new));
+        node
     }
 }
 
@@ -444,15 +458,6 @@ impl Visited {
         }
         Some((self.words.get_mut(at)?, bit))
     }
-}
-
-/// Where `node`'s bit is: its word and the bit in it.
-fn place(node: NodeId) -> (usize, u64) {
-    let n = node.id();
-    (
-        usize::try_from(n / 64).unwrap_or(usize::MAX),
-        1_u64 << (n % 64),
-    )
 }
 
 impl VisitMap<NodeId> for Visited {

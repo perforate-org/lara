@@ -19,7 +19,7 @@ fn main() -> Result<(), Error> {
     for (from, to, km) in [(a, b, 7), (b, c, 4), (a, c, 15), (c, d, 2), (b, d, 9)] {
         graph.add_undirected_edge_with_value(from, to, ROAD, km)?;
     }
-    let far = dijkstra(View::undirected_valued(&graph, ROAD), a, None, |e| {
+    let far = dijkstra(&View::undirected_valued(&graph, ROAD), a, None, |e| {
         *e.weight()
     });
     for town in [b, c, d] {
