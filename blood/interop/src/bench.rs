@@ -11,6 +11,7 @@ use std::time::Instant;
 const LABEL: EdgeLabel = EdgeLabel::new(0);
 const WEIGHT: EdgeLabel<u32> = EdgeLabel::new(1);
 const SCORE: Property<u64> = Property::new(0);
+const DRAWN: Property<u64> = Property::new(1);
 const TAG: NodeLabel = NodeLabel::new(7);
 
 const PROBES: usize = 200_000;
@@ -213,6 +214,21 @@ fn keep(work: &Work, graph: &mut Graph) {
         let value = |&v| graph.property(NodeId::new(v), SCORE).unwrap().unwrap_or(0);
         work.probes.iter().map(value).sum()
     });
+    // Values drawn, so that no block of them is passed over and none is foretold: a tenth, then a half.
+    let mut d = Dice(13);
+    for v in 0..nodes {
+        graph.set_property(node(v), DRAWN, d.roll(nodes)).unwrap();
+    }
+    let half = nodes / 2;
+    for (name, range) in [
+        ("range-tenth", half..half + nodes / 10),
+        ("range-half", nodes / 4..nodes / 4 + half),
+    ] {
+        timed(name, nodes as usize, || {
+            let near = graph.nodes_in_range(DRAWN, range);
+            near.map(|(v, value)| v.index() as u64 ^ value).sum()
+        });
+    }
     let tagged = nodes - nodes.div_ceil(3);
     timed("label-nodes", tagged as usize, || {
         for v in (0..nodes).filter(|v| v % 3 != 0) {

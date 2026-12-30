@@ -200,9 +200,85 @@ priv fn below(value: [u8], high: Bound<Vec<u8>>) -> bool {
         .Unbounded => true,
     }
 }
+/// The least and the greatest number a range of values of up to 8 bytes holds, or `none` where it
+/// holds no number.
+priv fn number_bounds(low: Bound<Vec<u8>>, high: Bound<Vec<u8>>) -> Option<(u64, u64)> {
+    let least = match low {
+        .Included(b) => be_of(b, b.len()),
+        .Excluded(b) => {
+            let n = be_of(b, b.len())
+            if n == ~0 { return .None }
+            n + 1
+        }
+        .Unbounded => 0,
+    }
+    let most = match high {
+        .Included(b) => be_of(b, b.len()),
+        .Excluded(b) => {
+            let n = be_of(b, b.len())
+            if n == 0 { return .None }
+            n - 1
+        }
+        .Unbounded => ~0,
+    }
+    if least > most { .None } else { .Some((least, most)) }
+}
+/// The value at `at` as a number that rises as its bytes do.
+@inline
+priv fn sortable_at(s: Store, at: u64, width: u64) -> u64 {
+    match width {
+        1 => r8(s, at),
+        2 => std.bytes.load_u16_le(s.mem, at).swap_bytes().to_u64(),
+        4 => std.bytes.load_u32_le(s.mem, at).swap_bytes().to_u64(),
+        8 => std.bytes.load_u64_le(s.mem, at).swap_bytes(),
+        _ => be_of(s.mem.view_range(at, at + width), width),
+    }
+}
+/// A bit for each of the 64 values from `at` on that is from `least` to `least + span`. Whether one
+/// is, is counted and not branched on: where the values are in no order, no branch is foretold.
+@inline
+@overflow(wrap)
+priv fn kept_word(s: Store, at: u64, width: u64, least: u64, span: u64) -> u64 {
+    let word: u64 = 0
+    for x in 0..64 {
+        word |= (if sortable_at(s, at + x * width, width) - least <= span { 1 } else { 0 }) << x
+    }
+    word
+}
+/// As `kept_word`, for each width apart.
+priv fn kept_values(s: Store, at: u64, width: u64, least: u64, span: u64) -> u64 {
+    match width {
+        1 => kept_word(s, at, 1, least, span),
+        2 => kept_word(s, at, 2, least, span),
+        4 => kept_word(s, at, 4, least, span),
+        8 => kept_word(s, at, 8, least, span),
+        _ => kept_word(s, at, width, least, span),
+    }
+}
+/// The block's values within the bounds, of a property of values of up to 8 bytes.
+priv fn visit_numbers(s: Store, head: u64, width: u64, first: u64, bounds: (u64, u64), f: |u32, [u8]| -> ()) {
+    let (least, most) = bounds
+    let floor = sortable_at(s, head + block_floor(width), width)
+    let ceiling = sortable_at(s, head + block_floor(width) + width, width)
+    if floor > most || ceiling < least { return }
+    let all = least <= floor && ceiling <= most
+    let values = r64(s, head + HEAD_VALUES) & ~15
+    for k in 0..4 {
+        let word = r64(s, head + 8 * k)
+        let at = values + 64 * k * width
+        if word != 0 && !all { word &= kept_values(s, at, width, least, most - least) }
+        while word != 0 {
+            let x = word.trailing_zeros()
+            f((first + 64 * k + x).to_u32(), s.mem.view_range(at + x * width, at + x * width + width))
+            word &= word - 1
+        }
+    }
+}
 priv fn visit_values(s: Store, id: u64, low: Bound<Vec<u8>>, high: Bound<Vec<u8>>, f: |u32, [u8]| -> ()) {
     let cell = property_cell(s, id)
     let width = r32(s, cell)
+    let numbers: Option<(u64, u64)> = if width <= 8 { number_bounds(low, high) } else { .None }
+    if width <= 8 && numbers is .None { return }
     for i in 0..32 {
         let index = property_index(s, cell, i)
         if index == 0 { continue }
@@ -213,6 +289,10 @@ priv fn visit_values(s: Store, id: u64, low: Bound<Vec<u8>>, high: Bound<Vec<u8>
                 let e = r64(s, table + 8 * k)
                 if e == 0 { continue }
                 let head = e - e % 16
+                if numbers is .Some(bounds) {
+                    visit_numbers(s, head, width, ((i * TABLES + j) * BLOCKS + k) * BLOCK, bounds, f)
+                    continue
+                }
                 let bounds = head + block_floor(width)
                 // No value of the block is outside its bounds, so most blocks are passed over whole.
                 if !below(s.mem.view_range(bounds, bounds + width), high) { continue }

@@ -1,9 +1,11 @@
 //! Visiting a column's values in ascending node order, those from a low to a high bound: a table
 //! page none of whose blocks has a head is passed over whole, and so is a block without one, a
-//! block whose bounds lie outside them and a bitmap byte of no values. A block's bitmap and the
-//! entry of its values are read in one read, its values in another. A column of values in two
-//! extents a block is visited apart, in [`wide`].
+//! block whose bounds lie outside them and 64 nodes of no values. A block's bitmap and the
+//! entry of its values are read in one read, its values in another. Where only some of a block's
+//! values may lie within the bounds, [`sift`] clears the bits of the others, 64 at a time, before
+//! any is visited. A column of values in two extents a block is visited apart, in [`wide`].
 
+mod sift;
 mod wide;
 
 use super::{Columns, ENTRIES, FLOOR};
@@ -23,16 +25,25 @@ use crate::node::postings::{
     lemma_broke, lemma_broke_within, lemma_none, lemma_push, lemma_skip, visited,
 };
 use crate::store::Store;
+use crate::store::le;
 use crate::store::memory::Memory;
+use crate::store::spell::number;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::{lemma_room_16, lemma_room_grows};
-use crate::store::spell::{narrow, number};
 use core::ops::ControlFlow;
+use sift::{NODES, kept};
+#[cfg(verus_keep_ghost)]
+use sift::{
+    has_bit, lemma_and, lemma_ends, lemma_from, lemma_lowest, lemma_next, lemma_nth, lies, nth,
+};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// Which numbers a visit seeks.
+type Marks = spec_fn(int) -> bool;
 
 /// The values of the nodes `s` holds, in turn.
 pub(crate) open spec fn worth(s: Seq<(u32, Seq<u8>)>) -> Seq<Seq<u8>> {
@@ -214,27 +225,6 @@ impl Columns {
         }
     }
 
-    /// No node of column `c`'s block `b` from offset `x` to `z`, within `x`'s byte of the
-    /// bitmap, has a value when that byte is 0.
-    proof fn lemma_zero_byte(&self, c: int, b: int, x: int, z: int)
-        requires
-            self.entry(c, b) != 0,
-            self.body(c, b).len() >= 32,
-            0 <= x <= z <= (x / 8 + 1) * 8,
-            z <= 256,
-            self.body(c, b)[x / 8] == 0,
-        ensures
-            forall|n: int| b * 256 + x <= n < b * 256 + z ==> !#[trigger] self.holds(c, n),
-    {
-        assert forall|n: int| b * 256 + x <= n < b * 256 + z implies !#[trigger] self.holds(c, n) by {
-            let y = n - b * 256;
-            lemma_split(n, 256, b, y);
-            lemma_split(y, 8, x / 8, y - (x / 8) * 8);
-            let s = (y % 8) as u8;
-            assert((0u8 >> s) & 1 == 0) by (bit_vector) requires s < 8u8;
-        }
-    }
-
     /// No node of column `c`'s block `b` from `a` to `z` has a value when it has no body.
     proof fn lemma_no_entry(&self, c: int, b: int, a: int, z: int)
         requires
@@ -250,9 +240,71 @@ impl Columns {
     }
 }
 
+impl Columns {
+    /// Which nodes a scan seeks: those with a value in `slot`'s column within `block`'s bounds.
+    spec fn sought(&self, slot: &super::Slot, block: &Block) -> spec_fn(int) -> bool {
+        |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int)
+    }
+
+    /// `block` is one with values of `slot`'s column, to be visited from a node no earlier than
+    /// `from`, and lies against its bounds as it says.
+    spec fn asked(&self, slot: &super::Slot, block: &Block, from: int) -> bool {
+        &&& block.number < 0x100_0000
+        &&& block.entry != 0
+        &&& block.entry == self.entry(slot.column as int, block.number as int)
+        &&& block.lo < 256
+        &&& 0 <= from <= block.number * 256 + block.lo
+        &&& block.reach is Within ==> forall|x: int| 0 <= x < 256 && #[trigger] self.holds(slot.column as int, block.number * 256 + x) ==>
+            self.holds_in(slot.column as int, block.number * 256 + x, block.bounds.0 as int, block.bounds.1 as int)
+    }
+
+    /// Bit `i` of `word`, the bits of 64 nodes of `block` from offset `64 * k` on, but for those
+    /// before `lo`, says whether the scan seeks node `i` of them: as the bitmap has it, and where
+    /// not all of the block's values are within the bounds, as `kept` has it too.
+    proof fn lemma_sifted(&self, slot: &super::Slot, block: &Block, k: int, i: int, bits: u64, asked: u64, among: u64, vals: Seq<u8>)
+        requires
+            1 <= slot.width <= 16,
+            slot.width == self.width_of(slot.column as int),
+            self.asked(slot, block, 0),
+            self.body(slot.column as int, block.number as int).len() >= 32,
+            256 * slot.width <= self.vals(slot.column as int, block.number as int).len(),
+            !(block.reach is Outside),
+            0 <= k < 4,
+            0 <= i < 64,
+            has_bit(bits, i) == bit_in(self.body(slot.column as int, block.number as int), 64 * k + i),
+            block.reach is Partly ==> has_bit(among, i) == lies(vals, slot.width as int, i, block.bounds.0 as int, block.bounds.1 as int),
+            block.reach is Within ==> has_bit(among, i),
+            vals.len() == 64 * slot.width,
+            forall|j: int| 0 <= j < vals.len() ==> #[trigger] vals[j] == self.vals(slot.column as int, block.number as int)[64 * k * slot.width + j],
+        ensures
+            has_bit(bits & asked & among, i) == (has_bit(asked, i) && self.sought(slot, block)(block.number * 256 + 64 * k + i)),
+            has_bit(bits, i) ==> self.value(slot.column as int, block.number * 256 + 64 * k + i) == Some(nth(vals, slot.width as int, i)),
+    {
+        let (c, b, w) = (slot.column as int, block.number as int, slot.width as int);
+        let x = 64 * k + i;
+        lemma_and(bits, asked, i);
+        lemma_and(bits & asked, among, i);
+        lemma_split(b * 256 + x, 256, b, x);
+        assert((x - 64 * k) * w == i * w && 0 <= i * w && i * w + w <= 64 * w) by (nonlinear_arith)
+            requires x == 64 * k + i, 0 <= i < 64, 1 <= w;
+        if has_bit(bits, i) {
+            self.lemma_value_read(c, b, x, 64 * k, vals, nth(vals, w, i));
+            assert(self.holds(slot.column as int, block.number * 256 + x));
+            assert(b * 256 + x == b * 256 + 64 * k + i);
+        } else {
+            assert(!self.holds(c, b * 256 + x));
+        }
+    }
+}
+
 /// The stretch visited so far: up to `a`, or to `upto` past it.
 spec fn reach(a: int, upto: int) -> int {
     if a <= upto { a } else { upto }
+}
+
+/// The greater of `a` and `b`.
+spec fn later(a: int, b: int) -> int {
+    if a >= b { a } else { b }
 }
 
 } // verus!
@@ -267,7 +319,7 @@ const fn reach_of(a: u64, upto: u64) -> u64 {
     if a <= upto { a } else { upto }
 }
 
-/// A block to visit: its number, its entry, the stretch of its nodes, by offset, and how its
+/// A block to visit: its number, its entry, the first of its nodes, by offset, and how its
 /// values lie against the bounds of the scan.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 struct Block {
@@ -277,8 +329,6 @@ struct Block {
     entry: u64,
     /// The first node offset to visit.
     lo: u64,
-    /// Past the last node offset to visit.
-    hi: u64,
     /// How its values lie against the bounds of the scan.
     reach: Reach,
     /// The bounds of the scan.
@@ -295,59 +345,6 @@ enum Reach {
     Within,
     /// Some may be: each is compared.
     Partly,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Reach {
-    /// Whether the scan keeps `value`, a block's: any where all are within, else whether it is.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            value@.len() <= 16,
-        ensures
-            !r ==> be(value@) < bounds.0 || be(value@) > bounds.1,
-            r && !(self is Within) ==> bounds.0 <= be(value@) <= bounds.1,
-    ))]
-    #[inline]
-    fn keeps(self, value: &[u8], bounds: &(u128, u128)) -> bool {
-        match self {
-            Self::Within => true,
-            Self::Outside | Self::Partly => within(value, bounds),
-        }
-    }
-}
-
-/// Whether `value`, as a number, is within `bounds`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        value@.len() <= 16,
-    ensures
-        r <==> bounds.0 <= be(value@) <= bounds.1,
-))]
-#[inline]
-fn within(value: &[u8], bounds: &(u128, u128)) -> bool {
-    if value.len() <= 8 {
-        let v = u128::from(narrow(value));
-        bounds.0 <= v && v <= bounds.1
-    } else {
-        within_wide(value, bounds)
-    }
-}
-
-/// As [`within`], for the values of more than 8 bytes: apart, so that a scan of narrower ones
-/// carries none of their arithmetic.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        value@.len() <= 16,
-    ensures
-        r <==> bounds.0 <= be(value@) <= bounds.1,
-))]
-#[cold]
-#[inline(never)]
-fn within_wide(value: &[u8], bounds: &(u128, u128)) -> bool {
-    let v = number(value);
-    bounds.0 <= v && v <= bounds.1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -431,7 +428,6 @@ impl Columns {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(column), Ghost((b / 512) as int));
             let entry = self.read_entry(store, table, b % ENTRIES);
-            let hi = reach_of(256, upto - b * 256);
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(512 * (b / 512) + b % 512 == b);
@@ -440,7 +436,6 @@ impl Columns {
                 number: b,
                 entry,
                 lo,
-                hi,
                 reach: Reach::Partly,
                 bounds,
             };
@@ -448,10 +443,10 @@ impl Columns {
             if let Reach::Outside = block.reach {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    assert forall|n: int| b * 256 + lo <= n < b * 256 + hi implies !#[trigger] marked(n) by {
+                    assert forall|n: int| b * 256 + lo <= n < b * 256 + 256 implies !#[trigger] marked(n) by {
                         assert(!self.holds_in(c, b * 256 + (n - b * 256), bounds.0 as int, bounds.1 as int));
                     }
-                    lemma_skip(targets(sink@), marked, from as int, b * 256 + lo, b * 256 + hi);
+                    lemma_skip(targets(sink@), marked, from as int, b * 256 + lo, b * 256 + 256);
                 }
                 b += 1;
                 lo = 0;
@@ -459,7 +454,7 @@ impl Columns {
             }
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert((|n: int| self.holds_in(slot.column as int, n, bounds.0 as int, bounds.1 as int)) =~= marked);
+                assert(self.sought(&slot, &block) =~= marked);
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(from as int));
@@ -467,7 +462,7 @@ impl Columns {
             if r.is_some() {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    lemma_broke_within(targets(sink@), marked, from as int, b * 256 + hi, upto as int);
+                    lemma_broke_within(targets(sink@), marked, from as int, b * 256 + 256, upto as int);
                 }
                 return r;
             }
@@ -558,8 +553,9 @@ impl Columns {
         }
     }
 
-    /// Calls `f` with each node of `block` that has a value in `slot`'s column, and the value,
-    /// ascending, until it breaks. The block's bitmap and values are each read once.
+    /// Calls `f` with each node of `block` that has a value in `slot`'s column within the bounds,
+    /// and the value, ascending, until it breaks. The block's bitmap and values are each read once,
+    /// from the 64 nodes on that the first to visit is among.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         with Ghost(from): Ghost<int>
         requires
@@ -567,27 +563,19 @@ impl Columns {
             self.wf(store),
             self.at(slot, slot.column, from as u64),
             !halved(slot.width as int),
-            0 <= from < 0x1_0000_0000,
-            block.number < 0x100_0000,
-            block.entry != 0,
-            block.entry == self.entry(slot.column as int, block.number as int),
-            block.lo < block.hi <= 256,
-            block.number * 256 + block.hi <= 0x1_0000_0000,
-            from <= block.number * 256 + block.lo,
-            block.reach is Within ==> forall|x: int| 0 <= x < 256 && #[trigger] self.holds(slot.column as int, block.number * 256 + x) ==>
-                self.holds_in(slot.column as int, block.number * 256 + x, block.bounds.0 as int, block.bounds.1 as int),
-            visited(targets(old(sink)@), |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int), from, block.number * 256 + block.lo, false),
+            self.asked(slot, block, from) && !(block.reach is Outside),
+            visited(targets(old(sink)@), self.sought(slot, block), from, block.number * 256 + block.lo, false),
             self.shown(slot.column as int, targets(old(sink)@), worth(old(sink)@)),
             old(sink).ok(),
         ensures
-            visited(targets(final(sink)@), |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int), from, block.number * 256 + block.hi, r is Some),
+            visited(targets(final(sink)@), self.sought(slot, block), from, block.number * 256 + 256, r is Some),
             self.shown(slot.column as int, targets(final(sink)@), worth(final(sink)@)),
             final(sink).ok(),
     ))]
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "a node below 2^32 and a body within a page; Verus has no `u32::try_from`"
+        reason = "a body within a page; Verus has no `usize::try_from`"
     )]
     fn visit_block<M: Memory, B, S: Until<B>>(
         &self,
@@ -600,62 +588,52 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost (c, b, w) = (slot.column as int, block.number as int, slot.width as int);
-            let ghost (key, bytes) = (body_key(c, b), self.body(c, b));
             assert(self.body_ok(store.id(), c, b));
         }
-        let (width, lo, hi) = (slot.width, block.lo, block.hi);
-        let (at, first) = (block.entry - block.entry % 16, lo / 8);
+        let (width, first) = (slot.width, block.lo / NODES);
+        let at = block.entry - block.entry % 16;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(at == at_of(block.entry) && body_as(block.entry, w, bytes));
-            assert(lo * w <= hi * w <= 256 * w <= 4096 && lo * w + (hi - lo) * w == hi * w) by (nonlinear_arith)
-                requires lo <= hi <= 256, 1 <= w <= 16;
+            assert(at == at_of(block.entry) && body_as(block.entry, w, self.body(c, b)));
+            assert(first * 64 * w + (256 - first * 64) * w == 256 * w && 0 <= first * 64 * w <= 4096 && 0 <= (256 - first * 64) * w <= 4096) by (nonlinear_arith)
+                requires first < 4, 1 <= w <= 16;
         }
         let mut bitmap = [0; 32];
-        let (bits, _) = bitmap.split_at_mut(((hi - 1) / 8 + 1 - first) as usize);
+        let (bits, _) = bitmap.split_at_mut((32 - first * 8) as usize);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(c), Ghost(b));
-        let v = self.head_at(store, at, first, bits);
+        let v = self.head_at(store, at, first * 8, bits);
         #[cfg(verus_keep_ghost)]
         proof_decl! { let ghost vkey = values_key(c, b); assert(values_as(v, w, self.vals(c, b))); }
-        let (held, _) = room.split_at_mut(((hi - lo) * width) as usize);
+        let (held, _) = room.split_at_mut(((256 - first * NODES) * width) as usize);
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.bodies.borrow().tracked_borrow(vkey)));
-        let vals = store.aside_bytes(v - v % 16 + lo * width, held);
+        let vals = store.aside_bytes(v - v % 16 + first * NODES * width, held);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(from));
         self.visit_marked(slot, block, bits, vals, sink)
     }
 
-    /// Calls `f` with each node of `block` that has a value in `slot`'s column, and the value,
-    /// ascending, until it breaks: the bytes `bits` of the block's bitmap that cover the nodes
-    /// asked about, and those nodes' values `vals`, are read.
+    /// Calls `f` with each node of `block` that has a value in `slot`'s column within the bounds,
+    /// and the value, ascending, until it breaks: the bytes `bits` of the block's bitmap and the
+    /// values `vals`, from the 64 nodes on that the first to visit is among, are read.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         with Ghost(from): Ghost<int>
         requires
-            self.at(slot, slot.column, from as u64),
             !halved(slot.width as int),
-            0 <= from < 0x1_0000_0000,
-            block.number < 0x100_0000,
-            block.entry != 0,
-            block.entry == self.entry(slot.column as int, block.number as int),
-            block.lo < block.hi <= 256,
-            block.number * 256 + block.hi <= 0x1_0000_0000,
-            from <= block.number * 256 + block.lo,
-            block.reach is Within ==> forall|x: int| 0 <= x < 256 && #[trigger] self.holds(slot.column as int, block.number * 256 + x) ==>
-                self.holds_in(slot.column as int, block.number * 256 + x, block.bounds.0 as int, block.bounds.1 as int),
-            visited(targets(old(sink)@), |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int), from, block.number * 256 + block.lo, false),
+            self.asked(slot, block, from) && !(block.reach is Outside),
+            visited(targets(old(sink)@), self.sought(slot, block), from, block.number * 256 + block.lo, false),
             self.shown(slot.column as int, targets(old(sink)@), worth(old(sink)@)),
             old(sink).ok(),
-            block.lo <= 256 && 1 <= slot.width <= 16 && slot.width == self.width_of(slot.column as int),
-            body_as(block.entry, slot.width as int, self.body(slot.column as int, block.number as int)),
+            1 <= slot.width <= 16 && slot.width == self.width_of(slot.column as int),
             256 * slot.width <= self.vals(slot.column as int, block.number as int).len(),
-            bits@.len() == (block.hi - 1) / 8 + 1 - block.lo / 8,
-            vals@.len() == (block.hi - block.lo) * slot.width,
-            forall|k: int| 0 <= k < bits@.len() ==> #[trigger] bits@[k] == self.body(slot.column as int, block.number as int)[block.lo / 8 + k],
-            forall|k: int| 0 <= k < vals@.len() ==> #[trigger] vals@[k] == self.vals(slot.column as int, block.number as int)[block.lo * slot.width + k],
+            self.body(slot.column as int, block.number as int).len() >= 32,
+            bits@.len() == 32 - block.lo / 64 * 8,
+            vals@.len() == (256 - block.lo / 64 * 64) * slot.width,
+            forall|k: int| 0 <= k < bits@.len() ==> #[trigger] bits@[k] == self.body(slot.column as int, block.number as int)[block.lo / 64 * 8 + k],
+            forall|k: int| 0 <= k < vals@.len() ==> #[trigger] vals@[k] == self.vals(slot.column as int, block.number as int)[block.lo / 64 * 64 * slot.width + k],
         ensures
-            visited(targets(final(sink)@), |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int), from, block.number * 256 + block.hi, r is Some),
+            visited(targets(final(sink)@), self.sought(slot, block), from, block.number * 256 + 256, r is Some),
             self.shown(slot.column as int, targets(final(sink)@), worth(final(sink)@)),
             final(sink).ok(),
     ))]
@@ -664,7 +642,10 @@ impl Columns {
         clippy::cast_possible_truncation,
         reason = "a body within a page; Verus has no `usize::try_from`"
     )]
-    #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the words mark just the nodes in range"
+    )]
     fn visit_marked<B, S: Until<B>>(
         &self,
         slot: &super::Slot,
@@ -673,92 +654,241 @@ impl Columns {
         vals: &[u8],
         sink: &mut S,
     ) -> Option<B> {
+        let first = block.lo / NODES;
+        let size = (NODES * slot.width) as usize;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost (c, b, w) = (slot.column as int, block.number as int, slot.width as int);
-            let ghost marked = |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int);
+            let ghost marked = self.sought(slot, block);
+            let ghost base = block.number as int * 256;
             let ghost bytes = self.body(c, b);
+            assert forall|i: int| 0 <= i < 64 implies #[trigger] has_bit(u64::MAX << (block.lo % 64), i) == (64 * first + i >= block.lo) by {
+                lemma_from(block.lo % 64, i);
+            }
+            assert(first * 64 * w == 64 * first * w) by (nonlinear_arith);
         }
-        let (width, lo, hi, first) = (slot.width, block.lo, block.hi, block.lo / 8);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! { let ghost base = block.number as int * 256; }
-        let (mut x, mut rest) = (lo, vals);
+        // The bits of the nodes to visit among the first 64: those before are passed over.
+        let mut asked = u64::MAX << (block.lo % NODES);
+        let (mut k, mut rest) = (first, vals);
         // Bound: constant: a block holds 256 nodes.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            self.at(slot, slot.column, from as u64),
-            c == slot.column as int && b == block.number as int && 0 <= b < 0x100_0000,
-            marked == (|n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int)) && block.entry != 0 && block.entry == self.entry(c, b),
-            bytes == self.body(c, b) && body_as(block.entry, w, bytes),
-            256 * w <= self.vals(c, b).len(),
-            0 <= from <= base + x && base == block.number * 256 && block.number * 256 + block.hi <= 0x1_0000_0000,
-            lo == block.lo && hi == block.hi && lo <= x <= hi <= 256 && lo < hi && first == lo / 8,
-            w == width && w == slot.width && w == self.width_of(c) && 1 <= w <= 16,
-            bits@.len() == (hi - 1) / 8 + 1 - first && forall|k: int| 0 <= k < bits@.len() ==> #[trigger] bits@[k] == bytes[first + k],
-            rest@.len() == (hi - x) * w,
-            forall|k: int| 0 <= k < rest@.len() ==> #[trigger] rest@[k] == self.vals(c, b)[x * w + k],
-            visited(targets(sink@), marked, from, base + x, false) && self.shown(c, targets(sink@), worth(sink@)),
-            sink.ok() && (block.reach is Within ==> forall|y: int| 0 <= y < 256 && #[trigger] self.holds(c, b * 256 + y) ==> marked(b * 256 + y)),
+            self.asked(slot, block, from) && !(block.reach is Outside),
+            c == slot.column as int && b == block.number as int && w == slot.width as int && base == b * 256,
+            marked == self.sought(slot, block) && bytes == self.body(c, b) && bytes.len() >= 32,
+            1 <= w <= 16 && w == self.width_of(c) && size == 64 * w && 256 * w <= self.vals(c, b).len(),
+            first == block.lo / 64 && first <= k <= 4,
+            bits@.len() == 32 - first * 8,
+            forall|j: int| 0 <= j < bits@.len() ==> #[trigger] bits@[j] == bytes[first * 8 + j],
+            rest@.len() == (256 - 64 * k) * w,
+            forall|j: int| 0 <= j < rest@.len() ==> #[trigger] rest@[j] == self.vals(c, b)[64 * k * w + j],
+            forall|i: int| 0 <= i < 64 ==> #[trigger] has_bit(asked, i) == (64 * k + i >= block.lo),
+            visited(targets(sink@), marked, from, base + later(64 * k as int, block.lo as int), false),
+            self.shown(c, targets(sink@), worth(sink@)) && sink.ok(),
         ensures
-            visited(targets(sink@), marked, from, base + block.hi, false),
-        decreases block.hi - x,
+            visited(targets(sink@), marked, from, base + 256, false),
+        decreases 4 - k,
         ))]
-        while x < hi {
-            let byte = bits[(x / 8 - first) as usize];
-            let end = reach_of((x / 8 + 1) * 8, hi);
+        while k < 4 {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(byte == bytes[(x / 8) as int]);
-                assert((end - x) * w <= (hi - x) * w && (hi - x) * w - (end - x) * w == (hi - end) * w && (end - x) * w >= 0 && (hi - x) * w <= 4096 && x * w + (end - x) * w == end * w) by (nonlinear_arith)
-                    requires x <= end <= hi <= 256, 1 <= w <= 16;
+                assert((256 - 64 * k) * w - 64 * w == (256 - 64 * (k + 1)) * w && (256 - 64 * (k + 1)) * w >= 0
+                    && 64 * k * w + 64 * w == 64 * (k + 1) * w) by (nonlinear_arith)
+                    requires k < 4, 1 <= w;
             }
-            let (here, after) = rest.split_at(((end - x) * width) as usize);
-            if byte != 0 {
+            let (here, after) = rest.split_at(size);
+            let marks = le::u64_at(bits, ((k - first) * 8) as usize);
+            let mut word = marks & asked;
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost at = base + later(64 * k as int, block.lo as int);
+                let ghost mut among = u64::MAX;
+                let ghost eight = bits@.subrange((k - first) * 8, (k - first) * 8 + 8);
+                assert(le::fits(bits@, (k - first) * 8, 8) && le::window(bits@, (k - first) * 8, 8) =~= eight);
+                assert forall|i: int| 0 <= i < 64 implies #[trigger] has_bit(marks, i) == bit_in(bytes, 64 * k + i) by {
+                    le::lemma_u64_bit(eight, i);
+                    assert((64 * k + i) / 8 == 8 * k + i / 8 && (64 * k + i) % 8 == i % 8);
+                    assert(eight[i / 8] == bytes[8 * k + i / 8]);
+                }
+                assert forall|i: int| 0 <= i < 64 implies #[trigger] has_bit(among, i) by { lemma_ends(i); }
+                assert(word & u64::MAX == word) by (bit_vector);
+            }
+            if word != 0 {
+                if let Reach::Partly = block.reach {
+                    let near = kept(here, slot.width as usize, &block.bounds);
+                    #[cfg(verus_keep_ghost)]
+                    proof! { among = near; }
+                    word &= near;
+                }
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(from));
-                let stop = self.visit_byte(slot, block, (byte, x, end), here, sink);
+                proof! {
+                    assert forall|i: int| 0 <= i < 64 implies
+                        #[trigger] has_bit(word, i) == (base + 64 * k + i >= at && marked(base + 64 * k + i))
+                        && (has_bit(word, i) ==> self.value(c, base + 64 * k + i) == Some(nth(here@, w, i))) by {
+                        assert(has_bit(marks, i) == bit_in(bytes, 64 * k + i));
+                        self.lemma_sifted(slot, block, k as int, i, marks, asked, among, here@);
+                        lemma_and(marks, asked, i);
+                        lemma_and(marks & asked, among, i);
+                    }
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(marked), Ghost((from, at)));
+                let stop = self.visit_word(slot, (block.number * 4 + k) * NODES, word, here, sink);
                 if stop.is_some() {
                     #[cfg(verus_keep_ghost)]
-                    proof! { lemma_broke_within(targets(sink@), marked, from, base + end, base + block.hi); }
+                    proof! { lemma_broke_within(targets(sink@), marked, from, base + 64 * k + 64, base + 256); }
                     return stop;
                 }
             } else {
                 #[cfg(verus_keep_ghost)]
-                proof! { self.lemma_zero_byte(c, b, x as int, end as int); lemma_skip(targets(sink@), marked, from, base + x, base + end); }
+                proof! {
+                    assert forall|n: int| at <= n < base + 64 * k + 64 implies !#[trigger] marked(n) by {
+                        let i = n - base - 64 * k;
+                        lemma_ends(i);
+                        lemma_and(marks, asked, i);
+                        assert(has_bit(marks, i) == bit_in(bytes, 64 * k + i));
+                        lemma_split(n, 256, b, 64 * k + i);
+                        assert(!self.holds(c, n));
+                    }
+                    lemma_skip(targets(sink@), marked, from, at, base + 64 * k + 64);
+                }
             }
+            #[cfg(verus_keep_ghost)]
+            proof! { assert forall|i: int| 0 <= i < 64 implies #[trigger] has_bit(u64::MAX, i) by { lemma_ends(i); } }
+            asked = u64::MAX;
             rest = after;
-            x = end;
+            k += 1;
         }
         None
     }
 
-    /// [`Self::visit_marked`] for the nodes `part.1` up to `part.2`, which one byte of the
-    /// bitmap, `part.0`, covers, and whose values are `vals`.
+    /// Calls `f` with each of the 64 nodes from `base` on whose bit `word` has set, and its value
+    /// in `slot`'s column, of theirs `vals`, ascending, until it breaks. The proofs know `word`
+    /// to mark those `marked` does, from the node `span.1` on.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        with Ghost(from): Ghost<int>
+        with Ghost(marked): Ghost<Marks>, Ghost(span): Ghost<(int, int)>
         requires
-            self.at(slot, slot.column, from as u64),
-            !halved(slot.width as int),
-            0 <= from < 0x1_0000_0000,
-            block.number < 0x100_0000,
-            block.entry != 0,
-            block.entry == self.entry(slot.column as int, block.number as int),
-            part.1 < part.2 <= (part.1 / 8 + 1) * 8 <= 256,
-            block.number * 256 + part.2 <= 0x1_0000_0000,
-            from <= block.number * 256 + part.1,
-            block.reach is Within ==> forall|x: int| 0 <= x < 256 && #[trigger] self.holds(slot.column as int, block.number * 256 + x) ==>
-                self.holds_in(slot.column as int, block.number * 256 + x, block.bounds.0 as int, block.bounds.1 as int),
-            visited(targets(old(sink)@), |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int), from, block.number * 256 + part.1, false),
+            1 <= slot.width <= 16,
+            vals@.len() == 64 * slot.width,
+            base + 64 <= 0x1_0000_0000,
+            0 <= span.0 <= span.1 && base <= span.1 <= base + 64,
+            forall|i: int| 0 <= i < 64 ==> #[trigger] has_bit(word, i) == (base + i >= span.1 && marked(base + i))
+                && (has_bit(word, i) ==> self.value(slot.column as int, base + i) == Some(nth(vals@, slot.width as int, i))),
+            visited(targets(old(sink)@), marked, span.0, span.1, false),
             self.shown(slot.column as int, targets(old(sink)@), worth(old(sink)@)),
             old(sink).ok(),
-            1 <= slot.width <= 16 && slot.width == self.width_of(slot.column as int),
-            body_as(block.entry, slot.width as int, self.body(slot.column as int, block.number as int)),
-            256 * slot.width <= self.vals(slot.column as int, block.number as int).len(),
-            vals@.len() == (part.2 - part.1) * slot.width,
-            part.0 == self.body(slot.column as int, block.number as int)[(part.1 / 8) as int],
-            forall|k: int| 0 <= k < vals@.len() ==> #[trigger] vals@[k] == self.vals(slot.column as int, block.number as int)[part.1 * slot.width + k],
         ensures
-            visited(targets(final(sink)@), |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int), from, block.number * 256 + part.2, r is Some),
+            visited(targets(final(sink)@), marked, span.0, base + 64, r is Some),
+            self.shown(slot.column as int, targets(final(sink)@), worth(final(sink)@)),
+            final(sink).ok(),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "a node below 2^32 and a value within a page; Verus has no `u32::try_from`"
+    )]
+    #[inline]
+    fn visit_word<B, S: Until<B>>(
+        &self,
+        slot: &super::Slot,
+        base: u64,
+        word: u64,
+        vals: &[u8],
+        sink: &mut S,
+    ) -> Option<B> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost (c, w) = (slot.column as int, slot.width as int);
+            let ghost mut at = span.1;
+        }
+        let width = slot.width as usize;
+        if word == u64::MAX {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_ends(0);
+                assert(has_bit(word, 0));
+                assert forall|i: int| 0 <= i < 64 implies marked(#[trigger] (base + i))
+                    && self.value(c, base + i) == Some(nth(vals@, w, i)) by {
+                    lemma_ends(i);
+                    assert(has_bit(word, i));
+                }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(marked), Ghost(span.0));
+            let stop = self.visit_full(slot, base, vals, sink);
+            return stop;
+        }
+        let mut left = word;
+        // Bound: constant: a word marks 64 nodes, and each turn clears a mark.
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            1 <= w <= 16 && width == w && c == slot.column as int && w == slot.width as int,
+            base + 64 <= 0x1_0000_0000 && 0 <= span.0 <= at && base <= at <= base + 64,
+            vals@.len() == 64 * w,
+            forall|i: int| 0 <= i < 64 ==> #[trigger] has_bit(left, i) == (base + i >= at && marked(base + i))
+                && (has_bit(left, i) ==> self.value(c, base + i) == Some(nth(vals@, w, i))),
+            visited(targets(sink@), marked, span.0, at, false),
+            self.shown(c, targets(sink@), worth(sink@)) && sink.ok(),
+        decreases left,
+        ))]
+        while left != 0 {
+            let x = left.trailing_zeros();
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_lowest(left, x);
+                lemma_nth(vals@, w, x as int);
+            }
+            let (_, tail) = vals.split_at(x as usize * width);
+            let (value, _) = tail.split_at(width);
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost y = base + x;
+                assert(value@ =~= nth(vals@, w, x as int));
+                assert(has_bit(left, x as int));
+                assert forall|n: int| at <= n < y implies !#[trigger] marked(n) by {
+                    assert(!has_bit(left, n - base));
+                }
+                lemma_push(targets(sink@), marked, span.0, at, y as u32);
+                let ghost before = sink@;
+            }
+            let flow = sink.meet(NodeId::new((base + u64::from(x)) as u32), value);
+            #[cfg(verus_keep_ghost)]
+            proof! { self.lemma_shown_push(c, before, sink@, y, value@); }
+            if let ControlFlow::Break(stop) = flow {
+                #[cfg(verus_keep_ghost)]
+                proof! { lemma_broke(targets(sink@), marked, span.0, y + 1, base + 64); }
+                return Some(stop);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { at = y + 1; }
+            left &= left - 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|n: int| at <= n < base + 64 implies !#[trigger] marked(n) by {
+                lemma_ends(n - base);
+                assert(!has_bit(left, n - base));
+            }
+            lemma_skip(targets(sink@), marked, span.0, at, base + 64);
+        }
+        None
+    }
+    /// [`Self::visit_word`] where every bit is set: the nodes in turn, which costs less than
+    /// looking for each bit.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        with Ghost(marked): Ghost<Marks>, Ghost(from): Ghost<int>
+        requires
+            1 <= slot.width <= 16,
+            vals@.len() == 64 * slot.width,
+            base + 64 <= 0x1_0000_0000,
+            0 <= from <= base,
+            forall|i: int| 0 <= i < 64 ==> marked(#[trigger] (base + i))
+                && self.value(slot.column as int, base + i) == Some(nth(vals@, slot.width as int, i)),
+            visited(targets(old(sink)@), marked, from, base as int, false),
+            self.shown(slot.column as int, targets(old(sink)@), worth(old(sink)@)),
+            old(sink).ok(),
+        ensures
+            visited(targets(final(sink)@), marked, from, base + 64, r is Some),
             self.shown(slot.column as int, targets(final(sink)@), worth(final(sink)@)),
             final(sink).ok(),
     ))]
@@ -771,74 +901,52 @@ impl Columns {
         clippy::unused_self,
         reason = "the proofs read the block's bytes from `self`"
     )]
-    fn visit_byte<B, S: Until<B>>(
+    #[inline]
+    fn visit_full<B, S: Until<B>>(
         &self,
         slot: &super::Slot,
-        block: &Block,
-        part: (u8, u64, u64),
+        base: u64,
         vals: &[u8],
         sink: &mut S,
     ) -> Option<B> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost (c, b, w) = (slot.column as int, block.number as int, slot.width as int);
-            let ghost marked = |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int);
-            let ghost (bytes, start) = (self.body(c, b), part.1);
+            let ghost (c, w) = (slot.column as int, slot.width as int);
+            assert(0 * w == 0);
         }
-        let (width, bounds, reach) = (slot.width, block.bounds, block.reach);
-        let (base, (byte, mut x, end)) = (block.number * 256, part);
-        let mut rest = vals;
-        // Bound: constant: a byte of the bitmap marks 8 nodes.
+        let width = slot.width as usize;
+        let (mut x, mut rest) = (0, vals);
+        // Bound: constant: a word marks 64 nodes.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            c == slot.column as int && b == block.number as int && 0 <= b < 0x100_0000,
-            marked == (|n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int)) && block.entry != 0 && block.entry == self.entry(c, b),
-            bytes == self.body(c, b) && body_as(block.entry, w, bytes),
-            256 * w <= self.vals(c, b).len(),
-            0 <= from <= base + x && base == block.number * 256 && base + end <= 0x1_0000_0000,
-            end == part.2 && start <= x <= end <= 256 && end <= (start / 8 + 1) * 8 && byte == bytes[(start / 8) as int],
-            w == width && w == slot.width && w == self.width_of(c) && 1 <= w <= 16,
-            rest@.len() == (end - x) * w,
-            forall|k: int| 0 <= k < rest@.len() ==> #[trigger] rest@[k] == self.vals(c, b)[x * w + k],
-            visited(targets(sink@), marked, from, base + x, false) && self.shown(c, targets(sink@), worth(sink@)),
-            sink.ok() && bounds == block.bounds && reach == block.reach && (reach is Within ==> forall|y: int| 0 <= y < 256 && #[trigger] self.holds(c, b * 256 + y) ==> marked(b * 256 + y)),
-        ensures
-            x == end,
-        decreases end - x,
+            x <= 64 && 1 <= w <= 16 && width == w && c == slot.column as int && w == slot.width as int,
+            base + 64 <= 0x1_0000_0000 && 0 <= from <= base,
+            vals@.len() == 64 * w && rest@ == vals@.skip(x * w),
+            forall|i: int| 0 <= i < 64 ==> marked(#[trigger] (base + i)) && self.value(c, base + i) == Some(nth(vals@, w, i)),
+            visited(targets(sink@), marked, from, base + x, false),
+            self.shown(c, targets(sink@), worth(sink@)) && sink.ok(),
+        decreases 64 - x,
         ))]
-        while x < end {
+        while x < NODES {
             #[cfg(verus_keep_ghost)]
-            proof! {
-                assert((end - x) * w - w == (end - (x + 1)) * w && (end - (x + 1)) * w >= 0 && x * w + w == (x + 1) * w) by (nonlinear_arith)
-                    requires x < end, 1 <= w <= 16;
-                assert(x / 8 == start / 8 && (x - x) * w == 0);
-                lemma_split(base + x, 256, b, x as int);
-                if bit_in(bytes, x as int) {
-                    self.lemma_value_read(c, b, x as int, x as int, rest@, rest@.subrange(0, w));
-                }
+            proof! { lemma_next(vals@, rest@, w, x as int); }
+            let (value, after) = rest.split_at(width);
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                assert(value@ =~= nth(vals@, w, x as int) && after@ =~= vals@.skip((x + 1) * w));
+                assert(marked(base + x as int));
+                lemma_push(targets(sink@), marked, from, base + x, (base + x) as u32);
+                let ghost before = sink@;
             }
-            let (value, after) = rest.split_at(width as usize);
-            let n = base + x;
+            let flow = sink.meet(NodeId::new((base + x) as u32), value);
+            #[cfg(verus_keep_ghost)]
+            proof! { self.lemma_shown_push(c, before, sink@, base + x, value@); }
+            if let ControlFlow::Break(stop) = flow {
+                #[cfg(verus_keep_ghost)]
+                proof! { lemma_broke(targets(sink@), marked, from, base + x + 1, base + 64); }
+                return Some(stop);
+            }
             rest = after;
-            if (byte >> (x % 8)) & 1 == 1 && reach.keeps(value, &bounds) {
-                #[cfg(verus_keep_ghost)]
-                proof_decl! {
-                    assert(bit_in(bytes, x as int) && self.holds(c, b * 256 + x));
-                    lemma_push(targets(sink@), marked, from, base + x, n as u32);
-                    let ghost before = sink@;
-                }
-                let flow = sink.meet(NodeId::new(n as u32), value);
-                #[cfg(verus_keep_ghost)]
-                proof! { self.lemma_shown_push(c, before, sink@, n as int, value@); }
-                if let ControlFlow::Break(stop) = flow {
-                    #[cfg(verus_keep_ghost)]
-                    proof! { lemma_broke(targets(sink@), marked, from, base + x + 1, base + end); }
-                    return Some(stop);
-                }
-            } else {
-                #[cfg(verus_keep_ghost)]
-                proof! { lemma_skip(targets(sink@), marked, from, base + x, base + x + 1); }
-            }
             x += 1;
         }
         None

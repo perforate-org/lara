@@ -10,6 +10,7 @@ struct Usage {}
 const LABEL: lara.EdgeLabel<()> = lara.EdgeLabel { id: 0 }
 const WEIGHT: lara.EdgeLabel<u32> = lara.EdgeLabel { id: 1 }
 const SCORE: lara.Property<u64> = lara.Property { id: 0 }
+const DRAWN: lara.Property<u64> = lara.Property { id: 1 }
 const TAG: lara.NodeLabel = lara.NodeLabel { id: 7 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -193,6 +194,16 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     sum = 0
     for v in probes { sum += g.property(lara.NodeId { id: v }, SCORE)? ?? 0u64 }
     say("get-property", probes.len(), t, sum)?
+
+    // Values drawn, so that no block of them is passed over and none is foretold: a tenth, then a half.
+    d = Dice { state: 13 }
+    for v in 0..nodes { g.set_property(node(v), DRAWN, roll(mut d, nodes))? }
+    for (name, least, most) in [("range-tenth", nodes / 2, nodes / 2 + nodes / 10), ("range-half", nodes / 4, nodes / 4 + nodes / 2)] {
+        t = std.perf.now_ns()
+        sum = 0
+        for (v, value) in g.nodes_in_range(DRAWN, .Included(least), .Excluded(most))? { sum += v.id.to_u64() ^ value }
+        say(name, nodes, t, sum)?
+    }
 
     t = std.perf.now_ns()
     for v in 0..nodes { if v % 3 != 0 { g.add_node_label(node(v), TAG)? } }

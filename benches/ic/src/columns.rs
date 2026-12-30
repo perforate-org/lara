@@ -132,16 +132,13 @@ fn column_visit_65536() -> BenchResult {
     })
 }
 
-/// The values of 655 of 65,536 nodes visited by their range: the blocks whose smallest and
-/// largest value leave them out are skipped.
-#[bench(raw)]
-fn column_visit_range_65536() -> BenchResult {
-    let (g, _) = filled(65_536);
+/// A visit of the values from node 30,000's stamp to node 30,654's.
+fn visit_655(g: &Bench) -> BenchResult {
     let low = stamp(NodeId::new(30_000));
     let high = stamp(NodeId::new(30_654));
     bench_fn(|| {
         let mut count = 0u32;
-        LowLevel::new(&g)
+        LowLevel::new(g)
             .visit_node_values_in(COLUMN, None, (&low, &high), |_, _| {
                 count += 1;
                 ControlFlow::<()>::Continue(())
@@ -149,6 +146,27 @@ fn column_visit_range_65536() -> BenchResult {
             .unwrap_or_else(|e| panic!("visit: {e}"));
         assert_eq!(black_box(count), 655);
     })
+}
+
+/// The values of 655 of 65,536 nodes visited by their range: the blocks whose smallest and
+/// largest value leave them out are skipped.
+#[bench(raw)]
+fn column_visit_range_65536() -> BenchResult {
+    let (g, _) = filled(65_536);
+    visit_655(&g)
+}
+
+/// The values of 655 of 65,536 nodes visited by their range, where the values are in no order: no
+/// block's smallest and largest leave it out, and each value is compared.
+#[bench(raw)]
+fn column_visit_range_scattered_65536() -> BenchResult {
+    let (mut g, ids) = columned(65_536);
+    for (&v, of) in ids.iter().zip(scattered(&ids)) {
+        LowLevelMut::new(&mut g)
+            .set_node_value(v, COLUMN, &stamp(of))
+            .unwrap_or_else(|e| panic!("set: {e}"));
+    }
+    visit_655(&g)
 }
 
 /// 1024 nodes without edges deleted, each with a value: deleting a node takes its values away.

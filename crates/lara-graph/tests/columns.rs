@@ -377,3 +377,74 @@ fn a_cleared_block_gives_its_body_back_and_takes_one_again() {
         .unwrap();
     assert_eq!(visited(&graph, 0, None), vec![(299, vec![9; 8])]);
 }
+
+/// Values in no order, so that every block's own bounds reach over a scan's and each value must be
+/// compared: of every width, over blocks full, sparse and empty, for ranges that hold some, all or
+/// none, from any node on and stopped after any number.
+#[test]
+fn values_in_no_order_are_kept_by_range() {
+    let nodes = 700;
+    for width in [1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 17, 32] {
+        let mut rng = Rng(u64::from(width) + 99);
+        let mut graph = Graph::new();
+        graph.add_nodes(nodes).unwrap();
+        let column = bytes_of(0);
+        let mut low_level = LowLevelMut::new(&mut graph);
+        low_level.declare_column(column, width).unwrap();
+        let mut model = Vec::new();
+        // The first 256 nodes all have a value, the next 256 one in five, the last all but a few.
+        for n in 0..nodes {
+            let skipped = match n {
+                0..256 => false,
+                256..512 => n % 5 != 0,
+                _ => n % 41 == 0,
+            };
+            if skipped {
+                continue;
+            }
+            // Bytes from the ends of their range, so that bounds are met and orders differ late.
+            let value: Vec<u8> = (0..width)
+                .map(|_| [0, 1, 0x7F, 0x80, 0xFE, 0xFF][usize::try_from(rng.below(6)).unwrap()])
+                .collect();
+            low_level
+                .set_node_value(NodeId::new(n), column, &value)
+                .unwrap();
+            model.push((n, value));
+        }
+        for _ in 0..60 {
+            let mut pick = || {
+                let i = rng.below(u64::try_from(model.len()).unwrap());
+                model[usize::try_from(i).unwrap()].1.clone()
+            };
+            // Not sorted: a range whose low end is past its high one holds nothing.
+            let (low, high) = (pick(), pick());
+            let after = u32::try_from(rng.below(u64::from(nodes))).unwrap();
+            let expected: Vec<_> = model
+                .iter()
+                .filter(|(n, v)| *n > after && low <= *v && *v <= high)
+                .cloned()
+                .collect();
+            let most = usize::try_from(rng.below(300)).unwrap() + 1;
+            for most in [most, usize::MAX] {
+                let mut seen = Vec::new();
+                let stopped = LowLevel::new(&graph)
+                    .visit_node_values_in(
+                        column,
+                        Some(NodeId::new(after)),
+                        (&low, &high),
+                        |n, value| {
+                            seen.push((u32::try_from(n.index()).unwrap(), value.to_vec()));
+                            if seen.len() == most {
+                                ControlFlow::Break(())
+                            } else {
+                                ControlFlow::Continue(())
+                            }
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(stopped.is_some(), expected.len() >= most);
+                assert_eq!(seen, expected[..expected.len().min(most)]);
+            }
+        }
+    }
+}
