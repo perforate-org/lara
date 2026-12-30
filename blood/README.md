@@ -58,8 +58,9 @@ CI runs none of these yet.
 their answers are the same. `skew` has heavy-tailed degrees; in `ring` every node has ten edges out
 and ten in; `labels` has ends and four labels drawn evenly, so that most nodes keep a list of heads
 beside their record. "1-hop-each" reads the nodes of "1-hop" a thousand to a call; Blood has no
-prefetch to do that with, and reads a byte of each place instead. The tables of 1,000,000 nodes are
-from before that was added. "Checked" is the Rust crate built with overflow checks, which a Blood release build
+prefetch to do that with, and reads a byte of each place instead. "range-tenth" and "range-half"
+read a tenth and a half of the values of a property, drawn at random, per node; they were added after
+the tables. The tables of 1,000,000 nodes are from before "1-hop-each" was added. "Checked" is the Rust crate built with overflow checks, which a Blood release build
 always has. The loads each check the whole file, in their own way. Measured on 2026-12-25 on a
 shared 4-core cloud machine, on one thread, with Blood 0.0.22 and Rust 1.100.1: a difference of a
 fifth is noise.

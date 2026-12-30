@@ -27,6 +27,53 @@ pub(crate) closed spec fn u64_of(s: Seq<u8>) -> u64 {
         | (s[4] as u64) << 32 | (s[5] as u64) << 40 | (s[6] as u64) << 48 | (s[7] as u64) << 56
 }
 
+/// Bit `x` of the number eight bytes spell is bit `x % 8` of byte `x / 8`.
+pub(crate) proof fn lemma_u64_bit(s: Seq<u8>, x: int)
+    requires
+        s.len() == 8,
+        0 <= x < 64,
+    ensures
+        (u64_of(s) >> (x as u64)) & 1 == 1 <==> (s[x / 8] >> ((x % 8) as u8)) & 1 == 1,
+{
+    let (a, b, c, d) = (s[0], s[1], s[2], s[3]);
+    let (e, f, g, h) = (s[4], s[5], s[6], s[7]);
+    let (i, r) = (x as u64, (x % 8) as u8);
+    let byte = s[x / 8];
+    let n = u64_of(s);
+    assert((n >> i) & 1 == ((byte >> r) & 1) as u64) by (bit_vector)
+        requires
+            n == (a as u64) | (b as u64) << 8 | (c as u64) << 16 | (d as u64) << 24
+                | (e as u64) << 32 | (f as u64) << 40 | (g as u64) << 48 | (h as u64) << 56,
+            i < 64u64,
+            r == i % 8,
+            i / 8 == 0 ==> byte == a,
+            i / 8 == 1 ==> byte == b,
+            i / 8 == 2 ==> byte == c,
+            i / 8 == 3 ==> byte == d,
+            i / 8 == 4 ==> byte == e,
+            i / 8 == 5 ==> byte == f,
+            i / 8 == 6 ==> byte == g,
+            i / 8 == 7 ==> byte == h;
+}
+
+/// Eight bytes, each 0 or 1, spell a number with no bit set but the lowest of each byte.
+pub(crate) proof fn lemma_u64_flags(s: Seq<u8>)
+    requires
+        s.len() == 8,
+        forall|k: int| 0 <= k < 8 ==> #[trigger] s[k] <= 1,
+    ensures
+        u64_of(s) & !0x0101_0101_0101_0101u64 == 0,
+{
+    let (a, b, c, d) = (s[0], s[1], s[2], s[3]);
+    let (e, f, g, h) = (s[4], s[5], s[6], s[7]);
+    let n = u64_of(s);
+    assert(n & !0x0101_0101_0101_0101u64 == 0) by (bit_vector)
+        requires
+            n == (a as u64) | (b as u64) << 8 | (c as u64) << 16 | (d as u64) << 24
+                | (e as u64) << 32 | (f as u64) << 40 | (g as u64) << 48 | (h as u64) << 56,
+            a <= 1u8, b <= 1u8, c <= 1u8, d <= 1u8, e <= 1u8, f <= 1u8, g <= 1u8, h <= 1u8;
+}
+
 /// The eight bytes that spell `x`, least significant first.
 pub(crate) closed spec fn u64_bytes(x: u64) -> Seq<u8> {
     seq![

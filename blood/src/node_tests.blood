@@ -163,3 +163,39 @@ test "properties are found again whatever was taken away, in the graph and reope
         }
     }
 }
+
+test "values in no order are found by range" {
+    let g = Graph.new()
+    let count: u64 = 700
+    g.add_nodes(count)?
+    let wide: Property<u64> = Property { id: 0 }
+    let narrow: Property<u8> = Property { id: 1 }
+    // The first block is full, and of the others one node in five has a value.
+    for v in 0..count {
+        if v >= 256 && v % 5 != 0 { continue }
+        g.set_property(node(v), wide, ~0 - v * 7919 % count)?
+        g.set_property(node(v), narrow, (v * 101 % 256).to_u8())?
+    }
+    check_sound(g)?
+    for step in 0..40 {
+        let (a, b) = (step * 37 % 256, step * 91 % 256)
+        let want: Vec<u64> = []
+        let far: Vec<u64> = []
+        for v in 0..count {
+            if v >= 256 && v % 5 != 0 { continue }
+            let x = v * 101 % 256
+            if x > a && x <= b { want.push(v) }
+            // From the greatest number down: 0 is `~0` itself.
+            let y = v * 7919 % count
+            if y >= a && y < b { far.push(v) }
+        }
+        let near = g.nodes_in_range(narrow, .Excluded(a.to_u8()), .Included(b.to_u8()))?
+        assert near.map({ x => x.0.id.to_u64() }) == want
+        let high = g.nodes_in_range(wide, .Excluded(~0 - b), .Included(~0 - a))?
+        assert high.map({ x => x.0.id.to_u64() }) == far
+    }
+    assert g.nodes_in_range(narrow, .Excluded(255), .Unbounded)?.len() == 0
+    assert g.nodes_in_range(narrow, .Unbounded, .Excluded(0))?.len() == 0
+    assert g.nodes_in_range(wide, .Excluded(~0), .Unbounded)?.len() == 0
+    assert g.nodes_in_range(wide, .Unbounded, .Unbounded)?.len() == 344
+}
