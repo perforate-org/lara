@@ -233,14 +233,50 @@ jobs:
           echo "canbench_results.yml is stale: run canbench --persist and commit it" >&2
           exit 1
 
+  # Oleaph keeps the workflow, for all our repositories.
+  signed-off:
+    name: sign-off of outside commits
+    if: github.event_name == 'pull_request'
+    uses: perforate-org/oleaph/.github/workflows/signed-off.yml@main
+
+  # The one check that the rules of `main` name, whatever jobs there are.
+  all:
+    name: all checks
+    if: always()
+    needs:
+      - gate
+      - msrv
+      - compare
+      - cost
+      - growth
+      - deny
+      - semver
+      - miri
+      - kani
+      - verus
+      - canbench
+      - signed-off
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          [ "$FAILED" = false ]
+
   canbench-commit:
     name: commit the canbench results
-    needs: canbench
-    if: needs.canbench.outputs.stale == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [canbench, all]
+    # Without `cancelled`, a job skipped anywhere before would skip this one too.
+    if: ${{ !cancelled() && needs.all.result == 'success' && needs.canbench.outputs.stale == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
+      statuses: write
     steps:
       # Keeps its credentials, to push.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -250,8 +286,17 @@ jobs:
         with:
           name: canbench-results
           path: benches/ic
-      - run: |
+      # A push with this token starts no run, so the check that `main` asks for is told here: the
+      # commit before passed, and only the results differ.
+      - name: Commit them, unless the branch has moved on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [ "$(git rev-parse HEAD)" = "$TESTED" ] || exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Update canbench results" benches/ic/canbench_results.yml
           git push
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" \
+            -f state=success -f context="all checks" --silent
