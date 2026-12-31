@@ -31,7 +31,7 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -41,7 +41,7 @@ jobs:
           tool: just,cargo-mutants,cargo-nextest
       - run: just mutants ${{ matrix.shard }}/4
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutants-${{ matrix.shard }}
           path: mutants.out
@@ -55,7 +55,7 @@ jobs:
       matrix:
         part: [0, 1, 2, 3]
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -64,7 +64,7 @@ jobs:
         with:
           tool: just,cargo-mutants,cargo-nextest
       # The pinned release, as the Verus job in ci.yml has it.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/verus-0.2026.10.18.7d82994
           key: verus-0.2026.10.18.7d82994-${{ runner.os }}-${{ hashFiles('crates/lara-graph/Cargo.toml') }}
@@ -72,7 +72,7 @@ jobs:
       # The night: days since the epoch, so that each night takes the next mutants.
       - run: just mutants-proved 240 "$(( $(date +%s) / 86400 ))" ${{ matrix.part }}/4
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutants-proved-${{ matrix.part }}
           path: target/mutants/proved-${{ matrix.part }}.json
