@@ -746,3 +746,28 @@ fn nothing_goes_without_a_value() {
     );
     assert_eq!(g.edge_count_inner(), 0);
 }
+
+/// A run is searched in one way up to 32 targets, in another up to 64 and in a third past that:
+/// each tells the same, for targets of two bytes and of four.
+#[test]
+fn contains_edge_at_each_length_of_a_run() {
+    for first in [1, 70_000] {
+        let mut g = graph();
+        for _ in 0..first + 300 {
+            g.add_node().unwrap();
+        }
+        for count in 1..=130 {
+            g.add_edge_with(node(0), label(0), node(first + 2 * (count - 1)), &[])
+                .unwrap();
+            // The first target, the last, and what lies before, between and after them.
+            for k in 0..=2 * count {
+                let there = k % 2 == 1;
+                assert_eq!(
+                    g.contains_edge_inner(node(0), label(0), node(first + k - 1)),
+                    there,
+                    "{count} targets from {first}, {k}"
+                );
+            }
+        }
+    }
+}

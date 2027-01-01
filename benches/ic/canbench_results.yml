@@ -44,7 +44,7 @@ benches:
   array_remove_edges_between_1024:
     total:
       calls: 1
-      instructions: 5500910
+      instructions: 5632846
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -219,7 +219,7 @@ benches:
   churn_fresh_1024:
     total:
       calls: 1
-      instructions: 9071887
+      instructions: 9111767
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -247,7 +247,7 @@ benches:
   churn_turned_1024:
     total:
       calls: 1
-      instructions: 8951306
+      instructions: 8992856
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -359,42 +359,42 @@ benches:
   common_65536_1024:
     total:
       calls: 1
-      instructions: 1737067
+      instructions: 1733785
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_65536_256:
     total:
       calls: 1
-      instructions: 537063
+      instructions: 536239
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_65536_64:
     total:
       calls: 1
-      instructions: 177246
+      instructions: 177050
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   contains_edge_absent_1024:
     total:
       calls: 1
-      instructions: 1119489
+      instructions: 1112321
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   contains_edge_hub_to_satellite_1024:
     total:
       calls: 1
-      instructions: 1303801
+      instructions: 1318137
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   contains_edge_small_1024:
     total:
       calls: 1
-      instructions: 1152257
+      instructions: 1127681
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -478,21 +478,21 @@ benches:
   detach_labels_4:
     total:
       calls: 1
-      instructions: 8765687
+      instructions: 8844207
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_labels_64:
     total:
       calls: 1
-      instructions: 8427543
+      instructions: 8455063
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_parallel_1024:
     total:
       calls: 1
-      instructions: 1062026
+      instructions: 1062091
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -744,7 +744,7 @@ benches:
   hub_remove_edges_4096_loop:
     total:
       calls: 1
-      instructions: 37605767
+      instructions: 37625397
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -758,7 +758,7 @@ benches:
   hub_remove_edges_parallel_4096_loop:
     total:
       calls: 1
-      instructions: 34179862
+      instructions: 34195460
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}

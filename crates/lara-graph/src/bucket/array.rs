@@ -15,7 +15,7 @@ use super::pairs;
 use super::run;
 #[cfg(verus_keep_ghost)]
 use super::run::{arrays_wf, lemma_same_edges, run_edges};
-use super::search::nth;
+use super::search::{among, nth};
 use super::{ARRAY_MAX, BODY, Bucket, LINE, Scratch, Tier, Want};
 #[cfg(verus_keep_ghost)]
 use super::{
@@ -1155,6 +1155,50 @@ impl Bucket {
             }
             lemma_changed(store, &mid, old(store), node, *self, region);
         }
+    }
+
+    /// Whether an array has an edge to `target`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            array_ok(store, self.head_of(), width.size() as int),
+        ensures
+            ({
+                let edges = array_edges(store, self.head_of(), width.size() as int);
+                r == exists|k: int| 0 <= k < edges.len() && #[trigger] edges[k].0 == target
+            }),
+    ))]
+    #[inline]
+    pub(super) fn contains_array<M: Memory>(&self, store: &Store<M>, target: u32) -> bool {
+        let (count, at, ids) = match self.head.tier {
+            Tier::Array { count, at, ids, .. } => (count, at, ids),
+            Tier::Inline { .. } | Tier::Hub { .. } => return false,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let w = width.size() as int;
+            lemma_arrays(store, self.head, w, count as int);
+            run::lemma_sorted_run(store, arrays_of(self.head, w), count as int, w, ids);
+        }
+        let places = (at, ids);
+        let met = match among(store, places, u32::from(count), target) {
+            Some(met) => met,
+            None => run::find(store, places, u32::from(count), target).is_some(),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let edges = array_edges(store, self.head, width.size() as int);
+            assert forall|k: int| 0 <= k < count
+                implies #[trigger] edges[k].0 == super::search::nth_of(store, at as int, k, ids) by {}
+            if met {
+                let k = choose|k: int| 0 <= k < count && #[trigger] super::search::nth_of(store, places.0 as int, k, places.1) == target;
+                assert(edges[k].0 == target);
+            }
+            assert forall|k: int| 0 <= k < edges.len() && #[trigger] edges[k].0 == target implies met by {
+                assert(super::search::nth_of(store, places.0 as int, k, places.1) == target);
+            }
+        }
+        met
     }
 
     /// The index of an edge `want` admits to `target` in an array, if there is one.
