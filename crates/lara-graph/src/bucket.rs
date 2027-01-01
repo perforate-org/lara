@@ -62,6 +62,7 @@ mod shrink;
 mod sought;
 #[cfg(verus_keep_ghost)]
 pub use sought::values_in;
+mod whole;
 pub(crate) use sought::{Bag, Removed, Spot, Want};
 
 pub(crate) use head::NAME;

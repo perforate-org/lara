@@ -16,6 +16,7 @@ use super::run;
 #[cfg(verus_keep_ghost)]
 use super::run::{arrays_wf, lemma_same_edges, run_edges};
 use super::search::nth;
+use super::whole;
 use super::{ARRAY_MAX, BODY, Bucket, LINE, Scratch, Tier, Want};
 #[cfg(verus_keep_ghost)]
 use super::{
@@ -1181,7 +1182,7 @@ impl Bucket {
             run::lemma_sorted_run(store, arrays_of(self.head, w), count as int, w, ids);
         }
         let run = (at, ids);
-        let met = run::holds(store, run, u32::from(count), target);
+        let met = whole::holds(store, run, u32::from(count), target);
         #[cfg(verus_keep_ghost)]
         proof! {
             let edges = array_edges(store, self.head, width.size() as int);
