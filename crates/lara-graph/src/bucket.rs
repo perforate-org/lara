@@ -1294,6 +1294,16 @@ impl Bucket {
                 && #[trigger] self.edges_in(store, width)[k].0 == target,
     ))]
     pub(crate) fn contains<M: Memory>(&self, store: &Store<M>, target: u32) -> bool {
+        if matches!(self.head.tier, Tier::Array { .. }) {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_model(store, node, width);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(width));
+            let met = self.contains_array(store, target);
+            return met;
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(width));
         let found = self.find(store, target, Want::Target);
